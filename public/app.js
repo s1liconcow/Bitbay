@@ -41,14 +41,11 @@ function preserve(node, fn) {
       : null;
   const scroll = node.querySelector("[data-scroll]")?.scrollTop;
   const board = node.querySelector(".board-scroll")?.scrollLeft;
-  const matrix = node.querySelector(".matrix-scroll")?.scrollTop;
   fn();
   if (scroll !== undefined && node.querySelector("[data-scroll]"))
     node.querySelector("[data-scroll]").scrollTop = scroll;
   if (board !== undefined && node.querySelector(".board-scroll"))
     node.querySelector(".board-scroll").scrollLeft = board;
-  if (matrix && node.querySelector(".matrix-scroll"))
-    node.querySelector(".matrix-scroll").scrollTop = matrix;
   if (selector) {
     const el = node.querySelector(selector);
     el?.focus({ preventScroll: true });
@@ -88,11 +85,11 @@ function render(remote = false) {
   if (ui.s)
     document.title =
       ({
-        board: "Patchboard",
+        board: "Issue board",
         issues: "All issues",
         agents: "Agent roster",
         activity: "Activity",
-      }[ui.page] || "Patchboard") + " · bitbay";
+      }[ui.page] || "Issue board") + " · bitbay";
   if (
     remote &&
     ui.dialog &&

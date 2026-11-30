@@ -1,7 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <path fill="#ff9667" d="M0 0h40v32l-8 8H0z"/>
-  <g fill="none" stroke="#1b1d18" stroke-width="3.7" stroke-linejoin="round">
-    <path d="M11 7v21h11a7 7 0 0 0 0-14h-5"/>
-    <circle cx="20.5" cy="21" r="2.6" stroke-width="2"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="bitbay">
+  <style>
+    .bay { fill: #ff996a }
+    .bit { fill: #ffe0b5 }
+    @media (prefers-color-scheme: light) {
+      .bay { fill: #ad451e }
+      .bit { fill: #392e25 }
+    }
+  </style>
+  <path class="bay" d="M0 0h8v10h12v7H8v8h16v-8h8v10l-5 5H0z"/>
+  <path class="bit" d="M24 5h8v8h-8z"/>
 </svg>

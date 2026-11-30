@@ -137,7 +137,7 @@ test("the first HTML response includes the current board and a private hydration
   );
   assert.match(html, /Review R&amp;D &lt;layout&gt;/);
   assert.match(html, /class="brief-banner"/);
-  assert.match(html, /<title>Patchboard · bitbay<\/title>/);
+  assert.match(html, /<title>Issue board · bitbay<\/title>/);
   assert.doesNotMatch(html, /class="boot"/);
   assert.ok(!html.includes(connection.token));
   const snapshot = JSON.parse(
@@ -150,31 +150,23 @@ test("the first HTML response includes the current board and a private hydration
   assert.ok(!("credentials" in snapshot.state));
 });
 
-test("the patch matrix uses the current project's routes, including loops and disconnected steps", () => {
+test("the branded board shows human handoffs for the selected workflow", () => {
   const state = createInitialState();
-  const project = state.projects[1];
-  project.steps = [
-    {
-      id: "design",
-      name: "Design & build",
-      agents: ["codex"],
-      next: ["design", "human"],
-    },
-    { id: "human", name: "Human review", agents: [], next: [] },
-    { id: "canary", name: "Canary", agents: [], next: [] },
-  ];
   const view = defaultView(state, user);
-  view.projectId = project.id;
   const { shell } = createWorkspaceViews(boardModel(view));
-  let html = shell();
-  assert.equal([...html.matchAll(/<g class="cable /g)].length, 2);
-  assert.match(html, /Design &amp; build to Human review/);
-  assert.match(html, /Design &amp; build to Design &amp; build/);
-  assert.doesNotMatch(html, /Intake to|to Canary/);
-  project.steps[0].next = [];
-  html = shell();
-  assert.match(html, /No handoff routes configured/);
-  assert.doesNotMatch(html, /<g class="cable /);
+  const project = state.projects[0];
+  const review = project.steps.find((step) => step.id === "review");
+  review.name = "Check & sign off";
+  review.next = ["design", "review"];
+  const html = shell();
+  assert.match(html, /src="\/brand\/bitbay\.svg"[^>]*alt="bitbay"/);
+  assert.match(html, /2 issues ready for review/);
+  assert.match(html, /Check &amp; sign off/);
+  assert.doesNotMatch(html, /Signal routing|patch-cables/);
+  view.projectId = state.projects[1].id;
+  assert.match(shell(), /Your review queue is clear/);
+  view.s = null;
+  assert.match(shell(), /src="\/brand\/bitbay\.svg"/);
 });
 
 test("overlapping issue fields conflict and disjoint edits merge", () => {

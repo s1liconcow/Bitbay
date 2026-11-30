@@ -25,7 +25,7 @@
   --muted: #a3ab9e;
   --line: #383d36;
   --edge: #4b5148;
-  --accent: #ff9667;
+  --accent: #ff996a;
   --accent-dim: #38281f;
   --mint: #a2d7bd;
   --shadow: 0 2px 7px #0002;
@@ -125,10 +125,6 @@ svg {
   justify-items: center;
   gap: 14px;
 }
-.boot strong {
-  font-size: 2rem;
-  letter-spacing: -0.065em;
-}
 .boot span {
   color: var(--muted);
 }
@@ -153,29 +149,17 @@ svg {
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
   min-height: 82px;
   padding-left: 8px;
 }
-.brand-mark {
+.bitbay-logo {
   display: block;
+  width: 8.85rem;
+  height: auto;
   flex: none;
-  width: 30px;
-  height: 30px;
 }
-.brand-word {
-  font-size: 2.05rem;
-  line-height: 1;
-  font-weight: 720;
-  letter-spacing: -0.075em;
-}
-.brand-word::after {
-  content: "";
-  display: inline-block;
-  width: 0.2em;
-  height: 0.07em;
-  margin-left: 0.09em;
-  background: var(--accent);
+.boot .bitbay-logo {
+  width: 10rem;
 }
 .workspace-switch,
 .side-account button {
@@ -258,8 +242,6 @@ kbd {
 }
 .nav-heading,
 .brief-kicker,
-.patch-matrix figcaption,
-.port-head,
 .search-sect {
   font-family: var(--mono);
   text-transform: uppercase;
@@ -599,30 +581,59 @@ main {
 }
 
 .brief-banner {
-  --screw: #65695b;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.96fr);
-  align-items: stretch;
+  --bit-pitch: 6px;
   position: relative;
   isolation: isolate;
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-height: 148px;
   color: var(--ink);
-  background: #21241f;
-  border: 1px solid #474c41;
+  border: 1px solid #444a3c;
   border-radius: 6px;
-  box-shadow: inset 0 1px #eeeecc0a;
+  background: linear-gradient(108deg, #252821 6%, #21251f 60%, #26271e);
+}
+.brief-banner::before,
+.brief-banner::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.brief-banner::before {
+  inset: 0 0 0 42%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6' viewBox='0 0 6 6'%3E%3Crect width='4.5' height='4.5' fill='%23868b6a' opacity='.22'/%3E%3C/svg%3E");
+  mask-image: linear-gradient(90deg, transparent, #000 55%);
+}
+.brief-banner::after {
+  width: calc(16 * var(--bit-pitch));
+  aspect-ratio: 1;
+  right: clamp(26px, 8%, 100px);
+  top: 50%;
+  transform: translateY(-50%);
+  mask: url("/favicon.svg") center / contain no-repeat;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      #25281f 0 1px,
+      transparent 1px var(--bit-pitch)
+    ),
+    repeating-linear-gradient(
+      0deg,
+      #25281f 0 1px,
+      transparent 1px var(--bit-pitch)
+    ),
+    linear-gradient(#ffe0b5, #ffe0b5) right top / 25% 45% no-repeat,
+    linear-gradient(65deg, #c3744c, var(--accent) 58%, #ffba8b);
 }
 .brief-copy {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
-  padding: 21px 28px;
-  background: radial-gradient(
-    ellipse at left bottom,
-    #b4884b0d,
-    transparent 72%
-  );
+  padding: 19px 28px;
+  width: 65%;
+  min-width: 0;
 }
 .brief-kicker {
   gap: 7px;
@@ -649,148 +660,6 @@ main {
   background: #3c4035;
   border-color: #858975;
 }
-.patch-matrix {
-  min-width: 0;
-  position: relative;
-  padding: 14px clamp(20px, 2.1vw, 38px) 16px;
-  border-left: 1px solid #454a3f;
-  background-color: #1a1d19;
-  background-image: radial-gradient(#616b513e 0.7px, transparent 0.95px);
-  background-size: 6px 6px;
-}
-.patch-matrix::before,
-.patch-matrix::after {
-  content: "";
-  position: absolute;
-  width: 5px;
-  height: 5px;
-  right: 6px;
-  top: 6px;
-  border-radius: 50%;
-  background: linear-gradient(
-    130deg,
-    var(--screw) 36%,
-    #24251e 40% 57%,
-    var(--screw) 61%
-  );
-  box-shadow: 0 0 0 1px #0e100d;
-}
-.patch-matrix::after {
-  top: auto;
-  bottom: 6px;
-}
-.patch-matrix figcaption,
-.port-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-.patch-matrix figcaption {
-  padding-bottom: 7px;
-  margin-bottom: 5px;
-  border-bottom: 1px solid #4c5142;
-  color: #d7dac8;
-  font-size: 0.75rem;
-}
-.patch-matrix figcaption b {
-  font-weight: 400;
-}
-.patch-matrix figcaption > span {
-  color: var(--muted);
-  letter-spacing: 0;
-  text-transform: none;
-}
-.port-head {
-  color: #aeb5a3;
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-}
-.matrix-scroll {
-  max-height: 99px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--edge) transparent;
-}
-.matrix-scroll:focus-visible {
-  outline-offset: -1px;
-}
-.matrix-wiring {
-  display: grid;
-  grid-template-columns: minmax(60px, 24%) minmax(30px, 1fr) minmax(60px, 24%);
-  align-items: start;
-}
-.patch-cables {
-  display: block;
-  width: 100%;
-  overflow: visible;
-}
-.port-bank {
-  position: relative;
-  z-index: 1;
-  min-width: 0;
-}
-.port {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 24px;
-  min-width: 0;
-  gap: 4px;
-  font: 0.75rem var(--mono);
-  color: #d7dac8;
-}
-.port > span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.port-bank.in .port {
-  flex-direction: row-reverse;
-  text-align: right;
-}
-.port::after {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  box-sizing: content-box;
-  border-radius: 50%;
-  background: #0f110e;
-  border: 2px solid #7f8370;
-  box-shadow:
-    0 0 0 1px #11120e,
-    inset 0 0 0 1.5px #171915;
-}
-.port.connected::after {
-  background: var(--wire);
-}
-.port-bank.in .port.connected::after {
-  background: #ddd9b7;
-}
-.wire-0 {
-  --wire: #f99663;
-}
-.wire-1 {
-  --wire: #8bcab7;
-}
-.wire-2 {
-  --wire: #dfbe7c;
-}
-.wire-3 {
-  --wire: #b0b7a0;
-}
-.cable path {
-  stroke: var(--wire);
-  stroke-width: 2.8;
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
-}
-.cable .cable-shadow {
-  stroke: #111510;
-  stroke-width: 5.3;
-}
-
 .board-toolbar {
   display: flex;
   align-items: center;
@@ -2361,9 +2230,6 @@ select option {
     padding: 8px;
     gap: 8px;
   }
-  .matrix-wiring {
-    grid-template-columns: minmax(55px, 24%) minmax(32px, 1fr) minmax(55px, 24%);
-  }
 }
 @media (max-width: 760px) {
   :root {
@@ -2407,17 +2273,9 @@ select option {
   }
   .breadcrumbs .mobile-brand {
     display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--ink);
-    font:
-      620 1.05rem Inter,
-      sans-serif;
-    letter-spacing: -0.06em;
   }
-  .mobile-brand .brand-mark {
-    width: 18px;
-    height: 18px;
+  .mobile-brand .bitbay-logo {
+    width: 4.75rem;
   }
   .top-actions {
     gap: 8px;
@@ -2449,9 +2307,6 @@ select option {
   }
   .brief-copy {
     padding: 15px;
-  }
-  .patch-matrix {
-    padding: 12px 16px;
   }
   .kanban {
     grid-template-columns: repeat(var(--step-count), minmax(238px, 1fr));
@@ -2498,36 +2353,19 @@ select option {
 }
 @media (max-width: 580px) {
   .brief-banner {
-    grid-template-columns: minmax(0, 1fr);
+    --bit-pitch: 4px;
+    min-height: 123px;
+  }
+  .brief-banner::after {
+    right: 18px;
   }
   .brief-copy {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    align-items: center;
-    gap: 7px;
-    padding: 15px;
-  }
-  .brief-kicker {
-    grid-column: 1 / -1;
+    width: calc(100% - 85px);
+    padding: 14px 15px;
   }
   .brief-copy h2 {
-    margin: 0;
+    margin: 7px 0 10px;
     font-size: 1.15rem;
-  }
-  .brief-button {
-    align-self: end;
-  }
-  .patch-matrix {
-    padding: 9px 15px 10px;
-    border-top: 1px solid var(--line);
-    border-left: 0;
-  }
-  .patch-matrix figcaption {
-    margin-bottom: 3px;
-    padding-bottom: 4px;
-  }
-  .matrix-wiring {
-    grid-template-columns: minmax(54px, 25%) minmax(48px, 1fr) minmax(54px, 25%);
   }
   .view-count,
   .top-divider {

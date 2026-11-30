@@ -19,14 +19,12 @@ const paths = {
   sliders:
     '<path d="M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2"/><circle cx="13" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
   workflow:
-    '<rect x="3" y="3" width="5.5" height="5.5" rx="1.4"/><rect x="15.5" y="15.5" width="5.5" height="5.5" rx="1.4"/><path d="M5.8 8.6v6.9a2.7 2.7 0 0 0 2.7 2.7h7M8.5 5.8h7a2.7 2.7 0 0 1 2.7 2.7v7"/>',
+    '<rect x="3" y="4" width="8" height="6.5" rx="1.3"/><rect x="13.5" y="4" width="7.5" height="10.5" rx="1.3"/><rect x="3" y="13" width="8" height="7" rx="1.3"/>',
   users:
     '<circle cx="9" cy="8" r="3.1"/><path d="M2.8 19v-1.5a5.8 5.8 0 0 1 11.6 0V19M16 5a3 3 0 0 1 0 6m0 2.5a5.3 5.3 0 0 1 5.2 5.1"/>',
   user: '<circle cx="12" cy="7.5" r="3.3"/><path d="M5 20v-1.5a7 7 0 0 1 14 0V20"/>',
   userPlus:
     '<circle cx="9" cy="7.5" r="3.2"/><path d="M2.5 20v-1a6.5 6.5 0 0 1 12.7-2M17.8 10v7.5M14 13.8h7.5"/>',
-  sparkle:
-    '<path d="m10.2 3 1.9 5.8 5.8 1.9-5.8 1.9-1.9 5.8-1.9-5.8-5.8-1.9 5.8-1.9Z"/><path d="m18.5 14 .9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9Z"/>',
   settings:
     '<path d="m9.8 3-.7 2.3-1.7 1-2.2-.6-2.1 3.6L4.7 11v2l-1.6 1.7 2.1 3.6 2.2-.6 1.7 1 .7 2.3h4.4l.7-2.3 1.7-1 2.2.6 2.1-3.6-1.6-1.7v-2l1.6-1.7-2.1-3.6-2.2.6-1.7-1-.7-2.3z"/><circle cx="12" cy="12" r="3.1"/>',
   folder:
@@ -78,6 +76,8 @@ export const esc = (v) =>
       ],
   );
 export function icon(name, size = 18, cls = "") {
+  if (name === "chief")
+    return `<img class="ico ${cls}" src="/favicon.svg" width="${size}" height="${size}" alt="">`;
   return (
     '<svg class="ico ' +
     cls +
@@ -91,7 +91,7 @@ export function icon(name, size = 18, cls = "") {
   );
 }
 export const logo =
-  '<img class="brand-mark" src="/favicon.svg" width="32" height="32" alt="">';
+  '<img class="bitbay-logo" src="/brand/bitbay.svg" width="156" height="36" alt="bitbay">';
 export function providerLogo(provider, size = 18) {
   let content = "";
   if (provider === "Claude")
@@ -124,9 +124,7 @@ export function providerLogo(provider, size = 18) {
   else if (provider === "Antigravity")
     content =
       '<path d="M3 19c3-1 4.8-13.5 8.8-13.5 2.1 0 3.1 1.8 4 4.5l-2.5 2.7c-.6-1.8-1-3.3-1.5-3.3-1.9 0-3.8 10.4-8.8 9.6" fill="#5985dd"/><path d="M12 5.5c4.4-1.1 5 11.4 9 12.8-4.8 2.1-7.4-6.3-8.8-9.6L11 6.4z" fill="#b56fe2"/><path d="m16.4 12.6 1.7 3.2c.8 1.4 1.9 2.1 2.9 2.5-2.7 1.2-4.4-.1-6-2.4z" fill="#ee906e"/>';
-  else
-    content =
-      '<path d="m10.3 1.5 2.4 7.1 7.1 2.5-7.1 2.4-2.4 7.2-2.5-7.2L.7 11l7.1-2.4z" fill="#ff9667"/><path d="m19.1 14 .95 2.9 2.9 1-2.9 1-.95 2.9-1-2.9-2.9-1 2.9-1z" fill="#ffd1b6"/>';
+  else return icon("chief", size, "provider-icon");
   return (
     '<svg class="provider-icon" width="' +
     size +

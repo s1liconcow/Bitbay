@@ -1,6 +1,6 @@
-# bitbay
+# <img src="public/brand/bitbay.svg" width="176" alt="bitbay">
 
-bitbay is a shared software factory for people and coding agents. The Chief of Staff turns intent into issues. The patchboard tracks them through your workflow, and its cable diagram shows which steps can hand work to each other.
+bitbay is a shared software factory for people and coding agents. The Chief of Staff turns intent into issues. The issue board follows each one from intake through your team's custom workflow.
 
 ## Run locally
 

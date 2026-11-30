@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" fill="none">
-  <title>bitbay onboarding wireframes for connecting a workspace and inviting teammates</title>
+  <title>bitbay onboarding mockup for setting up a workspace and inviting teammates</title>
   <defs>
     <pattern id="paper" width="9" height="9" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".7" fill="#807f66"/></pattern>
     <filter id="shadow" x="-15%" y="-20%" width="140%" height="155%"><feDropShadow dx="1" dy="4" stdDeviation="3" flood-color="#444835" flood-opacity=".35"/></filter>
@@ -10,10 +10,25 @@
     <path d="M4 14h164" stroke="#49503f"/>
     <g fill="#aeb59a"><circle cx="8" cy="7" r="1.4"/><circle cx="13" cy="7" r="1.4"/><circle cx="18" cy="7" r="1.4"/></g>
     <text x="164" y="9" text-anchor="end" font-family="monospace" font-size="5.4" fill="#c4cab7">bitbay / setup</text>
-    <text x="13" y="33" fill="#eeeddd" font-family="Arial,sans-serif" font-size="10" font-weight="bold">Your workspace</text>
-    <g stroke-width="2.7"><path d="M16 54C44 54 41 70 71 70S105 52 138 52" stroke="#ff9e69"/><path d="M16 75C47 75 46 53 72 53S105 77 138 77" stroke="#a4ccb7"/></g>
-    <g fill="#1d211b" stroke="#d0cbb2" stroke-width="1.5"><circle cx="16" cy="54" r="3"/><circle cx="16" cy="75" r="3"/><circle cx="138" cy="52" r="3"/><circle cx="138" cy="77" r="3"/></g>
-    <path d="M13 91h55m5 0h18" stroke="#838b78" stroke-width="2"/>
+    <g transform="translate(13 22) scale(.38)">
+      <path fill="#ff996a" d="M0 0h8v10h12v7H8v8h16v-8h8v10l-5 5H0z"/>
+      <path fill="#ffe0b5" d="M24 5h8v8h-8z"/>
+    </g>
+    <text x="31" y="33" fill="#eeeddd" font-family="Arial,sans-serif" font-size="10" font-weight="bold">Your workspace</text>
+    <g stroke="#525947" fill="#30352d">
+      <rect x="13" y="43" width="45" height="48" rx="2"/>
+      <rect x="63" y="43" width="45" height="48" rx="2"/>
+      <rect x="113" y="43" width="45" height="48" rx="2"/>
+    </g>
+    <g font-family="monospace" font-size="6" fill="#e2e4cf">
+      <text x="18" y="54">Intake</text><text x="68" y="54">Build</text><text x="118" y="54">Review</text>
+    </g>
+    <g fill="#444d3e">
+      <rect x="18" y="59" width="35" height="11"/><rect x="18" y="74" width="35" height="11"/>
+      <rect x="68" y="59" width="35" height="11"/><rect x="118" y="59" width="35" height="11"/>
+    </g>
+    <g fill="#ff996a"><path d="M21 62h4v4h-4zM21 77h4v4h-4z"/></g>
+    <path d="M71 62h4v4h-4z" fill="#a4ccb7"/><path d="M121 62h4v4h-4z" fill="#ffe0b5"/>
   </g>
   <g transform="translate(160 27) rotate(5 84 54)" filter="url(#shadow)">
     <rect width="167" height="112" rx="3" fill="#f2f0df" stroke="#7f806b"/>

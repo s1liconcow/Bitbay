@@ -304,7 +304,7 @@ function detail(d) {
       ? button("Run agent", "run", "play", "btn small")
       : "") +
     button("Follow-up", "followup", "workflow", "btn small") +
-    button("Ask Chief", "chief", "sparkle", "btn small") +
+    button("Ask Chief", "chief", "chief", "btn small") +
     button(
       i.done ? "Reopen" : "Complete",
       "complete",
@@ -755,7 +755,7 @@ function chiefDialog(d) {
     "Send</button></div></form></div>";
   return frame("Chief of Staff", body, {
     drawer: true,
-    glyph: "sparkle",
+    glyph: "chief",
     footer,
   });
 }
