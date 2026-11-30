@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { readFile, mkdir, writeFile, rename } from "node:fs/promises";
 import { resolve, extname, basename } from "node:path";
 import { createHash } from "node:crypto";
-import { handleApi } from "../src/server.js";
+import { handleApi, publicAssetPath } from "../src/server.js";
 import { renderPage } from "../src/page.js";
 
 const root = resolve("public"),
@@ -104,8 +104,7 @@ const server = http.createServer(async (req, res) => {
     }
     const path = resolve(
       root,
-      "." +
-        decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname),
+      "." + publicAssetPath(decodeURIComponent(url.pathname)),
     );
     if (!path.startsWith(root + "/")) {
       res.writeHead(404);
@@ -136,11 +135,11 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.on("error", async (error) => {
-  const message = "Foundry preview could not start: " + error.message;
+  const message = "bitbay preview could not start: " + error.message;
   console.error(message);
   await writeFile(resolve(".sites-runtime/preview-error.log"), message + "\n");
   process.exitCode = 1;
 });
 server.listen(Number(arg("--port", 4173)), arg("--host", "127.0.0.1"), () =>
-  console.log("Foundry preview is ready."),
+  console.log("bitbay preview is ready."),
 );

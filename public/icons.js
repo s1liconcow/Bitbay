@@ -91,12 +91,12 @@ export function icon(name, size = 18, cls = "") {
   );
 }
 export const logo =
-  '<svg width="32" height="34" viewBox="0 0 36 38" aria-hidden="true"><path fill="#7356df" d="m18.5 1.5 15 8.6v7.2l-15-8.6-8.4 4.8v7.9l-6.6-3.8V10z"/><path fill="#9578fa" d="m18.5 11.4 15 8.7-6.7 3.8-8.3-4.8-6.2 3.6-6.5-3.8z"/><path fill="#6145d3" d="m3.5 21 15 8.6 8.3-4.8 6.7 3.8-15 8.7-15-8.7z"/></svg>';
+  '<img class="brand-mark" src="/favicon.svg" width="32" height="32" alt="">';
 export function providerLogo(provider, size = 18) {
   let content = "";
   if (provider === "Claude")
     content =
-      '<g stroke="#c57248" stroke-linecap="round">' +
+      '<g stroke="#ffae80" stroke-linecap="round">' +
       [0, 27, 55, 86, 115, 147, 176, 210, 237, 266, 295, 329]
         .map(
           (r, i) =>
@@ -112,7 +112,7 @@ export function providerLogo(provider, size = 18) {
       "</g>";
   else if (provider === "Codex")
     content =
-      '<g transform="translate(12 12)" fill="none" stroke="#283739" stroke-width="1.4" stroke-linejoin="round">' +
+      '<g transform="translate(12 12)" fill="none" stroke="#b1e9cf" stroke-width="1.4" stroke-linejoin="round">' +
       Array.from(
         { length: 6 },
         (_, i) =>
@@ -126,7 +126,7 @@ export function providerLogo(provider, size = 18) {
       '<path d="M3 19c3-1 4.8-13.5 8.8-13.5 2.1 0 3.1 1.8 4 4.5l-2.5 2.7c-.6-1.8-1-3.3-1.5-3.3-1.9 0-3.8 10.4-8.8 9.6" fill="#5985dd"/><path d="M12 5.5c4.4-1.1 5 11.4 9 12.8-4.8 2.1-7.4-6.3-8.8-9.6L11 6.4z" fill="#b56fe2"/><path d="m16.4 12.6 1.7 3.2c.8 1.4 1.9 2.1 2.9 2.5-2.7 1.2-4.4-.1-6-2.4z" fill="#ee906e"/>';
   else
     content =
-      '<path d="m10.3 1.5 2.4 7.1 7.1 2.5-7.1 2.4-2.4 7.2-2.5-7.2L.7 11l7.1-2.4z" fill="#8660dc"/><path d="m19.1 14 .95 2.9 2.9 1-2.9 1-.95 2.9-1-2.9-2.9-1 2.9-1z" fill="#a883ed"/>';
+      '<path d="m10.3 1.5 2.4 7.1 7.1 2.5-7.1 2.4-2.4 7.2-2.5-7.2L.7 11l7.1-2.4z" fill="#ff9667"/><path d="m19.1 14 .95 2.9 2.9 1-2.9 1-.95 2.9-1-2.9-2.9-1 2.9-1z" fill="#ffd1b6"/>';
   return (
     '<svg class="provider-icon" width="' +
     size +

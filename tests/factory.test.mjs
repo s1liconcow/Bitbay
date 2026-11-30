@@ -9,6 +9,8 @@ import { createInitialState } from "../src/seed.js";
 import { applyCommand, claimJob, reportJob } from "../src/domain.js";
 import { handleApi } from "../src/server.js";
 import { renderPage } from "../src/page.js";
+import { boardModel, defaultView } from "../public/model.js";
+import { createWorkspaceViews } from "../public/views.js";
 
 class TestBucket {
   objects = new Map();
@@ -42,7 +44,7 @@ class TestBucket {
 }
 const user = { id: "test-engineer", name: "Engineer" };
 const domain = (s, cmd) => applyCommand(s, cmd, user);
-const base = "https://foundry.test";
+const base = "https://bitbay.test";
 function client(env, userId = "u1") {
   return async function request(path, data, extra = {}) {
     const req = new Request(base + path, {
@@ -135,16 +137,44 @@ test("the first HTML response includes the current board and a private hydration
   );
   assert.match(html, /Review R&amp;D &lt;layout&gt;/);
   assert.match(html, /class="brief-banner"/);
+  assert.match(html, /<title>Patchboard · bitbay<\/title>/);
   assert.doesNotMatch(html, /class="boot"/);
   assert.ok(!html.includes(connection.token));
   const snapshot = JSON.parse(
     html.match(
-      /<script type="application\/json" id="foundry-state">([\s\S]*?)<\/script>/,
+      /<script type="application\/json" id="bitbay-state">([\s\S]*?)<\/script>/,
     )[1],
   );
   assert.equal(snapshot.user.name, "Alice");
   assert.equal(snapshot.state.issues.length, 11);
   assert.ok(!("credentials" in snapshot.state));
+});
+
+test("the patch matrix uses the current project's routes, including loops and disconnected steps", () => {
+  const state = createInitialState();
+  const project = state.projects[1];
+  project.steps = [
+    {
+      id: "design",
+      name: "Design & build",
+      agents: ["codex"],
+      next: ["design", "human"],
+    },
+    { id: "human", name: "Human review", agents: [], next: [] },
+    { id: "canary", name: "Canary", agents: [], next: [] },
+  ];
+  const view = defaultView(state, user);
+  view.projectId = project.id;
+  const { shell } = createWorkspaceViews(boardModel(view));
+  let html = shell();
+  assert.equal([...html.matchAll(/<g class="cable /g)].length, 2);
+  assert.match(html, /Design &amp; build to Human review/);
+  assert.match(html, /Design &amp; build to Design &amp; build/);
+  assert.doesNotMatch(html, /Intake to|to Canary/);
+  project.steps[0].next = [];
+  html = shell();
+  assert.match(html, /No handoff routes configured/);
+  assert.doesNotMatch(html, /<g class="cable /);
 });
 
 test("overlapping issue fields conflict and disjoint edits merge", () => {
@@ -501,7 +531,7 @@ test("pair, claim, consult, complete and revoke through the runner HTTP contract
 });
 
 test("the downloadable bridge invokes a CLI adapter and publishes its handoff", async () => {
-  const temp = await mkdtemp(join(tmpdir(), "foundry-bridge-test-"));
+  const temp = await mkdtemp(join(tmpdir(), "bitbay-bridge-test-"));
   try {
     const resultPath = join(temp, "reports.json"),
       hook = join(temp, "transport.mjs"),
@@ -517,40 +547,48 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
     await writeFile(
       agent,
       `import {writeFile} from "node:fs/promises";let input="";for await(const chunk of process.stdin)input+=chunk;
-      if(process.env.FOUNDRY_RUNNER_TOKEN||!input.includes("TEST-001")||process.env.FOUNDRY_MODEL!=="configured-test-model"){console.error(JSON.stringify({unexpectedToken:!!process.env.FOUNDRY_RUNNER_TOKEN,issuePresent:input.includes("TEST-001"),model:process.env.FOUNDRY_MODEL}));process.exit(1);}
+      for (const prefix of ["BITBAY_", "FOUNDRY_"]) {
+        if (process.env[prefix+"RUNNER_TOKEN"] || process.env[prefix+"SITE_TOKEN"]) throw Error("Unexpected runner credential");
+        if (process.env[prefix+"MODEL"] !== "configured-test-model") throw Error("Missing model");
+      }
+      if (!input.includes("TEST-001")) throw Error("Missing issue");
       await writeFile("preview.png",Buffer.from([137,80,78,71,13,10,26,10]));
       console.log(JSON.stringify({summary:"Adapter verified",artifacts:[{name:"result.md",body:"Passed"},{name:"preview.png",path:"preview.png"}]}));`,
     );
     const run = promisify(execFile);
-    const { stderr } = await run(
-      process.execPath,
-      ["--import", hook, resolve("public/foundry-runner.mjs")],
-      {
-        cwd: temp,
-        env: {
-          ...process.env,
-          FOUNDRY_RUNNER_TOKEN: "test-scope",
-          FOUNDRY_URL: base,
-          FOUNDRY_AGENT_COMMAND: process.execPath,
-          FOUNDRY_AGENT_ARGS: JSON.stringify([agent]),
-          FOUNDRY_ONCE: "1",
-          REPORT_FILE: resultPath,
+    for (const prefix of ["BITBAY_", "FOUNDRY_"]) {
+      const { stderr } = await run(
+        process.execPath,
+        ["--import", hook, resolve("public/bitbay-runner.mjs")],
+        {
+          cwd: temp,
+          env: {
+            ...process.env,
+            [prefix + "RUNNER_TOKEN"]: "test-scope",
+            [prefix + "SITE_TOKEN"]: "test-site",
+            [prefix + "URL"]: base,
+            [prefix + "AGENT_COMMAND"]: process.execPath,
+            [prefix + "AGENT_ARGS"]: JSON.stringify([agent]),
+            [prefix + "ONCE"]: "1",
+            REPORT_FILE: resultPath,
+          },
+          timeout: 10000,
         },
-        timeout: 10000,
-      },
-    );
-    const reports = JSON.parse(await readFile(resultPath));
-    assert.equal(
-      reports.at(-1).type,
-      "complete",
-      stderr + " " + reports.at(-1).summary,
-    );
-    assert.equal(reports.at(-1).summary, "Adapter verified");
-    assert.ok(
-      reports.some(
-        (report) => report.type === "artifact" && report.name === "preview.png",
-      ),
-    );
+      );
+      const reports = JSON.parse(await readFile(resultPath));
+      assert.equal(
+        reports.at(-1).type,
+        "complete",
+        stderr + " " + reports.at(-1).summary,
+      );
+      assert.equal(reports.at(-1).summary, "Adapter verified");
+      assert.ok(
+        reports.some(
+          (report) =>
+            report.type === "artifact" && report.name === "preview.png",
+        ),
+      );
+    }
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

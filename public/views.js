@@ -12,13 +12,56 @@ import {
 } from "./icons.js";
 const attr = (key, val) => "data-" + key + '="' + esc(val) + '"';
 const navItems = [
-  ["board", "board", "Factory board"],
+  ["board", "board", "Patchboard"],
   ["issues", "issues", "All issues"],
   ["agents", "bot", "Agent roster"],
   ["activity", "activity", "Activity"],
 ];
 export const projectMark = (p) =>
   '<span class="project-mark tone-' + esc(p.color) + '"><i></i></span>';
+
+function patchMatrix(steps) {
+  const pitch = 24;
+  const height = steps.length * pitch;
+  const position = new Map(steps.map((step, index) => [step.id, index]));
+  const inputs = new Set(steps.flatMap((step) => step.next));
+  const cables = [];
+  const routes = [];
+  const names = (side) =>
+    steps
+      .map((step, index) => {
+        const connected =
+          side === "out" ? step.next.length > 0 : inputs.has(step.id);
+        return `<span class="port wire-${index % 4}${connected ? " connected" : ""}" title="${esc(step.name)}"><span>${esc(step.name)}</span></span>`;
+      })
+      .join("");
+
+  for (const [from, step] of steps.entries()) {
+    for (const id of step.next) {
+      const to = position.get(id);
+      if (to === undefined) continue;
+      const y1 = (from + 0.5) * pitch;
+      const y2 = (to + 0.5) * pitch;
+      const path = `M0 ${y1} C73 ${y1}, 92 ${y2}, 160 ${y2}`;
+      const label = esc(step.name + " to " + steps[to].name);
+      routes.push(label);
+      cables.push(
+        `<g class="cable wire-${from % 4}"><title>${label}</title><path class="cable-shadow" d="${path}"/><path d="${path}"/></g>`,
+      );
+    }
+  }
+  return `<figure class="patch-matrix">
+    <figcaption><b>Signal routing</b><span>${cables.length} ${cables.length === 1 ? "route" : "routes"}</span></figcaption>
+    <div class="port-head" aria-hidden="true"><span>Out</span><span>In</span></div>
+    <div class="matrix-scroll" id="workflow-handoffs" ${steps.length > 4 ? 'tabindex="0"' : ""} role="region" aria-label="Workflow handoffs">
+      <div class="matrix-wiring">
+        <div class="port-bank out" aria-hidden="true">${names("out")}</div>
+        <svg class="patch-cables" width="160" height="${height}" viewBox="0 0 160 ${height}" preserveAspectRatio="none" fill="none" role="img" aria-label="${routes.join(", ") || "No handoff routes configured"}">${cables.join("")}</svg>
+        <div class="port-bank in" aria-hidden="true">${names("in")}</div>
+      </div>
+    </div>
+  </figure>`;
+}
 export function createWorkspaceViews({
   ui,
   project,
@@ -39,7 +82,7 @@ export function createWorkspaceViews({
       (ui.sidebar ? "shown" : "") +
       '"><div class="brand">' +
       logo +
-      "<span>Foundry</span></div>" +
+      '<span class="brand-word">bitbay</span></div>' +
       '<button class="workspace-switch" data-a="workspace-menu" aria-label="Open workspace menu"><span class="workspace-tile">' +
       icon("layers", 19) +
       "</span><span><strong>" +
@@ -105,7 +148,11 @@ export function createWorkspaceViews({
       icon("menu", 19) +
       '</button><div class="breadcrumbs">' +
       icon("panel", 16) +
-      '<span>Workspace</span><b>/</b><button data-a="projects-menu">' +
+      '<span class="breadcrumb-workspace">' +
+      esc(ui.s.workspace) +
+      '</span><span class="mobile-brand">' +
+      logo +
+      'bitbay</span><b>/</b><button data-a="projects-menu">' +
       projectMark(project()) +
       esc(project().name) +
       icon("chevron", 13) +
@@ -144,20 +191,20 @@ export function createWorkspaceViews({
     const title =
       count === 0
         ? "Your review queue is clear."
-        : count +
-          (count === 1 ? " issue is" : " issues are") +
-          " ready for review.";
+        : count + (count === 1 ? " issue" : " issues") + " ready for review.";
     return (
-      '<section class="brief-banner" aria-label="Chief of Staff briefing"><div class="banner-art" role="img" aria-label="Connected isometric workflow modules"></div><div class="brief-copy"><div class="brief-kicker">' +
-      providerLogo("Built-in", 17) +
+      '<section class="brief-banner" aria-label="Chief of Staff briefing"><div class="brief-copy"><div class="brief-kicker">' +
+      icon("terminal", 17) +
       "Chief of Staff</div><h2>" +
       title +
       '</h2><button data-a="chief" class="brief-button">' +
       icon("message", 14) +
-      "Open briefing</button></div></section>"
+      "Open briefing</button></div>" +
+      patchMatrix(project().steps) +
+      "</section>"
     );
   }
-  function viewControls(board = true) {
+  function viewControls(board, issueCount) {
     const n = Object.values(ui.filters).filter(Boolean).length;
     return (
       '<div class="board-toolbar"><div class="toolbar-left">' +
@@ -170,7 +217,10 @@ export function createWorkspaceViews({
           (ui.mode === "list" ? "active" : "") +
           '" data-a="mode" data-id="list">' +
           icon("list", 15) +
-          "List</button></div>"
+          'List</button></div><span class="view-count">' +
+          issueCount +
+          (issueCount === 1 ? " issue" : " issues") +
+          "</span>"
         : '<div class="inline-search">' +
           icon("search", 16) +
           '<input id="issue-search" placeholder="Search issues…" value="' +
@@ -329,13 +379,13 @@ export function createWorkspaceViews({
       board = ui.page === "board";
     return (
       heading(
-        board ? "Factory board" : "All issues",
+        board ? "Patchboard" : "All issues",
         button("Workflow", "workflow", "workflow") +
           button("New issue", "new-issue", "plus", "btn primary"),
         board,
       ) +
       (board ? briefBanner() : "") +
-      viewControls(board) +
+      viewControls(board, items.length) +
       (board && ui.mode === "board" ? boardView(items) : listView(items))
     );
   }
@@ -450,7 +500,7 @@ export function createWorkspaceViews({
   function shell() {
     if (!ui.s)
       return (
-        '<div class="boot"><img src="/favicon.svg" width="36" height="36" alt=""><strong>Foundry</strong><span>' +
+        '<div class="boot"><img src="/favicon.svg" width="36" height="36" alt=""><strong>bitbay</strong><span>' +
         esc(ui.initialError || "Opening workspace…") +
         "</span>" +
         (ui.initialError ? button("Retry", "retry") : "") +

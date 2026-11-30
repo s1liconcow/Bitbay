@@ -17,11 +17,11 @@ export async function renderPage(request, env, template) {
       "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"),
   );
   return template
-    .replace("<!--foundry-board-->", () => shell())
+    .replace("<!--bitbay-board-->", () => shell())
     .replace(
-      "<!--foundry-data-->",
+      "<!--bitbay-data-->",
       () =>
-        '<script type="application/json" id="foundry-state">' +
+        '<script type="application/json" id="bitbay-state">' +
         serialized +
         "</script>",
     );

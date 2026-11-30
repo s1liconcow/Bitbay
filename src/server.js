@@ -9,6 +9,12 @@ import {
   Problem,
 } from "./domain.js";
 
+export function publicAssetPath(path) {
+  if (path === "/") return "/index.html";
+  if (path === "/foundry-runner.mjs") return "/bitbay-runner.mjs";
+  return path;
+}
+
 const workspaceKey = "factory/workspace-v1.json";
 const jsonResponse = (value, status = 200) =>
   new Response(JSON.stringify(value), {
@@ -45,12 +51,17 @@ function identity(request, env) {
       verified: true,
     };
   if (env.LOCAL_PREVIEW) {
-    const local = clean(request.headers.get("x-foundry-member"), 50).replace(
-      /[^a-zA-Z0-9-]/g,
-      "",
-    );
+    const local = clean(
+      request.headers.get("x-bitbay-member") ??
+        request.headers.get("x-foundry-member"),
+      50,
+    ).replace(/[^a-zA-Z0-9-]/g, "");
     let display =
-      clean(request.headers.get("x-foundry-name"), 165) || "Alex Morgan";
+      clean(
+        request.headers.get("x-bitbay-name") ??
+          request.headers.get("x-foundry-name"),
+        165,
+      ) || "Alex Morgan";
     try {
       display = decodeURIComponent(display);
     } catch {}

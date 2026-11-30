@@ -22,14 +22,24 @@ import {
 } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 
-const config = process.env;
-if (!config.FOUNDRY_URL || !config.FOUNDRY_RUNNER_TOKEN) {
+// Existing installations can keep their environment when updating the bridge.
+const setting = (key) =>
+  process.env["BITBAY_" + key] ?? process.env["FOUNDRY_" + key];
+const config = {
+  url: setting("URL"),
+  runnerToken: setting("RUNNER_TOKEN"),
+  siteToken: setting("SITE_TOKEN"),
+  command: setting("AGENT_COMMAND"),
+  args: setting("AGENT_ARGS"),
+  once: setting("ONCE") === "1",
+};
+if (!config.url || !config.runnerToken) {
   console.error(
-    "Export FOUNDRY_URL and FOUNDRY_RUNNER_TOKEN before running the bridge.",
+    "Export BITBAY_URL and BITBAY_RUNNER_TOKEN before running the bridge.",
   );
   process.exit(1);
 }
-const origin = new URL(config.FOUNDRY_URL);
+const origin = new URL(config.url);
 if (
   origin.protocol !== "https:" &&
   !["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname)
@@ -56,11 +66,10 @@ async function post(endpoint, body) {
         redirect: "error",
         headers: {
           ...(multipart ? {} : { "Content-Type": "application/json" }),
-          Authorization: "Bearer " + config.FOUNDRY_RUNNER_TOKEN,
-          ...(config.FOUNDRY_SITE_TOKEN
+          Authorization: "Bearer " + config.runnerToken,
+          ...(config.siteToken
             ? {
-                "OAI-Sites-Authorization":
-                  "Bearer " + config.FOUNDRY_SITE_TOKEN,
+                "OAI-Sites-Authorization": "Bearer " + config.siteToken,
               }
             : {}),
         },
@@ -72,7 +81,7 @@ async function post(endpoint, body) {
           "The Site did not return JSON. Check the Site URL and its service token.",
       }));
       if (!res.ok || data.error) {
-        const err = new Error(data.error || "Factory request failed");
+        const err = new Error(data.error || "bitbay request failed");
         err.status = res.ok ? 401 : res.status;
         throw err;
       }
@@ -133,11 +142,11 @@ function prompt(job) {
 function commandFor(job, lastFile) {
   const p = job.profile,
     effort = p.thinking === "Standard" ? "medium" : p.thinking.toLowerCase();
-  if (config.FOUNDRY_AGENT_COMMAND) {
-    const args = JSON.parse(config.FOUNDRY_AGENT_ARGS || "[]");
+  if (config.command) {
+    const args = JSON.parse(config.args || "[]");
     if (!Array.isArray(args) || !args.every((a) => typeof a === "string"))
-      throw Error("FOUNDRY_AGENT_ARGS must be a JSON array of strings.");
-    return [config.FOUNDRY_AGENT_COMMAND, args, false];
+      throw Error("BITBAY_AGENT_ARGS must be a JSON array of strings.");
+    return [config.command, args, false];
   }
   if (p.provider === "Codex")
     return [
@@ -172,22 +181,22 @@ function commandFor(job, lastFile) {
       false,
     ];
   throw Error(
-    "Set FOUNDRY_AGENT_COMMAND to your Antigravity adapter executable. It must accept the work request on stdin and return JSON on stdout.",
+    "Set BITBAY_AGENT_COMMAND to your Antigravity adapter executable. It must accept the work request on stdin and return JSON on stdout.",
   );
 }
 async function execute(job) {
-  const dir = await mkdtemp(join(tmpdir(), "foundry-run-")),
+  const dir = await mkdtemp(join(tmpdir(), "bitbay-run-")),
     lastFile = join(dir, "last-message.txt");
   try {
     const [cmd, args, useFile] = commandFor(job, lastFile);
-    const env = {
-      ...process.env,
-      FOUNDRY_MODEL: job.profile.model,
-      FOUNDRY_THINKING: job.profile.thinking,
-      FOUNDRY_PROVIDER: job.profile.provider,
-    };
-    delete env.FOUNDRY_RUNNER_TOKEN;
-    delete env.FOUNDRY_SITE_TOKEN;
+    const env = { ...process.env };
+    for (const prefix of ["BITBAY_", "FOUNDRY_"]) {
+      env[prefix + "MODEL"] = job.profile.model;
+      env[prefix + "THINKING"] = job.profile.thinking;
+      env[prefix + "PROVIDER"] = job.profile.provider;
+      delete env[prefix + "RUNNER_TOKEN"];
+      delete env[prefix + "SITE_TOKEN"];
+    }
     const requestFile = join(dir, "request.txt"),
       outputFile = join(dir, "response.txt");
     await writeFile(requestFile, prompt(job), { mode: 0o600 });
@@ -364,18 +373,18 @@ async function processJob(job) {
     clearInterval(heartbeat);
   }
 }
-console.log("Foundry bridge ready. Waiting for queued work.");
+console.log("bitbay bridge ready. Waiting for queued work.");
 while (!stopping) {
   try {
     const job = await post("claim", {});
     if (job) {
       await processJob(job);
-      if (config.FOUNDRY_ONCE === "1") break;
-    } else if (config.FOUNDRY_ONCE === "1") break;
+      if (config.once) break;
+    } else if (config.once) break;
     else await pause(4000);
   } catch (e) {
     console.error(e.message);
-    if (e.status === 401 || e.status === 403 || config.FOUNDRY_ONCE === "1") {
+    if (e.status === 401 || e.status === 403 || config.once) {
       process.exitCode = 1;
       break;
     }

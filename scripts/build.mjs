@@ -55,7 +55,7 @@ modules.push("const ASSETS = " + JSON.stringify(assets) + ";");
 modules.push(`export default { async fetch(request,env) {
   const url=new URL(request.url);
   if(url.pathname.startsWith("/api/")) return handleApi(request,env);
-  const asset=ASSETS[url.pathname==="/"?"/index.html":url.pathname];
+  const asset=ASSETS[publicAssetPath(url.pathname)];
   if(!asset||!["GET","HEAD"].includes(request.method))return new Response("Not found",{status:404});
   if (url.pathname === "/" || url.pathname === "/index.html") {
     const document = request.method==="HEAD" ? null : await renderDocument(request,env,asset[1]);
@@ -69,7 +69,7 @@ await mkdir("dist/.openai", { recursive: true });
 await writeFile("dist/server/index.js", modules.join("\n\n"));
 await copyFile(".openai/hosting.json", "dist/.openai/hosting.json");
 console.log(
-  "Built the Foundry Worker with " +
+  "Built the bitbay Worker with " +
     Object.keys(assets).length +
     " embedded assets.",
 );

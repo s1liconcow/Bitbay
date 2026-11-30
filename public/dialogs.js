@@ -796,9 +796,9 @@ function connect(d) {
     linked = ui.s.connections.filter((c) => c.profileId === d.id),
     token = d.token;
   const code =
-    'export FOUNDRY_URL="' +
+    'export BITBAY_URL="' +
     location.origin +
-    '"\nexport FOUNDRY_RUNNER_TOKEN="<runner token>"\nexport FOUNDRY_SITE_TOKEN="<private Site service token>"';
+    '"\nexport BITBAY_RUNNER_TOKEN="<runner token>"\nexport BITBAY_SITE_TOKEN="<private Site service token>"';
   const body =
     '<p class="dialog-intro">Run the bridge in your repository with your authenticated ' +
     esc(profile.provider) +
@@ -843,13 +843,13 @@ function connect(d) {
             icon("link", 15) +
             "Create runner token</button>",
         )) +
-    '<hr class="section-rule"><h3 class="section-title">Start the bridge</h3><ol class="help-list section-gap"><li>Download the bridge into your repository.</li><li>Export these environment variables in your terminal.</li><li>Run <code>node foundry-runner.mjs</code> from the repository root.</li></ol><pre class="code-block">' +
+    '<hr class="section-rule"><h3 class="section-title">Start the bridge</h3><ol class="help-list section-gap"><li>Download the bridge into your repository.</li><li>Export these environment variables in your terminal.</li><li>Run <code>node bitbay-runner.mjs</code> from the repository root.</li></ol><pre class="code-block">' +
     esc(code) +
     "</pre>" +
     (profile.provider === "Antigravity"
-      ? '<p class="help-text">Set <code>FOUNDRY_AGENT_COMMAND</code> to your Antigravity adapter executable. The bridge sends the work request on standard input.</p>'
+      ? '<p class="help-text">Set <code>BITBAY_AGENT_COMMAND</code> to your Antigravity adapter executable. The bridge sends the work request on standard input.</p>'
       : "") +
-    '<a class="btn small" style="width:max-content" href="/foundry-runner.mjs" download="foundry-runner.mjs">' +
+    '<a class="btn small" style="width:max-content" href="/bitbay-runner.mjs" download="bitbay-runner.mjs">' +
     icon("download", 14) +
     "Download bridge</a>";
   return frame("Connect " + profile.name, body, {

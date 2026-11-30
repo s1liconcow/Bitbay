@@ -12,20 +12,23 @@ export {
 } from "./model.js";
 const stored = (k, f) => {
   try {
-    return JSON.parse(localStorage.getItem("foundry." + k)) ?? f;
+    const value =
+      localStorage.getItem("bitbay." + k) ??
+      localStorage.getItem("foundry." + k);
+    return JSON.parse(value) ?? f;
   } catch {
     return f;
   }
 };
 export const save = (k, v) => {
   try {
-    localStorage.setItem("foundry." + k, JSON.stringify(v));
+    localStorage.setItem("bitbay." + k, JSON.stringify(v));
   } catch {}
 };
 const initial = new URLSearchParams(location.hash.slice(1));
 const memberKey = stored("device", null) || crypto.randomUUID();
 save("device", memberKey);
-const boot = document.getElementById("foundry-state");
+const boot = document.getElementById("bitbay-state");
 const snapshot = boot ? JSON.parse(boot.textContent) : {};
 const initialView = defaultView(snapshot.state || null, snapshot.user || null);
 export const ui = {
@@ -126,8 +129,8 @@ export function close() {
   }
 }
 const headers = () => ({
-  "x-foundry-member": memberKey,
-  "x-foundry-name": encodeURIComponent(stored("name", "Alex Morgan")).slice(
+  "x-bitbay-member": memberKey,
+  "x-bitbay-name": encodeURIComponent(stored("name", "Alex Morgan")).slice(
     0,
     120,
   ),
