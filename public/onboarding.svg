@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" fill="none">
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#e5d9f8"/><stop offset="1" stop-color="#c8b9ed"/></linearGradient><pattern id="grid" width="13" height="13" patternUnits="userSpaceOnUse"><path d="M13 0H0v13" stroke="#b3a0d4" opacity=".47" stroke-width=".65"/></pattern><filter id="sh" x="-25%" y="-30%" width="160%" height="175%"><feDropShadow dx="1" dy="5" stdDeviation="5" flood-color="#6c4f99" flood-opacity=".20"/></filter></defs>
+<rect width="360" height="150" fill="url(#bg)"/><rect width="360" height="150" fill="url(#grid)"/>
+<g transform="translate(34 22) rotate(-7 84 49)" filter="url(#sh)">
+<rect width="163" height="109" rx="4.2" fill="white" stroke="#ae9bc8" stroke-width=".9"/>
+<path d="M.6 5a4 4 0 0 1 4-4h153.9a4 4 0 0 1 4 4v7H.6z" fill="#f5f2f9"/><g fill="#bcafcc"><circle cx="7" cy="6.5" r="1.2"/><circle cx="11" cy="6.5" r="1.2"/><circle cx="15" cy="6.5" r="1.2"/></g>
+<rect x="8" y="19" width="38" height="82" rx="2.4" fill="#f0eaf9"/><g fill="#b5a5c9"><rect x="13" y="29" width="25" height="2.7" rx="1"/><rect x="13" y="38" width="18" height="2.7" rx="1"/><rect x="13" y="47" width="23" height="2.7" rx="1"/></g><rect x="12" y="64" width="28" height="13" rx="2" fill="#dacbee"/>
+<text x="54" y="31" fill="#4e435b" font-family="Arial,sans-serif" font-weight="700" font-size="7">Your workspace</text><rect x="54" y="38" width="64" height="2.6" rx="1" fill="#c4bdcc"/><rect x="54" y="47" width="39" height="24" rx="2" fill="#eee6fc"/><rect x="99" y="47" width="38" height="24" rx="2" fill="#e4e9fb"/><rect x="54" y="78" width="51" height="3.4" rx="1.4" fill="#bbaecb"/><rect x="54" y="86" width="63" height="2.7" rx="1" fill="#d9d2e1"/>
+</g>
+<g transform="translate(151 31) rotate(5 84 51)" filter="url(#sh)">
+<rect width="164" height="111" rx="4.5" fill="#fff" stroke="#ac99c7" stroke-width=".9"/>
+<path d="M.6 5a4 4 0 0 1 4-4h155a4 4 0 0 1 4 4v7H.6z" fill="#f6f3fa"/><g fill="#b7a9c6"><circle cx="7" cy="6.5" r="1.1"/><circle cx="11" cy="6.5" r="1.1"/><circle cx="15" cy="6.5" r="1.1"/></g>
+<rect x="8" y="19" width="62" height="84" rx="2.5" fill="#463860"/>
+<g transform="translate(39 61)"><path d="m-20 7 20-11 20 11-20 11z" fill="#a38ac6"/><path d="m-20 1 20-11 20 11-20 11z" fill="#c6b0e3"/><path d="m-20-5 20-11L20-5 0 6z" fill="#e2d4f3"/><path d="m-20-5 20 11v3l-20-11z" fill="#9f88be"/></g>
+<text x="79" y="39" fill="#4c4357" font-family="Arial,sans-serif" font-size="7.4" font-weight="700">Set up your team</text><rect x="79" y="45" width="57" height="2.7" rx="1" fill="#cbc3d5"/><rect x="79" y="56" width="69" height="11" rx="2" stroke="#d4c9e0"/><rect x="79" y="71" width="69" height="11" rx="2" stroke="#d4c9e0"/><rect x="79" y="89" width="36" height="8.5" rx="2" fill="#a28abf"/>
+</g>
+<path d="m136 107 3.2 12.6 2.8-4.3 5.2-.6z" stroke="#fff" stroke-width="1.3" fill="#8760bf"/><rect x="143" y="117" width="32" height="12" rx="3.2" fill="#8760bf"/><text x="159" y="125.5" text-anchor="middle" fill="#fff" font-size="6.8" font-family="Arial,sans-serif">Claude</text></svg>

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f8f8fb" />
+    <meta
+      name="description"
+      content="Foundry is a shared software factory for team workflows, agent orchestration, and human handoffs."
+    />
+    <title>Factory board · Foundry</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link
+      rel="preload"
+      href="/fonts/inter.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div class="boot">
+        <img src="/favicon.svg" width="36" height="36" alt="" /><strong
+          >Foundry</strong
+        ><span>Opening workspace…</span>
+      </div>
+    </div>
+    <div id="overlay"></div>
+    <div id="popover"></div>
+    <div id="notifications" role="status" aria-live="polite"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

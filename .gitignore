@@ -1,0 +1,7 @@
+node_modules/
+.sites-runtime/
+dist/
+outputs/
+.env
+.env.*
+*.log
