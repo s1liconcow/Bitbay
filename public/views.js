@@ -93,7 +93,7 @@ export function createWorkspaceViews({
       '<span>Workspace settings</span></button><div class="side-account"><button data-a="members">' +
       avatar(ui.user || { name: "Workspace member", avatar: "lavender" }, 31) +
       "<span><strong>" +
-      esc(ui.user?.name || "Workspace member") +
+      esc(ui.user?.name || "My account") +
       "</strong><small>Workspace member</small></span>" +
       icon("chevron", 15) +
       "</button></div></div></aside>"
