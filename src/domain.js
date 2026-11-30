@@ -722,7 +722,7 @@ export function claimJob(s, profileId) {
       .slice(0, 50),
   };
 }
-export function reportJob(s, profileId, cmd) {
+export function requireRunLease(s, profileId, cmd) {
   const job = getItem(s.jobs, cmd.id, "Run");
   requireValue(
     job.profileId === profileId &&
@@ -731,6 +731,11 @@ export function reportJob(s, profileId, cmd) {
       job.expires > now(),
     "This run no longer holds the issue.",
   );
+  return job;
+}
+
+export function reportJob(s, profileId, cmd) {
+  const job = requireRunLease(s, profileId, cmd);
   job.expires = now() + 120000;
   if (cmd.type === "heartbeat") return true;
   if (job.kind === "brief") {

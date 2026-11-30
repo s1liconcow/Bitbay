@@ -1,5 +1,6 @@
 import {
   ui,
+  waiting,
   project,
   issue,
   person,
@@ -25,7 +26,7 @@ import {
   labelView,
   relativeTime,
 } from "./icons.js";
-import { waiting, projectMark } from "./views.js";
+import { projectMark } from "./views.js";
 const err = '<div class="form-error" role="alert" hidden></div>';
 const dataId = (id) => 'data-id="' + esc(id) + '"';
 const input = (name, value, ph = "", props = "") =>
@@ -795,9 +796,9 @@ function connect(d) {
     linked = ui.s.connections.filter((c) => c.profileId === d.id),
     token = d.token;
   const code =
-    'FOUNDRY_URL="' +
+    'export FOUNDRY_URL="' +
     location.origin +
-    '"\nFOUNDRY_RUNNER_TOKEN="<runner token>"\nFOUNDRY_SITE_TOKEN="<private Site service token>"';
+    '"\nexport FOUNDRY_RUNNER_TOKEN="<runner token>"\nexport FOUNDRY_SITE_TOKEN="<private Site service token>"';
   const body =
     '<p class="dialog-intro">Run the bridge in your repository with your authenticated ' +
     esc(profile.provider) +
@@ -916,7 +917,7 @@ function shareDialog() {
     new URLSearchParams({ project: ui.projectId, view: "board" });
   return frame(
     "Share this board",
-    '<p>Anyone with access to this Site can open this project and work on the shared board.</p><label class="field"><span>Board link</span></label><div class="share-field"><input aria-label="Board link" readonly class="control" value="' +
+    '<p>Give teammates access in the Site’s sharing settings, then send them this board link.</p><label class="field"><span>Board link</span></label><div class="share-field"><input aria-label="Board link" readonly class="control" value="' +
       esc(link) +
       '">' +
       button("Copy", "copy-share", "copy", "btn") +

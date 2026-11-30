@@ -3,6 +3,7 @@ import {
   applyCommand,
   claimJob,
   reportJob,
+  requireRunLease,
   publicState,
   clean,
   Problem,
@@ -135,6 +136,59 @@ const safeTypes = new Set([
   "application/pdf",
   "application/json",
 ]);
+async function uploadedFile(request) {
+  const max = 5 * 1024 * 1024;
+  if (Number(request.headers.get("Content-Length") || 0) > max + 20480)
+    throw new Problem("Files must be 5 MB or smaller.", 413);
+  const form = await request.formData();
+  const file = form.get("file");
+  if (
+    !file ||
+    typeof file.arrayBuffer !== "function" ||
+    !file.size ||
+    file.size > max
+  )
+    throw new Problem("Choose a file up to 5 MB.");
+  const mime =
+    file.type ||
+    (/\.md$/i.test(file.name)
+      ? "text/markdown"
+      : /\.txt$/i.test(file.name)
+        ? "text/plain"
+        : "");
+  if (!safeTypes.has(mime))
+    throw new Problem("Choose an image, PDF, JSON, Markdown, or text file.");
+  const operationId = clean(form.get("operationId"), 100);
+  if (!operationId) throw new Problem("An operation identifier is required.");
+  return { form, file, mime, operationId };
+}
+
+async function attachUpload(env, upload, actor, scope, resolveIssue) {
+  const operationKey = scope + ":" + upload.operationId;
+  const fileKey = await digest(operationKey);
+  return transact(env, operationKey, async (state) => {
+    const issueId = await resolveIssue(state);
+    if (!state.issues.some((issue) => issue.id === issueId))
+      throw new Problem("Unknown issue.", 404);
+    await env.BUCKET.put("files/" + fileKey, await upload.file.arrayBuffer(), {
+      onlyIf: { etagDoesNotMatch: "*" },
+      httpMetadata: { contentType: upload.mime },
+      customMetadata: { name: clean(upload.file.name, 110) },
+    });
+    return applyCommand(
+      state,
+      {
+        type: "artifact.add",
+        issueId,
+        name: upload.file.name,
+        fileKey,
+        mime: upload.mime,
+      },
+      actor,
+    );
+  });
+}
+
 async function signedRunner(s, token) {
   if (typeof token !== "string" || token.length < 20)
     throw new Problem("A runner token is required.", 401);
@@ -150,6 +204,11 @@ function wrapState(result, user) {
     result: result.result,
     user,
   });
+}
+
+export async function workspaceSnapshot(request, env) {
+  const { state } = await readState(env);
+  return { state: publicState(state), user: identity(request, env) };
 }
 
 export async function handleApi(request, env) {
@@ -191,15 +250,37 @@ export async function handleApi(request, env) {
       });
     }
     if (path.startsWith("/api/runner/") && method === "POST") {
-      const input = await bodyOf(request),
-        token = (request.headers.get("Authorization") || "").replace(
-          /^Bearer\s+/i,
-          "",
-        );
+      const token = (request.headers.get("Authorization") || "").replace(
+        /^Bearer\s+/i,
+        "",
+      );
       const credential = await signedRunner(
         (await readState(env)).state,
         token,
       );
+      if (path === "/api/runner/artifact") {
+        const upload = await uploadedFile(request);
+        const result = await attachUpload(
+          env,
+          upload,
+          { id: credential.profileId },
+          credential.id,
+          async (state) => {
+            await signedRunner(state, token);
+            const job = requireRunLease(state, credential.profileId, {
+              id: upload.form.get("id"),
+              lease: upload.form.get("lease"),
+            });
+            if (!job.issueId || job.kind === "brief")
+              throw new Problem("Attach files to an active issue run.");
+            return job.issueId;
+          },
+        );
+        return jsonResponse({ result: result.result });
+      }
+      const input = await bodyOf(request);
+      if (!input.operationId)
+        throw new Problem("An operation identifier is required.");
       const tx = await transact(
         env,
         credential.id + ":" + input.operationId,
@@ -229,45 +310,9 @@ export async function handleApi(request, env) {
       return wrapState(tx, user);
     }
     if (path === "/api/upload") {
-      const max = 5 * 1024 * 1024;
-      if (Number(request.headers.get("Content-Length") || 0) > max + 20480)
-        throw new Problem("Files must be 5 MB or smaller.", 413);
-      const form = await request.formData(),
-        file = form.get("file"),
-        issueId = clean(form.get("issueId"), 80),
-        oid = clean(form.get("operationId"), 100);
-      if (
-        !file ||
-        typeof file.arrayBuffer !== "function" ||
-        !file.size ||
-        file.size > max
-      )
-        throw new Problem("Choose a file up to 5 MB.");
-      if (!safeTypes.has(file.type))
-        throw new Problem(
-          "Choose an image, PDF, JSON, Markdown, or text file.",
-        );
-      if (!oid) throw new Problem("An operation identifier is required.");
-      if (!(await readState(env)).state.issues.some((i) => i.id === issueId))
-        throw new Problem("Unknown issue.", 404);
-      const fileKey = await digest(user.id + ":" + oid);
-      await env.BUCKET.put("files/" + fileKey, await file.arrayBuffer(), {
-        onlyIf: { etagDoesNotMatch: "*" },
-        httpMetadata: { contentType: file.type },
-        customMetadata: { name: clean(file.name, 110) },
-      });
-      const tx = await transact(env, user.id + ":" + oid, (state) =>
-        applyCommand(
-          state,
-          {
-            type: "artifact.add",
-            issueId,
-            name: file.name,
-            fileKey,
-            mime: file.type,
-          },
-          user,
-        ),
+      const upload = await uploadedFile(request);
+      const tx = await attachUpload(env, upload, user, user.id, () =>
+        clean(upload.form.get("issueId"), 80),
       );
       return wrapState(tx, user);
     }

@@ -1,9 +1,25 @@
 #!/usr/bin/env node
 // Run from the repository this profile is authorized to work in. Requires Node 22+.
 import { spawn } from "node:child_process";
-import { mkdtemp, open, readFile, writeFile, rm } from "node:fs/promises";
+import {
+  mkdtemp,
+  open,
+  readFile,
+  writeFile,
+  realpath,
+  stat,
+  rm,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import {
+  join,
+  basename,
+  extname,
+  relative,
+  resolve,
+  isAbsolute,
+  sep,
+} from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 
 const config = process.env;
@@ -27,7 +43,11 @@ for (const signal of ["SIGINT", "SIGTERM"])
     active?.kill("SIGTERM");
   });
 async function post(endpoint, body) {
-  const packet = JSON.stringify({ ...body, operationId: crypto.randomUUID() });
+  const multipart = body instanceof FormData;
+  if (multipart) body.set("operationId", crypto.randomUUID());
+  const packet = multipart
+    ? body
+    : JSON.stringify({ ...body, operationId: crypto.randomUUID() });
   let last;
   for (let n = 0; n < 3; n++) {
     try {
@@ -35,7 +55,7 @@ async function post(endpoint, body) {
         method: "POST",
         redirect: "error",
         headers: {
-          "Content-Type": "application/json",
+          ...(multipart ? {} : { "Content-Type": "application/json" }),
           Authorization: "Bearer " + config.FOUNDRY_RUNNER_TOKEN,
           ...(config.FOUNDRY_SITE_TOKEN
             ? {
@@ -47,15 +67,13 @@ async function post(endpoint, body) {
         body: packet,
         signal: AbortSignal.timeout(20000),
       });
-      const data = await res
-        .json()
-        .catch(() => ({
-          error:
-            "The Site did not return JSON. Check the Site URL and its service token.",
-        }));
-      if (!res.ok) {
+      const data = await res.json().catch(() => ({
+        error:
+          "The Site did not return JSON. Check the Site URL and its service token.",
+      }));
+      if (!res.ok || data.error) {
         const err = new Error(data.error || "Factory request failed");
-        err.status = res.status;
+        err.status = res.ok ? 401 : res.status;
         throw err;
       }
       return data.result;
@@ -90,7 +108,10 @@ const issueOutput = {
       description: "Context and acceptance criteria",
     },
   ],
-  artifacts: [{ name: "handoff.md", body: "Artifact contents" }],
+  artifacts: [
+    { name: "handoff.md", body: "Artifact contents" },
+    { name: "Mockup.png", path: "relative/path/to/generated-mockup.png" },
+  ],
   chiefRequest: "Optional intent to discuss with the Chief of Staff.",
 };
 function prompt(job) {
@@ -230,6 +251,54 @@ async function execute(job) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+async function publishArtifacts(job, artifacts) {
+  const text = [];
+  const root = await realpath(process.cwd());
+  const imageTypes = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".pdf": "application/pdf",
+  };
+  for (const artifact of (Array.isArray(artifacts) ? artifacts : []).slice(
+    0,
+    8,
+  )) {
+    if (!artifact.path) {
+      text.push(artifact);
+      continue;
+    }
+    const fullPath = await realpath(resolve(root, artifact.path));
+    const localPath = relative(root, fullPath);
+    if (
+      isAbsolute(localPath) ||
+      localPath === ".." ||
+      localPath.startsWith(".." + sep)
+    )
+      throw Error("Choose an artifact inside the working repository.");
+    const mime = imageTypes[extname(fullPath).toLowerCase()],
+      info = await stat(fullPath);
+    if (!mime || !info.isFile() || !info.size || info.size > 5 * 1024 * 1024)
+      throw Error(
+        "Generated file artifacts must be images or PDF files up to 5 MB.",
+      );
+    const form = new FormData();
+    form.set("id", job.id);
+    form.set("lease", job.lease);
+    form.set(
+      "file",
+      new File(
+        [await readFile(fullPath)],
+        artifact.name || basename(fullPath),
+        { type: mime },
+      ),
+    );
+    await post("artifact", form);
+  }
+  return text;
+}
 async function processJob(job) {
   const report = (type, data = {}) =>
     post("report", { ...data, id: job.id, lease: job.lease, type });
@@ -277,7 +346,10 @@ async function processJob(job) {
       nextStep: result.nextStep,
       description: result.description,
       followups: result.followups,
-      artifacts: result.artifacts,
+      artifacts:
+        job.kind === "brief"
+          ? []
+          : await publishArtifacts(job, result.artifacts),
       refs: result.refs,
       proposals: result.proposals,
     });

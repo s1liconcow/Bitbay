@@ -1,5 +1,6 @@
 import {
   ui,
+  shell,
   save,
   project,
   issue,
@@ -17,7 +18,7 @@ import {
   toast,
   COLORS,
 } from "./store.js";
-import { shell } from "./views.js";
+
 import { renderDialog, renderMenu, searchResults } from "./dialogs.js";
 
 const root = document.getElementById("app"),
@@ -841,6 +842,7 @@ window.addEventListener("resize", () => {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) sync();
 });
+if (ui.s) render();
 await sync(true);
 setInterval(() => {
   if (!document.hidden && !ui.pending && !dragged) sync();

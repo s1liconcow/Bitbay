@@ -1,4 +1,15 @@
-import { icon, esc, providerLogo, avatar } from "./icons.js";
+import { icon, esc } from "./icons.js";
+import { boardModel, defaultView } from "./model.js";
+import { createWorkspaceViews } from "./views.js";
+export {
+  button,
+  ib,
+  option,
+  LABELS,
+  PRIORITIES,
+  COLORS,
+  PROVIDERS,
+} from "./model.js";
 const stored = (k, f) => {
   try {
     return JSON.parse(localStorage.getItem("foundry." + k)) ?? f;
@@ -14,9 +25,11 @@ export const save = (k, v) => {
 const initial = new URLSearchParams(location.hash.slice(1));
 const memberKey = stored("device", null) || crypto.randomUUID();
 save("device", memberKey);
+const boot = document.getElementById("foundry-state");
+const snapshot = boot ? JSON.parse(boot.textContent) : {};
+const initialView = defaultView(snapshot.state || null, snapshot.user || null);
 export const ui = {
-  s: null,
-  user: null,
+  ...initialView,
   projectId: initial.get("project") || stored("project", "platform"),
   page: initial.get("view") || "board",
   mode: stored("board-mode", "board"),
@@ -26,51 +39,26 @@ export const ui = {
   menu: null,
   sidebar: false,
   search: "",
-  filters: { label: "", priority: "", agent: "" },
   display: {
-    artifacts: true,
-    labels: true,
-    complete: false,
-    sort: "Board order",
+    ...initialView.display,
     ...stored("display", {}),
   },
-  online: true,
-  initialError: "",
-  remoteDirty: false,
   pending: 0,
   handlers: {},
   drafts: {},
-  group: "Everything",
 };
-export const project = () =>
-  ui.s?.projects.find((p) => p.id === ui.projectId) || ui.s?.projects[0];
-export const issue = (id) => ui.s?.issues.find((i) => i.id === id);
-export const person = (id) =>
-  ui.s?.profiles.find((p) => p.id === id) ||
-  ui.s?.members.find((m) => m.id === id) ||
-  (id === ui.user?.id ? ui.user : null) || { id: "", name: "Unassigned" };
-export const portrait = (id, size = 22) => {
-  const p = person(id);
-  return p.provider
-    ? providerLogo(p.provider, size)
-    : p.id
-      ? avatar(p, size)
-      : icon("user", size);
-};
-export const stepsFor = (i) =>
-  ui.s.projects.find((p) => p.id === i.projectId).steps;
-export const stepOf = (i) => stepsFor(i).find((s) => s.id === i.stepId);
-export const LABELS = [
-  "Feature",
-  "Design",
-  "Infrastructure",
-  "Bug",
-  "Research",
-  "Improvement",
-];
-export const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
-export const COLORS = ["slate", "violet", "blue", "amber", "mint", "rose"];
-export const PROVIDERS = ["Codex", "Claude", "Antigravity"];
+const model = boardModel(ui);
+export const {
+  project,
+  issue,
+  person,
+  portrait,
+  stepsFor,
+  stepOf,
+  filterIssues,
+  whoOptions,
+} = model;
+export const { shell, waiting } = createWorkspaceViews(model);
 export function toast(msg, error = false) {
   const box = document.getElementById("notifications"),
     el = document.createElement("div");
@@ -210,69 +198,3 @@ export async function sync(initial = false) {
     else ui.handlers.render(true);
   }
 }
-export function filterIssues() {
-  let items = ui.s.issues.filter(
-    (i) => i.projectId === ui.projectId && (!i.done || ui.display.complete),
-  );
-  const f = ui.filters,
-    q = ui.search.trim().toLowerCase();
-  if (f.label) items = items.filter((i) => i.label === f.label);
-  if (f.priority) items = items.filter((i) => i.priority === f.priority);
-  if (f.agent) items = items.filter((i) => i.assignee === f.agent);
-  if (q)
-    items = items.filter((i) =>
-      [i.key, i.title, i.description, i.label, person(i.assignee).name]
-        .join(" ")
-        .toLowerCase()
-        .includes(q),
-    );
-  if (ui.display.sort === "Priority")
-    items.sort(
-      (a, b) => PRIORITIES.indexOf(b.priority) - PRIORITIES.indexOf(a.priority),
-    );
-  if (ui.display.sort === "Recently updated")
-    items.sort((a, b) => b.updatedAt - a.updatedAt);
-  return items;
-}
-export const button = (label, action, ico = "", cls = "btn", extra = "") =>
-  '<button type="button" class="' +
-  cls +
-  '" data-a="' +
-  action +
-  '" ' +
-  extra +
-  ">" +
-  (ico ? icon(ico, 16) : "") +
-  esc(label) +
-  "</button>";
-export const ib = (label, action, ico, extra = "") =>
-  '<button type="button" class="icon-button" title="' +
-  esc(label) +
-  '" aria-label="' +
-  esc(label) +
-  '" data-a="' +
-  action +
-  '" ' +
-  extra +
-  ">" +
-  icon(ico, 16) +
-  "</button>";
-export const option = (v, txt, sel) =>
-  '<option value="' +
-  esc(v) +
-  '" ' +
-  (sel === v ? "selected" : "") +
-  ">" +
-  esc(txt) +
-  "</option>";
-export const whoOptions = (selected) =>
-  option("", "Unassigned", selected) +
-  [
-    ...ui.s.profiles,
-    ...ui.s.members,
-    ...(ui.user && !ui.s.members.some((p) => p.id === ui.user.id)
-      ? [ui.user]
-      : []),
-  ]
-    .map((p) => option(p.id, p.name, selected))
-    .join("");

@@ -27,7 +27,7 @@ export FOUNDRY_SITE_TOKEN="<private Site service token>"
 node foundry-runner.mjs
 ```
 
-The service token is required for private hosted access. A runner may claim work only for its paired profile. Agent commands receive the configured model, thinking level, and prompt. They can post updates, attach artifacts, create follow-ups, consult the Chief of Staff, and select a permitted handoff. The bridge keeps its access tokens out of child processes. Source edits happen in the paired runner's working directory.
+The service token is required for private hosted access. A runner may claim work only for its paired profile. Agent commands receive the configured model, thinking level, and prompt. They can post updates, attach artifacts, create follow-ups, consult the Chief of Staff, and select a permitted handoff. Generated mockups and PDFs can be attached by repository-relative path, up to 5 MB per file. The bridge keeps its access tokens out of child processes. Source edits happen in the paired runner's working directory.
 
 ## Verify and build
 

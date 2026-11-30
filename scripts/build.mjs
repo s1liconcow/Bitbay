@@ -33,19 +33,34 @@ async function collect(dir) {
   }
 }
 await collect("public");
-const modules = [];
-for (const file of ["src/seed.js", "src/domain.js", "src/server.js"])
-  modules.push(
-    (await readFile(file, "utf8"))
-      .replace(/^import\s+[^;]*;\s*/gm, "")
-      .replace(/^export /gm, ""),
-  );
+async function moduleSource(file) {
+  return (await readFile(file, "utf8"))
+    .replace(/^import\s+[^;]*;\s*/gm, "")
+    .replace(/^export /gm, "");
+}
+const modules = await Promise.all(
+  ["src/seed.js", "src/domain.js", "src/server.js"].map(moduleSource),
+);
+const renderer = await Promise.all(
+  ["public/icons.js", "public/model.js", "public/views.js", "src/page.js"].map(
+    moduleSource,
+  ),
+);
+modules.push(
+  "const renderDocument = (() => {\n" +
+    renderer.join("\n\n") +
+    "\nreturn renderPage;\n})();",
+);
 modules.push("const ASSETS = " + JSON.stringify(assets) + ";");
 modules.push(`export default { async fetch(request,env) {
   const url=new URL(request.url);
   if(url.pathname.startsWith("/api/")) return handleApi(request,env);
   const asset=ASSETS[url.pathname==="/"?"/index.html":url.pathname];
   if(!asset||!["GET","HEAD"].includes(request.method))return new Response("Not found",{status:404});
+  if (url.pathname === "/" || url.pathname === "/index.html") {
+    const document = request.method==="HEAD" ? null : await renderDocument(request,env,asset[1]);
+    return new Response(document,{headers:{"Content-Type":asset[0],"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"}});
+  }
   const body=asset[2]?Uint8Array.from(atob(asset[1]),c=>c.charCodeAt(0)):asset[1];
   return new Response(request.method==="HEAD"?null:body,{headers:{"Content-Type":asset[0],"Cache-Control":"private, no-cache","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"}});
 }};`);

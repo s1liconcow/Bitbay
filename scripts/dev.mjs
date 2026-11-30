@@ -4,6 +4,7 @@ import { readFile, mkdir, writeFile, rename } from "node:fs/promises";
 import { resolve, extname, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { handleApi } from "../src/server.js";
+import { renderPage } from "../src/page.js";
 
 const root = resolve("public"),
   stateRoot = resolve(".sites-runtime/data");
@@ -117,7 +118,18 @@ const server = http.createServer(async (req, res) => {
         mime[extname(basename(path))] || "application/octet-stream",
       "Cache-Control": "no-cache",
     });
-    res.end(body);
+    if (path === resolve(root, "index.html")) {
+      const request = new Request(url, { headers: req.headers });
+      res.end(
+        await renderPage(
+          request,
+          { BUCKET: bucket, LOCAL_PREVIEW: true },
+          body.toString("utf8"),
+        ),
+      );
+    } else {
+      res.end(body);
+    }
   } catch (e) {
     res.writeHead(e.code === "ENOENT" ? 404 : 500);
     res.end(e.code === "ENOENT" ? "Not found" : "Request failed");

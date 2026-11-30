@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { createInitialState } from "../src/seed.js";
 import { applyCommand, claimJob, reportJob } from "../src/domain.js";
 import { handleApi } from "../src/server.js";
+import { renderPage } from "../src/page.js";
 
 class TestBucket {
   objects = new Map();
@@ -102,6 +103,48 @@ test("concurrent members keep both notes and retries create a single issue", asy
   ]);
   assert.equal((await a("/api/workspace?after=" + final.version)).state, null);
   assert.ok(!("credentials" in final.state) && !("receipts" in final.state));
+});
+
+test("the first HTML response includes the current board and a private hydration snapshot", async () => {
+  const env = { BUCKET: new TestBucket() };
+  const request = client(env);
+  await request("/api/actions", {
+    type: "issue.create",
+    projectId: "platform",
+    title: "Review R&D <layout>",
+    operationId: crypto.randomUUID(),
+  });
+  const connection = await request("/api/connections", {
+    profileId: "codex",
+    label: "Paired runner",
+    operationId: crypto.randomUUID(),
+  });
+  const template = await readFile(
+    new URL("../public/index.html", import.meta.url),
+    "utf8",
+  );
+  const html = await renderPage(
+    new Request(base, {
+      headers: {
+        "oai-authenticated-user-id": "alice",
+        "oai-authenticated-user-full-name": "Alice",
+      },
+    }),
+    env,
+    template,
+  );
+  assert.match(html, /Review R&amp;D &lt;layout&gt;/);
+  assert.match(html, /class="brief-banner"/);
+  assert.doesNotMatch(html, /class="boot"/);
+  assert.ok(!html.includes(connection.token));
+  const snapshot = JSON.parse(
+    html.match(
+      /<script type="application\/json" id="foundry-state">([\s\S]*?)<\/script>/,
+    )[1],
+  );
+  assert.equal(snapshot.user.name, "Alice");
+  assert.equal(snapshot.state.issues.length, 11);
+  assert.ok(!("credentials" in snapshot.state));
 });
 
 test("overlapping issue fields conflict and disjoint edits merge", () => {
@@ -397,6 +440,35 @@ test("pair, claim, consult, complete and revoke through the runner HTTP contract
   assert.equal((await runCall("claim", {}, "not-a-token")).status, 401);
   const { result: job } = await runCall("claim", {});
   assert.equal(job.issue.key, "PLT-033");
+  const upload = new FormData();
+  upload.set("operationId", crypto.randomUUID());
+  upload.set("id", job.id);
+  upload.set("lease", job.lease);
+  upload.set(
+    "file",
+    new File(
+      [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])],
+      "layout.png",
+      { type: "image/png" },
+    ),
+  );
+  const attach = await handleApi(
+    new Request(base + "/api/runner/artifact", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + conn.token },
+      body: upload,
+    }),
+    env,
+  );
+  assert.equal(attach.status, 200);
+  const current = (await request("/api/workspace")).state;
+  const mockup = current.issues
+    .find((i) => i.id === job.issue.id)
+    .artifacts.at(-1);
+  assert.equal(mockup.author, "codex");
+  assert.equal(mockup.mime, "image/png");
+  assert.ok(mockup.fileKey);
+
   assert.equal(
     (
       await runCall("report", {
@@ -437,16 +509,17 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
     await writeFile(
       hook,
       `import {writeFile} from "node:fs/promises";
-      const reports=[];globalThis.fetch=async(url,opts)=>{const body=JSON.parse(opts.body);let result=true;
+      const reports=[];globalThis.fetch=async(url,opts)=>{const body=opts.body instanceof FormData?{type:"artifact",name:opts.body.get("file").name}:JSON.parse(opts.body);let result=true;
       if(new URL(url).pathname.endsWith("/claim"))result={id:"run1",lease:"lease1",issue:{id:"i1",key:"TEST-001",title:"Validate adapter"},profile:{name:"Adapter",provider:"Antigravity",model:"configured-test-model",thinking:"High",prompt:"Validate the adapter."},routes:[],siblings:[]};
       else {reports.push(body);await writeFile(process.env.REPORT_FILE,JSON.stringify(reports));}
       return Response.json({result});};`,
     );
     await writeFile(
       agent,
-      `let input="";for await(const chunk of process.stdin)input+=chunk;
+      `import {writeFile} from "node:fs/promises";let input="";for await(const chunk of process.stdin)input+=chunk;
       if(process.env.FOUNDRY_RUNNER_TOKEN||!input.includes("TEST-001")||process.env.FOUNDRY_MODEL!=="configured-test-model"){console.error(JSON.stringify({unexpectedToken:!!process.env.FOUNDRY_RUNNER_TOKEN,issuePresent:input.includes("TEST-001"),model:process.env.FOUNDRY_MODEL}));process.exit(1);}
-      console.log(JSON.stringify({summary:"Adapter verified",artifacts:[{name:"result.md",body:"Passed"}]}));`,
+      await writeFile("preview.png",Buffer.from([137,80,78,71,13,10,26,10]));
+      console.log(JSON.stringify({summary:"Adapter verified",artifacts:[{name:"result.md",body:"Passed"},{name:"preview.png",path:"preview.png"}]}));`,
     );
     const run = promisify(execFile);
     const { stderr } = await run(
@@ -473,6 +546,11 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
       stderr + " " + reports.at(-1).summary,
     );
     assert.equal(reports.at(-1).summary, "Adapter verified");
+    assert.ok(
+      reports.some(
+        (report) => report.type === "artifact" && report.name === "preview.png",
+      ),
+    );
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
