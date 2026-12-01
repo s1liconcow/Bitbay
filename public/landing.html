@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#101312" />
-    <meta name="description" content="A shared workflow for your team and coding agents. Keep the brief, agent runs, and review together on every issue." />
-    <title>bitbay · A shared workflow for people and coding agents</title>
+    <meta name="description" content="A self-hostable, open-source multiplayer software factory. Plan with a Chief of Staff agent, track issues on a shared board, and dispatch to local harnesses or BYOK adapters." />
+    <title>bitbay · Your team’s open-source software factory</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/landing.css" />
@@ -28,88 +28,87 @@
     <main id="main">
       <section class="hero frame" aria-labelledby="hero-title">
         <div class="hero-copy">
-          <h1 id="hero-title">One issue.<br /><em>Every handoff.</em></h1>
-          <p>Pick up where your coding agents left off. Bitbay keeps the original brief, run history, and your team’s review on the same issue.</p>
+          <h1 id="hero-title">Your team’s<br /><em>software factory.</em></h1>
+          <p class="hero-intro">Bitbay is open source and yours to host. Define your stages and plan work with a Chief of Staff agent, then track issues on a board the whole team shares.</p>
           <div class="hero-actions">
-            <a class="primary-action" href="#workflow">Follow an issue <span class="arrow" aria-hidden="true"></span></a>
-            <a class="text-action" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self-host Bitbay <span class="arrow" aria-hidden="true"></span></a>
+            <a class="primary-action" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self-host Bitbay <span class="arrow" aria-hidden="true"></span></a>
+            <a class="text-action" href="#workflow">Explore the board <span class="arrow" aria-hidden="true"></span></a>
           </div>
+          <p class="storage-note">S3-compatible object storage is the only datastore Bitbay needs.</p>
         </div>
         <div class="assembly" aria-hidden="true">
           <img class="assembly-image" src="/brand/handoff-640.webp"
             srcset="/brand/handoff-640.webp 640w, /brand/handoff-1120.webp 1120w"
             sizes="(max-width: 719px) 88vw, (max-width: 1280px) 45vw, 560px"
             width="1120" height="1120" fetchpriority="high" alt="" />
-          <span class="callout callout-brief">Brief</span>
-          <span class="callout callout-build">Agent run</span>
-          <span class="callout callout-review">Review</span>
+          <span class="callout callout-board">Board</span>
+          <span class="callout callout-agents">Agents</span>
+          <span class="callout callout-storage">Storage</span>
         </div>
       </section>
       <div class="tools">
         <div class="frame tools-inner">
-          <p>Runs in your repo with</p>
-          <ul aria-label="Supported coding agents"><!--bitbay-harnesses--></ul>
+          <p>Local harnesses</p>
+          <ul aria-label="Supported local coding harnesses"><!--bitbay-harnesses--></ul>
+          <a class="byok-link" href="https://github.com/s1liconcow/Bitbay#bring-your-own-api-key">Bring your own API key <span class="arrow" aria-hidden="true"></span></a>
         </div>
       </div>
       <section id="workflow" class="workflow" aria-labelledby="workflow-title">
         <div class="frame workflow-inner">
           <div class="workflow-copy">
-            <h2 id="workflow-title">From brief to review.</h2>
+            <h2 id="workflow-title">From brief to board.</h2>
             <fieldset class="steps">
-              <legend class="visually-hidden">Explore the stages of an example issue</legend>
+              <legend class="visually-hidden">Follow the invoice issue through the example board</legend>
               <label class="step">
                 <input type="radio" name="stage" value="plan" aria-controls="example-plan" checked />
                 <span class="stage-icon plan-icon" aria-hidden="true"></span>
-                <span><strong>Plan the change</strong><span class="step-detail">The Chief of Staff turns your brief into issues you can edit and approve.</span></span>
+                <span><strong>Plan the work</strong><span class="step-detail">Describe a change to your Chief of Staff. Edit the proposed issues and choose what goes on the board.</span></span>
               </label>
               <label class="step">
                 <input type="radio" name="stage" value="build" aria-controls="example-build" />
                 <span class="stage-icon build-icon" aria-hidden="true"></span>
-                <span><strong>Build in your repo</strong><span class="step-detail">Route an issue to a coding agent. Its run notes and files stay with the work.</span></span>
+                <span><strong>Dispatch an issue</strong><span class="step-detail">Send the issue to a local harness or use your model provider’s API key through a BYOK adapter.</span></span>
               </label>
               <label class="step">
                 <input type="radio" name="stage" value="review" aria-controls="example-review" />
                 <span class="stage-icon review-icon" aria-hidden="true"></span>
-                <span><strong>Review the handoff</strong><span class="step-detail">Trace a change back to the request before you approve it or send it back.</span></span>
+                <span><strong>Review together</strong><span class="step-detail">A teammate can open the issue, inspect the agent’s run and files, and approve the work or send it back.</span></span>
               </label>
             </fieldset>
           </div>
-          <article class="issue" aria-labelledby="example-title">
-            <header class="issue-bar">
-              <span class="issue-label"><span class="issue-mark" aria-hidden="true"></span> Example issue</span>
-              <span class="issue-id">BIL-024</span>
+          <article class="board" aria-labelledby="example-title">
+            <header class="board-bar">
+              <h3 id="example-title"><span class="board-mark" aria-hidden="true"></span> Billing</h3>
+              <span>Example issue board</span>
             </header>
-            <div class="issue-body">
-              <h3 id="example-title">Download an invoice as a PDF</h3>
-              <div aria-live="polite" aria-atomic="true">
-                <div class="entry" id="example-plan">
-                  <span class="issue-status proposed">Proposed</span>
-                  <dl>
-                    <dt>Original brief</dt>
-                    <dd>“Our finance team needs a copy of each paid invoice for its records.”</dd>
-                    <dt>Chief of Staff · Proposed scope</dt>
-                    <dd>Add a PDF download to paid invoices in billing history. Match the total to the billing record.</dd>
-                  </dl>
+            <div class="team-brief">
+              <span>Team brief</span>
+              <blockquote>“Let customers download a copy of each paid invoice.”</blockquote>
+            </div>
+            <div class="lanes" aria-live="polite">
+              <section class="lane" aria-labelledby="scope-lane">
+                <h4 id="scope-lane"><i class="stage-icon plan-icon" aria-hidden="true"></i>Scope</h4>
+                <div class="ticket featured" id="example-plan">
+                  <small>BIL-024</small><strong>Download invoice PDFs</strong>
+                  <span class="owner">Chief of Staff</span>
                 </div>
-                <div class="entry" id="example-build">
-                  <span class="issue-status building">In build</span>
-                  <dl>
-                    <dt>Codex · Run note</dt>
-                    <dd>Added the download to paid invoices. The PDF uses the total from the billing record.</dd>
-                    <dt>Attached for review</dt>
-                    <dd class="filename">sample-invoice.pdf</dd>
-                  </dl>
+              </section>
+              <section class="lane" aria-labelledby="build-lane">
+                <h4 id="build-lane"><i class="stage-icon build-icon" aria-hidden="true"></i>Build</h4>
+                <div class="ticket featured" id="example-build">
+                  <small>BIL-024</small><strong>Download invoice PDFs</strong>
+                  <span class="owner agent">Codex</span>
                 </div>
-                <div class="entry" id="example-review">
-                  <span class="issue-status approved">Approved</span>
-                  <dl>
-                    <dt>Agent handoff</dt>
-                    <dd>The download is ready. Check the sample PDF against the paid invoice.</dd>
-                    <dt>Reviewer · Decision</dt>
-                    <dd>“The totals match, including tax. Ready to ship.”</dd>
-                  </dl>
+                <div class="ticket"><small>BIL-021</small><strong>Retry failed payments</strong><span class="owner human">Sam</span></div>
+              </section>
+              <section class="lane" aria-labelledby="review-lane">
+                <h4 id="review-lane"><i class="stage-icon review-icon" aria-hidden="true"></i>Review</h4>
+                <div class="ticket featured" id="example-review">
+                  <small>BIL-024</small><strong>Download invoice PDFs</strong>
+                  <span class="owner human">Mira</span>
                 </div>
-              </div>
+                <div class="ticket"><small>BIL-019</small><strong>Clarify refund emails</strong><span class="owner human">Lee</span></div>
+              </section>
             </div>
           </article>
         </div>

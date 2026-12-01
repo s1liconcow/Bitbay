@@ -117,6 +117,10 @@ Each provider attempt keeps its own role, model, machine, outcome, and handoff. 
 
 Existing workspaces keep their roles, assignments, prompts, model selections, and pending work. Download the current provider script to advertise capabilities. Existing role-scoped tokens retain that scope. Create a new provider token to serve the whole roster. The old runner download URL and `FOUNDRY_*` environment names are supported, with `BITBAY_*` taking precedence.
 
+### Bring your own API key
+
+For bring-your-own-key (BYOK) runs, configure your model provider’s API key on the runner machine using the environment variable your harness or adapter expects. Start the runner in that environment so the harness or adapter can use the key.
+
 For a custom adapter, set `BITBAY_AGENT_COMMAND` to its executable and optionally set `BITBAY_AGENT_ARGS` to a JSON array of arguments. Set `BITBAY_CAPABILITIES` to the combinations the adapter can run, for example `[{"harness":"agy","model":"my-model","efforts":["low","high"]}]`. The adapter receives the task on standard input and returns a JSON handoff on standard output. Its environment includes `BITBAY_HARNESS`, `BITBAY_MODEL` and `BITBAY_THINKING`.
 
 Custom handoffs can also include a `trace` array of events such as `{"type":"tool_call","id":"call-1","name":"read","input":{"path":"README.md"}}` and `{"type":"tool_result","id":"call-1","output":"…"}`, plus a `usage` object with `input_tokens` and `output_tokens`. Reuse the call ID when reporting the result.
