@@ -3,9 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "dev": "node scripts/dev.mjs",
+    "dev": "node src/serve.js --dev",
+    "start": "node src/serve.js",
     "build": "node scripts/build.mjs",
     "test": "node --test --test-isolation=none tests/factory.test.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1182.0"
   }
 }

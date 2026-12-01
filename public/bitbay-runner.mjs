@@ -30,7 +30,6 @@ const setting = (key) =>
 const config = {
   url: setting("URL"),
   runnerToken: setting("RUNNER_TOKEN"),
-  siteToken: setting("SITE_TOKEN"),
   command: setting("AGENT_COMMAND"),
   catalog: setting("CAPABILITIES"),
   args: setting("AGENT_ARGS"),
@@ -268,18 +267,12 @@ async function post(endpoint, body) {
         headers: {
           ...(multipart ? {} : { "Content-Type": "application/json" }),
           Authorization: "Bearer " + config.runnerToken,
-          ...(config.siteToken
-            ? {
-                "OAI-Sites-Authorization": "Bearer " + config.siteToken,
-              }
-            : {}),
         },
         body: packet,
         signal: AbortSignal.timeout(20000),
       });
       const data = await res.json().catch(() => ({
-        error:
-          "The Site did not return JSON. Check the Site URL and its service token.",
+        error: "bitbay did not return JSON. Check BITBAY_URL and the provider token.",
       }));
       if (!res.ok || data.error) {
         const err = new Error(data.error || "bitbay request failed");

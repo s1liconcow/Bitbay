@@ -4,13 +4,66 @@ bitbay is a shared software factory for people and coding agents. The Chief of S
 
 ## Run locally
 
-Use Node 22 or later. The app has no runtime dependencies.
+Use Node.js 22 LTS or newer.
 
 ```sh
+npm ci
 npm run dev
 ```
 
-Open the address on port 4173. Local workspace data is stored under the ignored `.sites-runtime/data` directory. Hosted workspaces use the private Site's authenticated identity and an R2 binding named `BUCKET`. Conditional writes, operation receipts, and scoped work leases preserve concurrent edits and retried handoffs.
+Open http://127.0.0.1:4173. Development mode uses `.bitbay/data` on disk and picks up an existing `.sites-runtime/data` directory if present. Set `BITBAY_DATA_DIR` to use a different local directory.
+
+## Host bitbay
+
+Run bitbay on any Node.js or container host that can reach a private S3-compatible bucket. The bucket can be with a separate provider. Its API must support strongly consistent reads and conditional `PutObject` with both `If-None-Match: *` and `If-Match`. bitbay uses those conditions to preserve concurrent edits and retried handoffs across server instances.
+
+1. Create the bucket. Give the app `GetObject` and `PutObject` access to its keys. On AWS S3, also grant `ListBucket` on the bucket so a missing key returns a 404.
+2. Set the following in your host's environment. On a VM, save them in a private `.env` file.
+
+   ```dotenv
+   BITBAY_ORIGIN=https://bitbay.example.com
+   BITBAY_USERS={"ada":{"name":"Ada Torres","password":"REPLACE_WITH_A_RANDOM_PASSWORD"}}
+   BITBAY_S3_BUCKET=bitbay-workspace
+   AWS_REGION=us-east-1
+   ```
+
+   Add an entry to `BITBAY_USERS` for each teammate, with a distinct generated password. Browsers prompt for these accounts using HTTP Basic authentication over HTTPS. All configured accounts can access the shared workspace. Update the secret and restart the app to change access.
+
+   The AWS SDK can use a workload role or the standard `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` variables. Set `AWS_SESSION_TOKEN` for temporary credentials. Use these same variables for access keys from other providers.
+
+   Leave `BITBAY_S3_ENDPOINT` unset for AWS S3. For a compatible service, set it to the provider's S3 API endpoint and use the provider's signing region. Custom endpoints default to path-style requests. Set `BITBAY_S3_PATH_STYLE=false` if yours requires virtual-host addressing. Set `BITBAY_S3_PREFIX` to reserve a namespace in a shared bucket.
+
+   For Cloudflare R2, use `https://<account-id>.r2.cloudflarestorage.com` and `AWS_REGION=auto`. [R2 S3 API documentation](https://developers.cloudflare.com/r2/api/s3/api/)
+3. Start the Node service. On a managed host, use `npm ci --omit=dev` to install and `npm start` to run it. The app listens on `0.0.0.0` and uses the host's `PORT` when supplied, or `4173`. On a VM running its own reverse proxy, bind to loopback.
+
+   ```sh
+   npm ci --omit=dev
+   HOST=127.0.0.1 node --env-file=.env src/serve.js
+   ```
+
+   For Docker on a VM, keep the container's default listening address and publish its port on loopback.
+
+   ```sh
+   docker build -t bitbay .
+   docker run -d --restart unless-stopped --name bitbay \
+     --env-file .env -p 127.0.0.1:4173:4173 bitbay
+   ```
+
+4. Route HTTPS for `BITBAY_ORIGIN` to the app port. Forward the `Authorization` header for browser sign-in and provider requests. If your VM runs Caddy, point DNS at the VM and use this configuration.
+
+   ```caddyfile
+   bitbay.example.com {
+     reverse_proxy 127.0.0.1:4173
+   }
+   ```
+
+5. Open the HTTPS URL and sign in. Create an issue and upload a file, then restart bitbay and confirm that both are still available.
+
+If you already operate S3 Append Proxy, you can set `BITBAY_S3_ENDPOINT` to its native S3 listener. Use the gateway's client credentials and keep reads in live-validation mode with a zero cache TTL. The upstream bucket still supplies the write conditions. [S3 Append Proxy gateway setup](https://github.com/s1liconcow/s3-append-proxy/blob/main/docs/s3-api.md)
+
+### Move an existing workspace
+
+Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json` and `files/` to the target bucket before starting the new instance. Preserve the object keys, content types, and custom metadata. If the old host manages the bucket, obtain an export of these objects before cutover. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. For returning members, set the account's optional `id` to the matching `members[].id` in the workspace JSON to preserve assignments and attribution. Existing provider tokens are backed by the workspace data. Update `BITBAY_URL` on each provider machine and download the current runner script.
 
 ## Work with agents
 
@@ -18,9 +71,7 @@ Open **Workflow** to assign roles to each step and choose its handoff routes. Un
 
 In **Agent roster**, create or edit a role. Choose **Codex**, **Claude Code**, or **Antigravity (agy)**, select a model and its thinking effort, and enter the system prompt. You can save a role before pairing a provider. The Chief of Staff also offers the built-in workspace planner.
 
-In **Connect local provider**, name your machine and choose **Create provider token**. Download the script into the repository where you want tasks to run. Use **Copy setup command** and paste it into a shell in that directory. The command includes the Site URL and your new provider token. For the private Site owner it also includes the existing Site service token. The command is available in the pairing dialog until you close it. Local development needs only the URL and provider token.
-
-For a private deployment, configure the hosted runtime secrets `BITBAY_SITE_TOKEN` and `BITBAY_PAIRING_OWNER_EMAIL` with the Site's service token and the owner's verified sign-in email. A one-time pairing response supplies the populated command to that owner.
+In **Connect local provider**, name your machine and choose **Create provider token**. Download the script into the repository where you want tasks to run. Use **Copy setup command** before closing the dialog and paste it into a shell in that directory. The command sets `BITBAY_URL` and `BITBAY_RUNNER_TOKEN`, then starts the provider.
 
 The picker starts with the published model and effort combinations for each CLI. Signed-in local CLIs report what your account can use through Codex’s app server, Claude Code’s model picker, and `agy models`. Their reports add account-specific models and refine the efforts for models they offer. Online providers take precedence over older reports. A fixed-effort model uses **default**. Sources are the [Codex model catalog](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json), [Claude Code model configuration](https://code.claude.com/docs/en/model-config), and [Antigravity CLI model list](https://antigravity.google/docs/cli/headless/).
 
@@ -39,4 +90,4 @@ npm test
 npm run build
 ```
 
-The build embeds the application assets in a Worker module at `dist/server/index.js`. The deployable hosting manifest is copied to `dist/.openai/hosting.json`.
+The build packages the Node service and its assets in `dist/`. To run from that directory, install dependencies with `npm ci --omit=dev` and start with `npm start` using the hosting environment above.

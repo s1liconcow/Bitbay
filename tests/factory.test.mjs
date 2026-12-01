@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInitialState, upgradeWorkspace } from "../src/seed.js";
+import { workspaceAuth } from "../src/auth.js";
 import {
   applyCommand,
   claimJob,
@@ -18,31 +19,22 @@ import { renderPage } from "../src/page.js";
 import { boardModel, defaultView } from "../public/model.js";
 import { createWorkspaceViews } from "../public/views.js";
 
-class TestBucket {
+class TestStorage {
   objects = new Map();
   async get(key) {
     await new Promise((resolve) => setImmediate(resolve));
-    const obj = this.objects.get(key);
-    return obj
-      ? {
-          ...obj,
-          body: obj.bytes,
-          json: async () => JSON.parse(obj.bytes.toString()),
-        }
-      : null;
+    return this.objects.get(key) ?? null;
   }
-  async put(key, value, options = {}) {
+  async put(key, value, { ifMatch, ifNoneMatch, contentType, filename }) {
     await new Promise((resolve) => setImmediate(resolve));
-    const old = this.objects.get(key),
-      condition = options.onlyIf || {};
-    if (condition.etagDoesNotMatch === "*" && old) return null;
-    if (condition.etagMatches && old?.etag !== condition.etagMatches)
+    const old = this.objects.get(key);
+    if ((ifNoneMatch === "*" && old) || (ifMatch && old?.etag !== ifMatch))
       return null;
     const obj = {
       etag: crypto.randomUUID(),
-      bytes: Buffer.from(value),
-      httpMetadata: options.httpMetadata,
-      customMetadata: options.customMetadata,
+      body: Buffer.from(value),
+      contentType,
+      filename,
     };
     this.objects.set(key, obj);
     return { etag: obj.etag };
@@ -51,6 +43,15 @@ class TestBucket {
 const user = { id: "test-engineer", name: "Engineer" };
 const domain = (s, cmd) => applyCommand(s, cmd, user);
 const base = "https://bitbay.test";
+const authenticate = workspaceAuth(JSON.stringify({
+  u1: { password: "factory-test", name: "Test Engineer" },
+  u2: { password: "factory-test", name: "Second Engineer" },
+  alice: { password: "factory-test", name: "Alice", id: "user-returning-member" },
+}));
+const basic = (login, password = "factory-test") =>
+  "Basic " + Buffer.from(login + ":" + password).toString("base64");
+const api = (request, storage) =>
+  handleApi(request, { storage, user: authenticate(request) });
 const catalog = [
   { harness: "codex", model: "engineering", efforts: ["low", "high"] },
   { harness: "claude", model: "sonnet", efforts: ["medium", "high"] },
@@ -75,27 +76,26 @@ function connectedWorkspace() {
   }
   return state;
 }
-function client(env, userId = "u1") {
+function client(storage, login = "u1") {
   return async function request(path, data, extra = {}) {
     const req = new Request(base + path, {
       method: data ? "POST" : "GET",
       headers: {
-        "oai-authenticated-user-id": userId,
-        "oai-authenticated-user-full-name": "Test Engineer",
+        Authorization: basic(login),
         ...(data ? { Origin: base, "content-type": "application/json" } : {}),
         ...extra,
       },
       body: data ? JSON.stringify(data) : undefined,
     });
-    const res = await handleApi(req, env);
+    const res = await api(req, storage);
     return { status: res.status, ...(await res.json()) };
   };
 }
 
 test("concurrent members keep both notes and retries create a single issue", async () => {
-  const env = { BUCKET: new TestBucket() },
-    a = client(env),
-    b = client(env, "u2");
+  const storage = new TestStorage(),
+    a = client(storage),
+    b = client(storage, "u2");
   const initial = await a("/api/workspace");
   assert.equal(initial.state.issues.length, 10);
   const cmd = {
@@ -138,8 +138,8 @@ test("concurrent members keep both notes and retries create a single issue", asy
 });
 
 test("the first HTML response includes the current board and a private hydration snapshot", async () => {
-  const env = { BUCKET: new TestBucket() };
-  const request = client(env);
+  const storage = new TestStorage(),
+    request = client(storage);
   await request("/api/actions", {
     type: "issue.create",
     projectId: "platform",
@@ -156,16 +156,10 @@ test("the first HTML response includes the current board and a private hydration
     new URL("../public/index.html", import.meta.url),
     "utf8",
   );
-  const html = await renderPage(
-    new Request(base, {
-      headers: {
-        "oai-authenticated-user-id": "alice",
-        "oai-authenticated-user-full-name": "Alice",
-      },
-    }),
-    env,
-    template,
-  );
+  const html = await renderPage(template, {
+    storage,
+    user: authenticate(new Request(base, { headers: { Authorization: basic("alice") } })),
+  });
   assert.match(html, /Review R&amp;D &lt;layout&gt;/);
   assert.match(html, /class="brief-banner"/);
   assert.match(html, /<title>Issue board · bitbay<\/title>/);
@@ -177,6 +171,7 @@ test("the first HTML response includes the current board and a private hydration
     )[1],
   );
   assert.equal(snapshot.user.name, "Alice");
+  assert.equal(snapshot.user.id, "user-returning-member");
   assert.equal(snapshot.state.issues.length, 11);
   assert.ok(!("credentials" in snapshot.state));
 });
@@ -421,9 +416,9 @@ test("a model-backed Chief of Staff can coordinate with the swarm and propose wo
   assert.equal(s.issues.find((i) => i.id === created).parentId, run.issue.id);
 });
 
-test("file artifacts round trip and write endpoints enforce origin and identity", async () => {
-  const env = { BUCKET: new TestBucket() },
-    request = client(env),
+test("file artifacts round trip and workspace routes enforce origin and identity", async () => {
+  const storage = new TestStorage(),
+    request = client(storage),
     oid = crypto.randomUUID();
   const form = new FormData();
   form.set("operationId", oid);
@@ -432,20 +427,21 @@ test("file artifacts round trip and write endpoints enforce origin and identity"
     "file",
     new File(["Design feedback"], "notes.txt", { type: "text/plain" }),
   );
-  const res = await handleApi(
+  const res = await api(
     new Request(base + "/api/upload", {
       method: "POST",
-      headers: { Origin: base, "oai-authenticated-user-id": "u1" },
+      headers: { Origin: base, Authorization: basic("u1") },
       body: form,
     }),
-    env,
+    storage,
   );
   assert.equal(res.status, 200);
   const body = await res.json(),
     file = body.state.issues.find((i) => i.id === "plt-32").artifacts.at(-1);
-  const fileRes = await handleApi(
-    new Request(base + "/api/artifacts/" + file.fileKey),
-    env,
+  const fileUrl = base + "/api/artifacts/" + file.fileKey;
+  const fileRes = await api(
+    new Request(fileUrl, { headers: { Authorization: basic("u1") } }),
+    storage,
   );
   assert.equal(await fileRes.text(), "Design feedback");
   assert.ok(
@@ -463,18 +459,28 @@ test("file artifacts round trip and write endpoints enforce origin and identity"
   );
   assert.equal(
     (
-      await handleApi(
+      await api(
         new Request(base + "/api/actions", { method: "POST", body: "{}" }),
-        env,
+        storage,
       )
     ).status,
     401,
   );
+  const denied = await api(new Request(fileUrl), storage);
+  assert.equal(denied.status, 401);
+  assert.match(denied.headers.get("WWW-Authenticate"), /^Basic /);
+  const spoofed = await request("/api/workspace", undefined, {
+    Authorization: basic("u1", "incorrect"),
+    "x-bitbay-member": "u1",
+    "oai-authenticated-user-id": "u1",
+  });
+  assert.equal(spoofed.status, 401);
+  assert.equal(spoofed.state, undefined);
 });
 
 test("pair, claim, consult, complete and revoke through the runner HTTP contract", async () => {
-  const env = { BUCKET: new TestBucket() },
-    request = client(env);
+  const storage = new TestStorage(),
+    request = client(storage);
   const conn = await request("/api/connections", {
     kind: "local",
     label: "Test runner",
@@ -546,13 +552,13 @@ test("pair, claim, consult, complete and revoke through the runner HTTP contract
       { type: "image/png" },
     ),
   );
-  const attach = await handleApi(
+  const attach = await api(
     new Request(base + "/api/runner/artifact", {
       method: "POST",
       headers: { Authorization: "Bearer " + conn.token },
       body: upload,
     }),
-    env,
+    storage,
   );
   assert.equal(attach.status, 200);
   const current = (await request("/api/workspace")).state;
@@ -603,7 +609,8 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
     await writeFile(
       hook,
       `import {writeFile} from "node:fs/promises";
-      const reports=[];globalThis.fetch=async(url,opts)=>{const body=opts.body instanceof FormData?{type:"artifact",name:opts.body.get("file").name}:JSON.parse(opts.body);let result=true;
+      const reports=[];globalThis.fetch=async(url,opts)=>{if(opts.headers.Authorization!=="Bearer test-scope"||opts.headers["OAI-Sites-Authorization"])throw Error("Unexpected authorization headers");
+      const body=opts.body instanceof FormData?{type:"artifact",name:opts.body.get("file").name}:JSON.parse(opts.body);let result=true;
       if(new URL(url).pathname.endsWith("/claim"))result={id:"run1",lease:"lease1",issue:{id:"i1",key:"TEST-001",title:"Validate adapter"},harness:"agy",role:{id:"adapter",name:"Adapter",model:"configured-test-model",thinking:"high",prompt:"Validate the adapter."},routes:[],siblings:[]};
       else {reports.push(body);await writeFile(process.env.REPORT_FILE,JSON.stringify(reports));}
       return Response.json({result});};`,
@@ -805,32 +812,27 @@ test("upgrading pre-harness roles preserves selections and holds ambiguous work 
   assert.deepEqual(upgradeWorkspace(structuredClone(s)), s);
 });
 
-test("owner pairing populates both shell values once and keeps them out of shared state", async () => {
-  const env = {
-    BUCKET: new TestBucket(),
-    BITBAY_SITE_TOKEN: "test'quote $HOME",
-    BITBAY_PAIRING_OWNER_EMAIL: "owner@example.test",
-  };
-  const request = client(env);
-  const headers = { "oai-authenticated-user-email": "Owner@Example.Test" };
+test("workspace members receive a one-time setup command with only the provider token", async () => {
+  const storage = new TestStorage();
+  const request = client(storage);
   const body = { kind: "local", operationId: crypto.randomUUID() };
-  const pairing = await request("/api/connections", body, headers);
+  const pairing = await request("/api/connections", body);
   assert.equal(pairing.status, 200);
   assert.ok(pairing.token);
   const { stdout } = await promisify(execFile)("/bin/sh", [
     "-c",
     [
-      'node() { printf "%s\\n" "$BITBAY_URL" "$BITBAY_RUNNER_TOKEN" "$BITBAY_SITE_TOKEN" "$1"; }',
+      'node() { printf "%s\\n" "$BITBAY_URL" "$BITBAY_RUNNER_TOKEN" "$1"; }',
       pairing.setupCommand,
     ].join("\n"),
   ]);
   assert.deepEqual(stdout.trimEnd().split("\n"), [
     base,
     pairing.token,
-    env.BITBAY_SITE_TOKEN,
     "bitbay-runner.mjs",
   ]);
-  const replay = await request("/api/connections", body, headers);
+  assert.doesNotMatch(pairing.setupCommand, /SITE_TOKEN|factory-test/);
+  const replay = await request("/api/connections", body);
   assert.equal(replay.id, pairing.id);
   assert.equal(replay.token, null);
   assert.equal(replay.setupCommand, null);
@@ -840,36 +842,24 @@ test("owner pairing populates both shell values once and keeps them out of share
       { ...body, operationId: crypto.randomUUID() },
       header,
     );
+  const otherMember = await pair({ Authorization: basic("u2") });
+  assert.ok(otherMember.token && otherMember.setupCommand.includes(otherMember.token));
+  assert.equal((await pair({ Authorization: "" })).status, 401);
   assert.equal(
-    (await pair({ "oai-authenticated-user-email": "member@example.test" }))
-      .setupCommand,
-    null,
-  );
-  assert.equal(
-    (await pair({ ...headers, "oai-authenticated-user-id": "" })).status,
-    401,
-  );
-  assert.equal(
-    (await pair({ ...headers, Origin: "https://elsewhere.test" })).status,
+    (await pair({ Origin: "https://elsewhere.test" })).status,
     403,
   );
   for (const value of [
     JSON.stringify(await request("/api/workspace")),
-    ...[...env.BUCKET.objects.values()].map((x) => x.bytes.toString()),
+    ...[...storage.objects.values()].map((x) => x.body.toString()),
   ]) {
-    assert.ok(
-      !value.includes(env.BITBAY_SITE_TOKEN) && !value.includes(pairing.token),
-    );
+    assert.ok(!value.includes(pairing.token) && !value.includes(otherMember.token));
   }
-  env.LOCAL_PREVIEW = true;
-  const dev = await pair({});
-  assert.ok(dev.setupCommand.includes(dev.token));
-  assert.ok(!dev.setupCommand.includes("BITBAY_SITE_TOKEN"));
 });
 
 test("arrival policy queues creations, moves, approved drafts and repeats exactly once", async () => {
-  const env = { BUCKET: new TestBucket() },
-    request = client(env);
+  const storage = new TestStorage(),
+    request = client(storage);
   const { state } = await request("/api/workspace");
   const steps = state.projects[0].steps;
   steps.find((st) => st.id === "design").runPolicy = "arrival";

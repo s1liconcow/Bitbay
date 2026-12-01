@@ -2,10 +2,10 @@ import { workspaceSnapshot } from "./server.js";
 import { boardModel, defaultView } from "../public/model.js";
 import { createWorkspaceViews } from "../public/views.js";
 
-export async function renderPage(request, env, template) {
+export async function renderPage(template, workspace) {
   let snapshot;
   try {
-    snapshot = await workspaceSnapshot(request, env);
+    snapshot = await workspaceSnapshot(workspace);
   } catch {
     snapshot = { state: null, user: null };
   }

@@ -889,7 +889,7 @@ function connect(d) {
       : token
         ? '<div class="inline-info">' +
           icon("lock", 15) +
-          'Copy this provider token before closing. Ask the Site owner for private Site access to run it locally.</div><div class="share-field"><input class="control secret-token" readonly value="' +
+          'Copy this provider token before closing.</div><div class="share-field"><input class="control secret-token" readonly value="' +
           esc(token) +
           '" aria-label="Provider token">' +
           ib("Copy provider token", "copy-token", "copy") +
@@ -976,7 +976,7 @@ function shareDialog() {
     new URLSearchParams({ project: ui.projectId, view: "board" });
   return frame(
     "Share this board",
-    '<p>Give teammates access in the Site’s sharing settings, then send them this board link.</p><label class="field"><span>Board link</span></label><div class="share-field"><input aria-label="Board link" readonly class="control" value="' +
+    '<p>Send this board link to teammates with a bitbay account.</p><label class="field"><span>Board link</span></label><div class="share-field"><input aria-label="Board link" readonly class="control" value="' +
       esc(link) +
       '">' +
       button("Copy", "copy-share", "copy", "btn") +
