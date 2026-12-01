@@ -61,13 +61,13 @@ a:focus-visible, .step:has(input:focus-visible) {
 }
 .header-inner, .footer-inner, .board-bar { justify-content: space-between; }
 .header-inner { min-height: 76px; }
-.brand, .nav-workflow, .footer-link {
+.brand, .nav-workflow, .signup-link, .footer-link {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
 }
 nav { gap: 30px; }
-.nav-workflow, .text-action, .footer-link {
+.nav-workflow, .signup-link, .text-action, .footer-link {
   color: var(--muted);
   font-size: 0.875rem;
   font-weight: 550;
@@ -435,4 +435,8 @@ h2 {
   .tools ul { gap: 10px; }
   .tools li { gap: 4px; font-size: 0.78rem; }
   .tools li svg { width: 17px; height: 17px; }
+}
+
+@media (max-width: 460px) {
+  .nav-workflow { display: none; }
 }

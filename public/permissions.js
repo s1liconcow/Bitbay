@@ -26,5 +26,16 @@ export const commandRoles = new Map([
   ["workflow.save", "admin"],
   ["role.save", "admin"],
   ["project.create", "admin"],
+  ["project.archive", "admin"],
+  ["project.delete", "admin"],
+  ["project.restore", "admin"],
+  ["chief.applySetup", "admin"],
   ["workspace.rename", "admin"],
 ]);
+
+export function workspacePath(path, workspaceId) {
+  if (!workspaceId) return path;
+  const url = new URL(path, "https://bitbay.invalid");
+  url.searchParams.set("workspace", workspaceId);
+  return url.pathname + url.search + url.hash;
+}

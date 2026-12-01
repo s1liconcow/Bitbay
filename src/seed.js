@@ -368,6 +368,27 @@ export function createInitialState(now = Date.now()) {
   };
 }
 
+export function createDemoState() {
+  const state = createInitialState();
+  state.workspace = "";
+  const demo = state.projects[0];
+  Object.assign(demo, { id: "demo", name: "Demo project", prefix: "DEMO" });
+  state.projects = [demo];
+  state.demoPeople = state.members;
+  state.members = [];
+  for (const issue of state.issues) {
+    issue.projectId = demo.id;
+    issue.key = issue.key.replace("PLT-", "DEMO-");
+    if (state.demoPeople.some((person) => person.id === issue.assignee))
+      issue.assignee = null;
+  }
+  for (const event of state.events) {
+    event.projectId = demo.id;
+    event.text = event.text.replace("PLT-", "DEMO-");
+  }
+  return state;
+}
+
 // Keep role IDs stable so assignments, workflow slots and historical authors survive.
 export function upgradeWorkspace(state) {
   if (state.roles) {

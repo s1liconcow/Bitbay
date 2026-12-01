@@ -11,6 +11,7 @@ import {
   ib,
   option,
   whoOptions,
+  projectRoles,
   COLORS,
   LABELS,
   PRIORITIES,
@@ -33,6 +34,8 @@ import {
   modelChoices,
   providerOnline,
 } from "./capabilities.js";
+import { hasRole, roleLabels, workspacePath } from "./permissions.js";
+import { retainedStages, topologies } from "./topologies.js";
 import { runActive } from "./model.js";
 import { lifecycleView } from "./lifecycle.js";
 import { projectMark } from "./views.js";
@@ -245,7 +248,12 @@ function detail(d) {
               ? '<img src="' +
                 (a.type === "mockup"
                   ? "/onboarding.svg"
-                  : "/api/artifacts/" + esc(a.fileKey)) +
+                  : esc(
+                      workspacePath(
+                        "/api/artifacts/" + a.fileKey,
+                        ui.user?.workspaceId,
+                      ),
+                    )) +
                 '" alt="' +
                 esc(a.name) +
                 '">'
@@ -411,13 +419,20 @@ function artifactDialog(d) {
       ? '<img class="artifact-image" src="' +
         (a.type === "mockup"
           ? "/onboarding.svg"
-          : "/api/artifacts/" + esc(a.fileKey)) +
+          : esc(
+              workspacePath(
+                "/api/artifacts/" + a.fileKey,
+                ui.user?.workspaceId,
+              ),
+            )) +
         '" alt="' +
         esc(a.name) +
         '">'
       : a.type === "file"
-        ? '<a class="btn" href="/api/artifacts/' +
-          esc(a.fileKey) +
+        ? '<a class="btn" href="' +
+          esc(
+            workspacePath("/api/artifacts/" + a.fileKey, ui.user?.workspaceId),
+          ) +
           '" download>' +
           icon("download", 15) +
           "Download " +
@@ -440,6 +455,12 @@ function workflow(d) {
     steps = d.steps;
   const content =
     '<p class="dialog-intro">Assign roles, choose when work starts, and set the handoff routes for each step.</p>' +
+    button(
+      "Ask the Chief of Staff for a workflow",
+      "ask-setup",
+      "chief",
+      "btn small",
+    ) +
     err +
     steps
       .map((st, index) => {
@@ -510,7 +531,7 @@ function workflow(d) {
                     '" data-index="' +
                     n +
                     '">' +
-                    ui.s.roles
+                    projectRoles()
                       .map((pr) => option(pr.id, pr.name, id))
                       .join("") +
                     "</select>" +
@@ -793,6 +814,7 @@ function chiefDialog(d) {
           esc(m.body) +
           "</p>" +
           (m.refs || []).map((id) => refRow(issue(id))).join("") +
+          setupOptions(m) +
           proposalView(m) +
           "</div>",
       )
@@ -806,7 +828,11 @@ function chiefDialog(d) {
         esc(parent.key) +
         "</div>"
       : "") +
-    '<div class="quick-prompts"><button data-a="prompt" data-id="Summarize the board">Summarize board</button><button data-a="prompt" data-id="What needs review?">Review queue</button></div><form class="composer" data-form="chat">' +
+    '<div class="quick-prompts"><button data-a="prompt" data-id="Summarize the board">Summarize board</button><button data-a="prompt" data-id="What needs review?">Review queue</button>' +
+    (!parent && hasRole(ui.user, "admin")
+      ? '<button data-a="ask-setup">Set up workflow</button>'
+      : "") +
+    '</div><form class="composer" data-form="chat">' +
     err +
     area(
       "body",
@@ -974,7 +1000,7 @@ function peopleList() {
 function shareDialog() {
   const link =
     location.origin +
-    location.pathname +
+    workspacePath(location.pathname, ui.user?.workspaceId) +
     "#" +
     new URLSearchParams({ project: ui.projectId, view: "board" });
   return frame(
@@ -985,7 +1011,9 @@ function shareDialog() {
       button("Copy", "copy-share", "copy", "btn") +
       '</div><hr class="section-rule">' +
       (ui.user?.verified
-        ? '<a class="btn" href="/settings/access">Members and invitations</a>'
+        ? '<a class="btn" href="' +
+          esc(workspacePath("/settings/access", ui.user.workspaceId)) +
+          '">Members and invitations</a>'
         : '<h3 class="section-title">Workspace members</h3>' + peopleList()),
     { glyph: "userPlus" },
   );
@@ -1006,7 +1034,9 @@ function settingsDialog(d) {
       ) +
         '<div class="section-label"><h3>Members</h3>' +
         (ui.user?.verified
-          ? '<a class="btn small" href="/settings/access">Manage access</a>'
+          ? '<a class="btn small" href="' +
+            esc(workspacePath("/settings/access", ui.user.workspaceId)) +
+            '">Manage access</a>'
           : button("Share board", "share", "userPlus", "btn small")) +
         "</div><div>" +
         (ui.user?.verified ? "" : peopleList()) +
@@ -1046,11 +1076,245 @@ function newProject(d) {
           select("color", choices(COLORS, v.color || "violet")),
         ) +
         "</div>" +
+        '<label class="choice-row"><span>Ask the Chief of Staff to suggest a workflow</span><input type="checkbox" name="setup" ' +
+        (v.setup ? "checked" : "") +
+        "></label>" +
         controls("Create project"),
     ),
     { glyph: "folder" },
   );
 }
+function setupOptions(message) {
+  if (!message.setup) return "";
+  return (
+    '<div class="setup-options">' +
+    message.setup.options
+      .map((id) => {
+        const preset = topologies.find((item) => item.id === id);
+        if (!preset) return "";
+        if (message.setup.applied)
+          return message.setup.applied === id
+            ? '<div class="accepted">' +
+                icon("check", 15) +
+                esc(preset.name) +
+                " applied</div>"
+            : "";
+        return (
+          '<section class="setup-option"><h4>' +
+          esc(preset.name) +
+          "</h4><p>" +
+          esc(preset.description) +
+          "</p>" +
+          button(
+            "Preview workflow",
+            "preview-setup",
+            "workflow",
+            "btn small",
+            dataId(id) + ' data-message="' + esc(message.id) + '"',
+          ) +
+          "</section>"
+        );
+      })
+      .join("") +
+    "</div>"
+  );
+}
+
+function setupPreview(d) {
+  const preset = topologies.find((item) => item.id === d.id);
+  const retained = retainedStages(project(), ui.s.issues, preset);
+  const stages = preset.stages
+    .map((stage) => {
+      const role = preset.roles.find((item) => item.key === stage.role);
+      const next = stage.next.map(
+        (id) => preset.stages.find((item) => item.id === id).name,
+      );
+      return (
+        "<li><strong>" +
+        esc(stage.name) +
+        "</strong><span>" +
+        esc(role?.name || "Human") +
+        (stage.slots ? " · " + stage.slots + " slots" : "") +
+        (stage.manual ? " · queue manually" : "") +
+        (next.length ? " → " + esc(next.join(" or ")) : "") +
+        "</span></li>"
+      );
+    })
+    .join("");
+  const roles = preset.roles
+    .map((role) => {
+      const existing = ui.s.roles.find(
+        (r) =>
+          r.projectId === project().id &&
+          r.templateKey === preset.id + "-" + role.key,
+      );
+      const chosen = d.form?.[role.key] ?? existing?.harness ?? role.harness;
+      return (
+        '<div class="setup-role">' +
+        field(
+          role.name,
+          select(
+            role.key,
+            localHarnesses
+              .map((id) => option(id, harnessLabels[id], chosen))
+              .join(""),
+          ),
+        ) +
+        '<p class="help-text">' +
+        esc(existing?.prompt || role.prompt) +
+        "</p></div>"
+      );
+    })
+    .join("");
+  return frame(
+    preset.name,
+    frm(
+      "apply-setup",
+      "<p>" +
+        esc(preset.handoff) +
+        '</p><h3 class="section-title">Stages and handoffs</h3><ol class="setup-stages">' +
+        stages +
+        "</ol>" +
+        (retained.length
+          ? '<p class="inline-info">Existing issues stay in ' +
+            esc(retained.map((st) => st.name).join(", ")) +
+            ".</p>"
+          : "") +
+        '<h3 class="section-title">Roles and harnesses</h3>' +
+        roles +
+        '<p class="help-text">Based on <a target="_blank" rel="noreferrer" href="' +
+        esc(preset.url) +
+        '">' +
+        esc(preset.source) +
+        "</a>.</p>" +
+        (hasRole(ui.user, "admin")
+          ? controls("Apply workflow")
+          : '<p class="help-text">An admin can apply this workflow.</p>'),
+    ),
+    { glyph: "workflow", wide: true },
+  );
+}
+
+function projectManager() {
+  const row = (p, archived) =>
+    '<div class="manage-project">' +
+    projectMark(p) +
+    "<strong>" +
+    esc(p.name) +
+    "</strong><div>" +
+    (archived
+      ? button("Restore", "restore-project", "", "btn small", dataId(p.id))
+      : button("Archive", "archive-project", "", "btn small", dataId(p.id))) +
+    ib("Delete " + p.name, "delete-project", "trash", dataId(p.id)) +
+    "</div></div>";
+  const archived = ui.s.archivedProjects || [];
+  return frame(
+    "Manage projects",
+    '<h3 class="section-title">Active projects</h3>' +
+      (ui.s.projects.map((p) => row(p, false)).join("") ||
+        '<p class="help-text">No active projects.</p>') +
+      '<h3 class="section-title section-spacer">Archived projects</h3>' +
+      (archived.map((p) => row(p, true)).join("") ||
+        '<p class="help-text">No archived projects.</p>'),
+    { glyph: "folder" },
+  );
+}
+
+function projectConfirmation(d) {
+  const removing = d.action === "delete";
+  const label = removing ? "Delete project" : "Archive project";
+  return frame(
+    label,
+    frm(
+      "manage-project",
+      "<p>" +
+        (removing
+          ? "Permanently delete <strong>" +
+            esc(d.name) +
+            "</strong>, including its issues, files, run history and briefings?"
+          : "Archive <strong>" +
+            esc(d.name) +
+            "</strong> and cancel its pending runs? You can restore the project and its history later.") +
+        "</p>" +
+        (removing
+          ? field(
+              "Type the project name to confirm",
+              input(
+                "name",
+                d.form?.name,
+                d.name,
+                'required autocomplete="off" data-autofocus',
+              ),
+            )
+          : "") +
+        '<div class="form-actions">' +
+        button("Cancel", "close", "", "btn ghost") +
+        '<button class="btn ' +
+        (removing ? "danger" : "primary") +
+        '" type="submit">' +
+        label +
+        "</button></div>",
+    ),
+    { glyph: removing ? "trash" : "folder" },
+  );
+}
+
+export const tourStops = [
+  {
+    page: "board",
+    title: "Follow an issue",
+    icon: "board",
+    text: "Each column is a stage. Open an issue to see its original request, notes, artifacts and handoffs. Drag a card when it is ready for the next stage.",
+  },
+  {
+    page: "board",
+    title: "Plan with the Chief of Staff",
+    icon: "chief",
+    text: "Open a briefing to turn an idea into issue drafts. An admin can also ask for a workflow, preview its stages and assign a harness to each agent role.",
+  },
+  {
+    page: "agents",
+    title: "Give each role a job",
+    icon: "bot",
+    text: "The agent roster holds role instructions and model choices. Connect a local provider to let its installed harnesses pick up matching work.",
+  },
+  {
+    page: "runs",
+    title: "Track runs with your team",
+    icon: "list",
+    text: "The run queue shows what is waiting, who picked it up and how it finished. Use Share to invite teammates or send them a board link.",
+  },
+];
+
+function tourDialog(d) {
+  const stop = tourStops[d.step];
+  return frame(
+    stop.title,
+    '<div class="tour-progress" aria-label="Step ' +
+      (d.step + 1) +
+      " of " +
+      tourStops.length +
+      '">' +
+      tourStops
+        .map(
+          (_, index) =>
+            '<i class="' + (index <= d.step ? "filled" : "") + '"></i>',
+        )
+        .join("") +
+      '</div><p class="tour-text">' +
+      esc(stop.text) +
+      '</p><div class="tour-actions">' +
+      button("Skip tour", "finish-tour", "", "btn ghost") +
+      '<span class="grow"></span>' +
+      (d.step ? button("Back", "tour-back", "", "btn") : "") +
+      (d.step === tourStops.length - 1
+        ? button("Finish tour", "finish-tour", "check", "btn primary")
+        : button("Next", "tour-next", "", "btn primary")) +
+      "</div>",
+    { glyph: stop.icon },
+  );
+}
+
 export function searchResults(q = "") {
   const match = q.toLowerCase().trim(),
     items = ui.s.issues
@@ -1113,6 +1377,47 @@ export function renderDialog() {
       return settingsDialog(d);
     case "new-project":
       return newProject(d);
+    case "tour":
+      return tourDialog(d);
+    case "setup-preview":
+      return setupPreview(d);
+    case "manage-projects":
+      return projectManager();
+    case "confirm-project":
+      return projectConfirmation(d);
+    case "workspaces":
+      return frame(
+        "Switch workspace",
+        d.error
+          ? '<p class="form-error">' + esc(d.error) + "</p>"
+          : d.workspaces
+            ? d.workspaces
+                .map(
+                  (w) =>
+                    '<a class="workspace-choice" data-a="switch-workspace" ' +
+                    dataId(w.id) +
+                    ' href="' +
+                    esc(workspacePath("/", w.id)) +
+                    '">' +
+                    icon("layers", 17) +
+                    "<strong>" +
+                    esc(w.name || "Name your workspace") +
+                    "</strong><small>" +
+                    esc(roleLabels[w.role]) +
+                    "</small>" +
+                    (w.id === ui.user.workspaceId ? icon("check", 15) : "") +
+                    "</a>",
+                )
+                .join("") +
+              button(
+                "Create a workspace",
+                "create-workspace",
+                "plus",
+                "btn section-spacer",
+              )
+            : "<p>Loading workspaces…</p>",
+        { glyph: "layers" },
+      );
     case "search":
       return (
         '<div class="scrim" data-scrim><section class="modal wide" role="dialog" aria-modal="true" aria-label="Search workspace"><div class="search-box">' +
@@ -1168,7 +1473,7 @@ export function renderMenu() {
         select(
           "agent",
           option("", "Anyone", ui.filters.agent) +
-            [...ui.s.roles, ...ui.s.members]
+            [...projectRoles(), ...ui.s.members]
               .map((a) => option(a.id, a.name, ui.filters.agent))
               .join(""),
           'data-filter="agent"',
@@ -1224,6 +1529,13 @@ export function renderMenu() {
       .join("");
   else if (m.type === "workspace-menu")
     html =
+      (ui.user?.verified
+        ? row("Switch workspace", "workspaces", "layers")
+        : "") +
+      row("Workspace tour", "tour", "help") +
+      (hasRole(ui.user, "admin")
+        ? row("Manage projects", "manage-projects", "folder")
+        : "") +
       row("Workspace settings", "settings", "settings") +
       row("Workspace members", "members", "users") +
       row("Share board", "share", "link");
@@ -1241,7 +1553,10 @@ export function renderMenu() {
         )
         .join("") +
       '<hr class="menu-rule">' +
-      row("New project", "new-project", "plus");
+      (hasRole(ui.user, "admin")
+        ? row("Manage projects", "manage-projects", "folder") +
+          row("New project", "new-project", "plus")
+        : "");
   return (
     '<div class="pop ' +
     (wide ? "wide" : "") +

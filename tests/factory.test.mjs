@@ -1648,3 +1648,216 @@ test("an edited CoS proposal keeps its request, planning session, stages and eve
     /original request was not recorded/,
   );
 });
+
+test("project setup previews all patterns, keeps occupied stages and atomically configures project roles", async () => {
+  const storage = new TestStorage(),
+    request = client(storage);
+  const action = (cmd) =>
+    request("/api/actions", { operationId: crypto.randomUUID(), ...cmd });
+  const ask = (body) =>
+    action({ type: "chief.chat", projectId: "platform", body });
+  const draft = await ask("Help me set up my stages and agent roles");
+  const msg = draft.state.chats.find((m) => m.id === draft.result);
+  assert.deepEqual(msg.setup.options, ["swarm", "adversarial", "refinement"]);
+  assert.equal(draft.state.roles.length, 4);
+  const result = await action({
+    type: "chief.applySetup",
+    messageId: msg.id,
+    topology: "adversarial",
+    harnesses: { verifier: "codex" },
+  });
+  assert.equal(result.status, 200);
+  const board = result.state;
+  const stages = board.projects[0].steps;
+  assert.equal(stages[0].id, "debate-build");
+  assert.ok(
+    board.issues.every((issue) =>
+      stages.some((stage) => stage.id === issue.stepId),
+    ),
+  );
+  assert.equal(board.projects[1].steps[0].id, "intake");
+  assert.deepEqual(
+    board.roles.filter((r) => r.projectId === "platform").map((r) => r.harness),
+    ["codex", "claude", "codex"],
+  );
+  assert.equal(
+    (
+      await action({
+        type: "chief.applySetup",
+        messageId: msg.id,
+        topology: "swarm",
+      })
+    ).status,
+    409,
+  );
+  const next = await ask("Use an evaluator–optimizer");
+  const wf = board.projects[0].steps.map((s, i) =>
+    i ? s : { ...s, name: "Custom build" },
+  );
+  await action({ type: "workflow.save", projectId: "platform", steps: wf });
+  assert.equal(
+    (
+      await action({
+        type: "chief.applySetup",
+        messageId: next.result,
+        topology: "refinement",
+      })
+    ).status,
+    409,
+  );
+});
+
+test("archive, restore and delete handle the final project, stored files and in-flight runs", async () => {
+  const storage = new TestStorage();
+  storage.delete = async (key) => storage.objects.delete(key);
+  const request = client(storage);
+  const action = (cmd) =>
+    request("/api/actions", { operationId: crypto.randomUUID(), ...cmd });
+  const archive = {
+    type: "project.archive",
+    projectId: "platform",
+    confirmName: "Platform v2",
+  };
+  const staged = await action({
+    type: "job.queue",
+    issueId: "plt-33",
+    roleId: "codex",
+  });
+  assert.equal(staged.status, 200);
+  const form = new FormData();
+  form.set("operationId", crypto.randomUUID());
+  form.set("issueId", "plt-33");
+  form.set("file", new File(["private"], "notes.txt", { type: "text/plain" }));
+  const stored = await (
+    await api(
+      new Request(base + "/api/upload", {
+        method: "POST",
+        body: form,
+        headers: {
+          Origin: base,
+          "X-Bitbay-Request": "1",
+          "X-Test-Member": "u1",
+        },
+      }),
+      storage,
+    )
+  ).json();
+  const key = stored.state.issues
+    .find((i) => i.id === "plt-33")
+    .artifacts.at(-1).fileKey;
+  assert.equal((await action({ ...archive, confirmName: "" })).status, 400);
+  const gone = await action(archive);
+  assert.equal(gone.state.archivedProjects[0].id, "platform");
+  assert.equal(gone.state.issues.length, 0);
+  assert.equal((await request("/api/artifacts/" + key)).status, 404);
+  assert.equal(
+    (
+      await action({
+        type: "note.add",
+        issueId: "plt-33",
+        body: "Late comment",
+      })
+    ).status,
+    409,
+  );
+  const back = await action({ type: "project.restore", projectId: "platform" });
+  assert.equal(back.state.issues.length, 10);
+  assert.equal(back.state.jobs[0].status, "cancelled");
+  assert.equal(
+    (await action({ type: "project.delete", projectId: "platform" })).status,
+    400,
+  );
+  for (const project of back.state.projects)
+    assert.equal(
+      (
+        await action({
+          type: "project.delete",
+          projectId: project.id,
+          confirmName: project.name,
+        })
+      ).status,
+      200,
+    );
+  const state = (await request("/api/workspace")).state;
+  assert.equal(state.projects.length, 0);
+  assert.equal(state.jobs.length, 0);
+  assert.equal(storage.objects.has("files/" + key), false);
+  assert.match(
+    createWorkspaceViews(
+      boardModel(defaultView(state, { role: "owner" })),
+    ).shell(),
+    /No active projects/,
+  );
+  assert.equal(
+    (await action({ type: "project.create", name: "Fresh", prefix: "NEW" }))
+      .state.projects.length,
+    1,
+  );
+});
+
+test("research swarm dispatches independent investigations and includes their findings for synthesis", () => {
+  const state = createInitialState();
+  const projectId = state.projects[1].id;
+  const msg = domain(state, {
+    type: "chief.chat",
+    projectId,
+    body: "Set up a research swarm",
+  });
+  domain(state, {
+    type: "chief.applySetup",
+    messageId: msg,
+    topology: "swarm",
+  });
+  const provider = {
+    id: "research-machine",
+    label: "Research",
+    capabilities: state.roles
+      .filter((r) => r.projectId === projectId)
+      .map((r) => ({
+        harness: r.harness,
+        model: r.model,
+        efforts: [r.thinking],
+      })),
+  };
+  const issueId = domain(state, {
+    type: "issue.create",
+    projectId,
+    title: "Compare release options",
+  });
+  const lead = claimJob(state, provider);
+  assert.equal(lead.issue.id, issueId);
+  reportJob(state, provider, {
+    id: lead.id,
+    lease: lead.lease,
+    type: "complete",
+    summary: "Split into two questions.",
+    followups: [
+      { title: "Check evidence", stepId: "swarm-evidence" },
+      { title: "Compare alternatives", stepId: "swarm-alternatives" },
+    ],
+    nextStep: "swarm-synthesis",
+  });
+  const first = claimJob(state, provider),
+    second = claimJob(state, provider);
+  assert.notEqual(first.id, second.id);
+  assert.equal(first.issue.parentId, issueId);
+  assert.equal(second.issue.parentId, issueId);
+  for (const job of [first, second])
+    reportJob(state, provider, {
+      id: job.id,
+      lease: job.lease,
+      type: "complete",
+      nextStep: "swarm-review",
+      summary: "Evidence for " + job.issue.title,
+    });
+  assert.equal(claimJob(state, provider), null);
+  const editor = state.roles.find(
+    (role) => role.templateKey === "swarm-editor",
+  );
+  domain(state, { type: "job.queue", issueId, roleId: editor.id });
+  assert.ok(
+    claimJob(state, provider).followupFindings.every((child) =>
+      child.findings.some((note) => note.startsWith("Evidence for")),
+    ),
+  );
+});

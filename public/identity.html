@@ -32,7 +32,13 @@
         <button id="show-email" class="identity-text-button" type="button">
           Set up a passkey or recover access
         </button>
+        <a id="sign-up" class="identity-text-button" href="/signup">Create an account</a>
+        <button id="join-account" class="btn primary" type="button" hidden>Accept invitation</button>
         <form id="email-form" hidden>
+          <label class="field" id="signup-name-field" hidden>
+            <span>Your name</span>
+            <input class="control" id="signup-name" autocomplete="name" maxlength="70" />
+          </label>
           <label class="field" for="email"
             ><span>Email address</span>
             <input

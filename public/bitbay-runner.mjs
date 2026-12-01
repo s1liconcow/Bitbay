@@ -317,6 +317,7 @@ const issueOutput = {
   followups: [
     {
       title: "A follow-up issue",
+      stepId: "optional stage ID from followupStages",
       description: "Context and acceptance criteria",
     },
   ],

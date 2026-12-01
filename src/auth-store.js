@@ -3,6 +3,8 @@ import { Problem } from "./domain.js";
 import { jsonResponse } from "./http.js";
 import { hasRole } from "../public/permissions.js";
 
+import { originalWorkspace } from "./tenants.js";
+
 const key = "factory/auth-v1.json";
 export const minute = 60_000;
 export const day = 24 * 60 * minute;
@@ -36,24 +38,33 @@ export function memberId(value) {
 }
 
 function initialState(raw) {
-  if (!raw)
-    throw new Problem("The workspace owner needs to be configured.", 503);
   let owner;
   try {
-    const { email, name, id } = JSON.parse(raw);
-    owner = {
-      id: id === undefined ? "user-" + crypto.randomUUID() : memberId(id),
-      name: memberName(name),
-      email: emailAddress(email),
-      role: "owner",
-      handle: randomToken(),
-    };
+    if (raw) {
+      const { email, name, id } = JSON.parse(raw);
+      owner = {
+        id: id === undefined ? "user-" + crypto.randomUUID() : memberId(id),
+        name: memberName(name),
+        email: emailAddress(email),
+        handle: randomToken(),
+      };
+    }
   } catch {
     throw new Problem("The workspace owner configuration is invalid.", 503);
   }
   return {
     revision: 0,
-    members: [owner],
+    members: owner ? [owner] : [],
+    memberships: owner
+      ? [
+          {
+            accountId: owner.id,
+            id: owner.id,
+            workspaceId: originalWorkspace,
+            role: "owner",
+          },
+        ]
+      : [],
     invites: [],
     passkeys: [],
     sessions: [],
@@ -67,12 +78,22 @@ function initialState(raw) {
 
 export async function readAuth({ storage }) {
   const stored = await storage.get(key);
-  return (
-    stored && {
-      state: await new Response(stored.body).json(),
-      etag: stored.etag,
+  if (!stored) return null;
+  const state = await new Response(stored.body).json();
+  if (!state.memberships) {
+    state.memberships = state.members.map(({ id, role, removed }) => ({
+      id,
+      accountId: id,
+      role,
+      removed,
+      workspaceId: originalWorkspace,
+    }));
+    for (const account of state.members) {
+      delete account.role;
+      delete account.removed;
     }
-  );
+  }
+  return { state, etag: stored.etag };
 }
 
 // The conditional write commits membership, proofs, credentials and sessions together.
@@ -137,10 +158,31 @@ export function sessionMember(state, context, at = Date.now()) {
     (item) =>
       item.hash === hash && item.origin === context.origin && item.expires > at,
   );
-  const member =
-    session &&
-    state.members.find((item) => item.id === session.memberId && !item.removed);
-  return member ? { member, session } : null;
+  const account =
+    session && state.members.find((entry) => entry.id === session.memberId);
+  if (!account) return null;
+  const seats = state.memberships.filter(
+    (seat) => seat.accountId === account.id && !seat.removed,
+  );
+  if (!seats.length) return null;
+  const seat =
+    context.workspaceId != null
+      ? seats.find((entry) => entry.workspaceId === context.workspaceId)
+      : seats.find((entry) => entry.workspaceId === session.workspaceId) ||
+        seats[0];
+  if (!seat)
+    throw new Problem("You do not have access to this workspace.", 403);
+  return {
+    account,
+    session,
+    workspaceId: seat.workspaceId,
+    member: {
+      id: seat.id,
+      email: account.email,
+      name: account.name,
+      role: seat.role,
+    },
+  };
 }
 
 export function requireMember(
@@ -164,16 +206,34 @@ export async function identify(context) {
   const identity = sessionMember((await readAuth(context))?.state, context);
   if (!identity) return null;
   const { id, name, role } = identity.member;
-  return { id, name, role, verified: true };
+  return {
+    id,
+    name,
+    role,
+    verified: true,
+    workspaceId: identity.workspaceId,
+    needsTour: !!identity.account.needsTour,
+  };
 }
 
-export function addSession(state, context, at, memberId, passkeyId, token) {
+export function addSession(
+  state,
+  context,
+  at,
+  memberId,
+  passkeyId,
+  token,
+  workspaceId,
+) {
+  const account = state.members.find((entry) => entry.id === memberId);
+  if (workspaceId) account.lastWorkspaceId = workspaceId;
   const previous = cookieHash(context, "session");
   state.sessions = state.sessions.filter((item) => item.hash !== previous);
   state.sessions.push({
     hash: tokenHash(token),
     memberId,
     passkeyId,
+    workspaceId: workspaceId ?? account.lastWorkspaceId,
     origin: context.origin,
     created: at,
     expires: at + 7 * day,
@@ -193,7 +253,45 @@ export function useBudget(state, at, entries) {
   }
 }
 
-export function auditAccess(state, at, action, actor, subject) {
-  state.events.unshift({ at, action, actor, subject });
-  state.events.length = Math.min(state.events.length, 60);
+export function joinInvitation(state, invite, account, at) {
+  const workspaceId = invite.workspaceId ?? originalWorkspace;
+  const seat = state.memberships.find(
+    (entry) =>
+      entry.workspaceId === workspaceId && entry.accountId === account.id,
+  );
+  if (seat && !seat.removed)
+    throw new Problem("You already belong to this workspace.", 409);
+  const membership = {
+    id: invite.member.id,
+    accountId: account.id,
+    workspaceId,
+    role: invite.member.role,
+  };
+  if (seat) Object.assign(seat, membership, { removed: null });
+  else state.memberships.push(membership);
+  state.invites = state.invites.filter((entry) => entry !== invite);
+  state.emailChallenges = state.emailChallenges.filter(
+    (entry) => entry.inviteHash !== invite.hash,
+  );
+  state.enrollments = state.enrollments.filter(
+    (entry) => entry.inviteHash !== invite.hash,
+  );
+  auditAccess(
+    state,
+    at,
+    "Invitation accepted",
+    account.email,
+    membership.role,
+    workspaceId,
+  );
+  return workspaceId;
+}
+
+export function auditAccess(state, at, action, actor, subject, workspaceId) {
+  state.events.unshift({ at, action, actor, subject, workspaceId });
+  let count = 0;
+  state.events = state.events.filter(
+    (event) =>
+      (event.workspaceId ?? originalWorkspace) !== workspaceId || ++count <= 60,
+  );
 }

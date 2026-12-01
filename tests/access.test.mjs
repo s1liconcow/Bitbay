@@ -142,11 +142,11 @@ async function fixture(t) {
               : {
                   Origin: origin,
                   "X-Bitbay-Request": "1",
-                  "Content-Type": "application/json",
+                  ...(input instanceof FormData ? {} : { "Content-Type": "application/json" }),
                 }),
             ...headers,
           },
-          body: input === undefined ? undefined : JSON.stringify(input),
+          body: input === undefined ? undefined : input instanceof FormData ? input : JSON.stringify(input),
         });
         const response = await serveApplication(request, environment);
         for (const cookie of response.headers.getSetCookie()) {
@@ -161,10 +161,11 @@ async function fixture(t) {
       },
     };
   }
-  async function verifyEmail(client, email, invite) {
+  async function verifyEmail(client, email, invite, signup = false) {
     const started = await client.send("/auth/email/start", {
       email,
       ...(invite ? { invite } : {}),
+      ...(signup ? { signup: true, name: email.split("@")[0] } : {}),
     });
     assert.equal(started.status, 200);
     assert.match(
@@ -186,8 +187,8 @@ async function fixture(t) {
     const passkey = authenticator();
     return { passkey, proof: passkey.register(options.data) };
   }
-  async function enrolled(client, email, invite) {
-    const proof = await verifyEmail(client, email, invite);
+  async function enrolled(client, email, invite, signup = false) {
+    const proof = await verifyEmail(client, email, invite, signup);
     assert.equal((await proof.verify()).status, 200);
     const registration = await register(client);
     assert.equal(
@@ -480,4 +481,195 @@ test("invites require the exact recipient and permissions follow current members
     200,
   );
   assert.equal((await demoted.send("/api/workspace")).status, 401);
+});
+
+test("new accounts get private demo boards, workspace-bound invitations, providers and a one-time tour", async (t) => {
+  const { browser, enrolled, inviteMember } = await fixture(t);
+  const a = browser(),
+    b = browser(),
+    outsider = browser();
+  const aKey = await enrolled(a, "alpha@example.com", undefined, true);
+  await enrolled(b, "beta@example.com", undefined, true);
+  await enrolled(outsider, "other@example.com", undefined, true);
+  const action = (client, cmd, workspaceId) =>
+    client.send(
+      "/api/actions" + (workspaceId ? "?workspace=" + workspaceId : ""),
+      { operationId: crypto.randomUUID(), ...cmd },
+    );
+  const initial = (await a.send("/api/workspace")).data;
+  const wa = initial.user.workspaceId;
+  const wb = (await b.send("/api/workspace")).data.user.workspaceId;
+  assert.notEqual(wa, wb);
+  assert.equal(initial.state.workspace, "");
+  assert.deepEqual(
+    initial.state.projects.map((p) => p.name),
+    ["Demo project"],
+  );
+  assert.equal(initial.state.issues.length, 10);
+  assert.equal(initial.user.needsTour, true);
+  assert.match(
+    await (await a.send("/")).response.text(),
+    /Name your workspace/,
+  );
+  assert.equal(
+    (await action(a, { type: "workspace.rename", name: "Alpha" })).status,
+    200,
+  );
+  assert.equal(
+    (await action(b, { type: "workspace.rename", name: "Beta" })).status,
+    200,
+  );
+  const bAccess = "/api/workspace/access?workspace=" + wb;
+  const aBoard = "/api/workspace?workspace=" + wa;
+  assert.equal((await a.send(bAccess)).status, 403);
+  assert.equal((await b.send(aBoard)).status, 403);
+  assert.equal((await b.send("/?workspace=" + wa)).status, 403);
+  const created = (
+    await action(a, {
+      type: "issue.create",
+      title: "Private research",
+      projectId: "demo",
+    })
+  ).data.result;
+  assert.equal(
+    (await b.send("/api/issues/" + created + "/lifecycle")).status,
+    404,
+  );
+  assert.equal((await b.send("/api/workspace")).data.state.issues.length, 10);
+  const note = { type: "note.add", issueId: "plt-32", body: "Alpha only" };
+  assert.equal((await action(b, note, wa)).status, 403);
+  const upload = new FormData();
+  upload.set("operationId", crypto.randomUUID());
+  upload.set("issueId", created);
+  upload.set(
+    "file",
+    new File(["Alpha report"], "report.txt", { type: "text/plain" }),
+  );
+  const uploaded = await a.send("/api/upload", upload);
+  const fileKey = uploaded.data.state.issues
+    .find((i) => i.id === created)
+    .artifacts.at(-1).fileKey;
+  assert.equal((await b.send("/api/artifacts/" + fileKey)).status, 404);
+  assert.equal(
+    (await b.send("/api/artifacts/" + fileKey + "?workspace=" + wa)).status,
+    403,
+  );
+  assert.equal(
+    await (await a.send("/api/artifacts/" + fileKey)).response.text(),
+    "Alpha report",
+  );
+  const invite = await inviteMember(a, "beta@example.com", "viewer");
+  const accept = (client) =>
+    client.send("/api/workspace/invitations/accept", { invite: invite.token });
+  assert.equal((await accept(outsider)).status, 403);
+  assert.equal((await accept(b)).data.workspaceId, wa);
+  assert.equal((await accept(b)).status, 403);
+  assert.equal((await b.send(aBoard)).data.user.role, "viewer");
+  assert.equal((await action(b, note, wa)).status, 403);
+  assert.equal((await b.send(bAccess)).data.role, "owner");
+  assert.equal((await b.send("/api/workspaces")).data.workspaces.length, 2);
+  const access = (await a.send("/api/workspace/access")).data;
+  assert.deepEqual(access.members.map((member) => member.name).sort(), [
+    "alpha",
+    "beta",
+  ]);
+  const viewer = access.members.find((member) => member.name === "beta");
+  assert.equal(
+    (await a.send("/api/workspace/members/remove", { id: viewer.id })).status,
+    200,
+  );
+  assert.equal((await b.send(aBoard)).status, 403);
+  assert.equal((await b.send(bAccess)).data.role, "owner");
+  assert.equal((await a.send("/api/workspace/tour", {})).status, 200);
+  const again = browser();
+  const challenge = (await again.send("/auth/passkey/start", {})).data;
+  assert.equal(
+    (await again.send("/auth/passkey/verify", aKey.assert(challenge))).status,
+    200,
+  );
+  const returned = (await again.send("/api/workspace")).data;
+  assert.equal(returned.user.workspaceId, wa);
+  assert.equal(returned.state.workspace, "Alpha");
+  assert.equal(returned.user.needsTour, false);
+
+  const token = (
+    await a.send("/api/connections", {
+      label: "Alpha laptop",
+      operationId: crypto.randomUUID(),
+    })
+  ).data.token;
+  const claim = (token) =>
+    b.send(
+      "/api/runner/claim?workspace=" + wb,
+      {
+        capabilities: [],
+        operationId: crypto.randomUUID(),
+      },
+      { Authorization: "Bearer " + token },
+    );
+  assert.equal((await claim(token)).status, 200);
+  assert.equal(
+    (await b.send("/api/workspace?workspace=" + wb)).data.state.providers
+      .length,
+    0,
+  );
+  assert.ok((await a.send(aBoard)).data.state.providers[0].lastSeen);
+  assert.equal((await claim(token.replace(wa, wb))).status, 401);
+
+  const creation = { operationId: crypto.randomUUID() };
+  const [first, replay] = await Promise.all([
+    a.send("/api/workspaces", creation),
+    a.send("/api/workspaces", creation),
+  ]);
+  assert.equal(first.data.workspaceId, replay.data.workspaceId);
+  assert.notEqual(first.data.workspaceId, wa);
+  const named = await action(a, {
+    type: "workspace.rename",
+    name: "Second workspace",
+  });
+  assert.equal(named.data.state.issues.length, 10);
+  assert.equal((await a.send(aBoard)).data.state.workspace, "Alpha");
+  assert.equal(
+    (await a.send("/api/workspaces/select", { id: wb })).status,
+    403,
+  );
+  assert.equal(
+    (await a.send("/api/workspaces/select", { id: wa })).status,
+    200,
+  );
+  assert.equal((await a.send("/api/workspace")).data.state.workspace, "Alpha");
+});
+
+test("pre-tenant access data keeps its sessions, member IDs and original board", async (t) => {
+  const { browser, enrolled, storage } = await fixture(t);
+  const root = browser();
+  await enrolled(root, owner);
+  const key = "factory/auth-v1.json";
+  const object = await storage.get(key);
+  const state = await new Response(object.body).json();
+  for (const account of state.members)
+    account.role = state.memberships.find(
+      (seat) => seat.accountId === account.id,
+    ).role;
+  delete state.memberships;
+  await storage.put(key, JSON.stringify(state), {
+    ifMatch: object.etag,
+    contentType: "application/json",
+  });
+  const original = (await root.send("/api/workspace")).data;
+  assert.equal(original.user.workspaceId, "original");
+  assert.equal(original.user.id, "user-returning");
+  assert.equal(original.user.role, "owner");
+  assert.equal(original.state.workspace, "Orbit Studio");
+  assert.equal(original.user.needsTour, false);
+  const added = browser();
+  await enrolled(added, "fresh@example.com", undefined, true);
+  assert.equal(
+    (await added.send("/api/workspace?workspace=original")).status,
+    403,
+  );
+  assert.equal(
+    (await root.send("/api/workspace/access")).data.members.length,
+    1,
+  );
 });

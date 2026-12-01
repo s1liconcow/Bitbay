@@ -9,7 +9,8 @@ import { Problem, clean } from "./domain.js";
 import { bodyOf, mutationOrigin } from "./http.js";
 import {
   addSession,
-  auditAccess,
+  joinInvitation,
+  memberName,
   authResponse,
   cookieHash,
   day,
@@ -31,17 +32,32 @@ const invalidCode = () =>
 const invalidPasskey = () =>
   new Problem("Passkey verification failed. Try again.", 401);
 
-function eligibleMember(state, email, inviteHash, origin) {
-  if (!inviteHash)
-    return state.members.find(
-      (entry) => entry.email === email && !entry.removed,
+function eligibleMember(state, email, inviteHash, origin, signup) {
+  const account = state.members.find((entry) => entry.email === email);
+  if (inviteHash) {
+    const invite = state.invites.find(
+      (entry) =>
+        entry.hash === inviteHash &&
+        entry.origin === origin &&
+        entry.member.email === email,
     );
-  return state.invites.find(
-    (entry) =>
-      entry.hash === inviteHash &&
-      entry.origin === origin &&
-      entry.member.email === email,
-  )?.member;
+    return (
+      invite &&
+      (account || {
+        ...invite.member,
+        id: invite.accountId ?? invite.member.id,
+      })
+    );
+  }
+  if (
+    account &&
+    (signup ||
+      state.memberships.some(
+        (seat) => seat.accountId === account.id && !seat.removed,
+      ))
+  )
+    return account;
+  return signup;
 }
 
 function codeDigest(secret, hash, code) {
@@ -62,6 +78,15 @@ async function startEmail(context, body) {
       503,
     );
   const inviteHash = body.invite ? tokenHash(body.invite) : null;
+  const signup =
+    !inviteHash && body.signup === true
+      ? {
+          id: "user-" + crypto.randomUUID(),
+          handle: randomToken(),
+          email,
+          name: memberName(body.name),
+        }
+      : null;
   const token = randomToken();
   const hash = tokenHash(token);
   const code = String(randomInt(100_000_000)).padStart(8, "0");
@@ -77,11 +102,13 @@ async function startEmail(context, body) {
     state.emailChallenges = state.emailChallenges.filter(
       (entry) => entry.hash !== previous,
     );
-    if (!eligibleMember(state, email, inviteHash, context.origin)) return false;
+    if (!eligibleMember(state, email, inviteHash, context.origin, signup))
+      return false;
     state.emailChallenges.push({
       hash,
       email,
       inviteHash,
+      signup,
       origin: context.origin,
       digest: codeDigest(context.emailSecret, hash, code),
       attempts: 5,
@@ -136,6 +163,7 @@ async function verifyEmail(context, body) {
       challenge.email,
       challenge.inviteHash,
       context.origin,
+      challenge.signup,
     );
     const digest = codeDigest(context.emailSecret, hash, body.code);
     const valid =
@@ -156,6 +184,7 @@ async function verifyEmail(context, body) {
       hash: tokenHash(token),
       email: challenge.email,
       inviteHash: challenge.inviteHash,
+      signup: challenge.signup,
       origin: context.origin,
       memberId: member.id,
       expires: at + 10 * minute,
@@ -175,14 +204,14 @@ async function verifyEmail(context, body) {
 
 function enrollmentSource(state, context, at, purpose) {
   if (purpose === "add") {
-    const { member, session } = requireMember(
+    const { account, session } = requireMember(
       state,
       context,
       at,
       "viewer",
       true,
     );
-    return { member, proof: session.hash, inviteHash: null };
+    return { member: account, proof: session.hash, inviteHash: null };
   }
   const hash = cookieHash(context, "enroll");
   const enrolled = state.enrollments.find(
@@ -191,7 +220,13 @@ function enrollmentSource(state, context, at, purpose) {
   );
   const member =
     enrolled &&
-    eligibleMember(state, enrolled.email, enrolled.inviteHash, context.origin);
+    eligibleMember(
+      state,
+      enrolled.email,
+      enrolled.inviteHash,
+      context.origin,
+      enrolled.signup,
+    );
   if (!member || member.id !== enrolled.memberId)
     throw new Problem("Verify your email again to create a passkey.", 401);
   return { member, proof: enrolled.hash, inviteHash: enrolled.inviteHash };
@@ -328,8 +363,7 @@ async function signInPasskey(context, body) {
   const { state } = await readAuth(context);
   const key = state.passkeys.find((entry) => entry.id === body.id);
   const member =
-    key &&
-    state.members.find((entry) => entry.id === key.memberId && !entry.removed);
+    key && state.members.find((entry) => entry.id === key.memberId);
   if (!member || member.handle !== body.response.userHandle)
     throw invalidPasskey();
   let result;
@@ -354,6 +388,12 @@ async function signInPasskey(context, body) {
       current.counter !== key.counter ||
       current.memberId !== member.id ||
       current.publicKey !== key.publicKey
+    )
+      throw invalidPasskey();
+    if (
+      !state.memberships.some(
+        (seat) => seat.accountId === member.id && !seat.removed,
+      )
     )
       throw invalidPasskey();
     current.counter = result.authenticationInfo.newCounter;
@@ -410,21 +450,33 @@ async function registerPasskey(context, body, purpose) {
       const oldest = keys.sort((a, b) => a.created - b.created)[0];
       dropPasskey(state, oldest.id);
     }
+    let account = state.members.find((entry) => entry.id === source.member.id);
+    if (account && account.email !== source.member.email)
+      throw invalidPasskey();
+    if (!account) {
+      const { id, handle, email, name } = source.member;
+      account = { id, handle, email, name, needsTour: true };
+      state.members.push(account);
+    }
+    let workspaceId;
     if (source.inviteHash) {
-      state.members = state.members.filter(
-        (entry) => entry.id !== source.member.id,
+      const invite = state.invites.find(
+        (entry) => entry.hash === source.inviteHash,
       );
-      state.members.push(source.member);
-      state.invites = state.invites.filter(
-        (entry) => entry.hash !== source.inviteHash,
-      );
-      auditAccess(
-        state,
-        at,
-        "Invitation accepted",
-        source.member.email,
-        source.member.role,
-      );
+      workspaceId = joinInvitation(state, invite, account, at);
+    } else if (
+      !state.memberships.some(
+        (seat) => seat.accountId === account.id && !seat.removed,
+      )
+    ) {
+      workspaceId = crypto.randomUUID();
+      state.memberships.push({
+        id: account.id,
+        accountId: account.id,
+        workspaceId,
+        role: "owner",
+      });
+      account.needsTour = true;
     }
     state.passkeys.push({
       id: credential.id,
@@ -435,7 +487,15 @@ async function registerPasskey(context, body, purpose) {
       lastUsed: null,
     });
     if (purpose === "enroll") {
-      addSession(state, context, at, source.member.id, credential.id, token);
+      addSession(
+        state,
+        context,
+        at,
+        source.member.id,
+        credential.id,
+        token,
+        workspaceId,
+      );
       clearProofs(state, context);
     }
   });
@@ -490,14 +550,14 @@ async function logout(context) {
 export async function passkeyAccount(context) {
   const at = Date.now();
   const state = (await readAuth(context))?.state;
-  const { member, session } = requireMember(state, context, at);
+  const { account, member, session } = requireMember(state, context, at);
   return authResponse({
     name: member.name,
     email: member.email,
     role: member.role,
     canManage: session.created > at - 10 * minute,
     passkeys: state.passkeys
-      .filter((key) => key.memberId === member.id)
+      .filter((key) => key.memberId === account.id)
       .map(({ id, created, lastUsed }) => ({
         id,
         created,
@@ -509,14 +569,16 @@ export async function passkeyAccount(context) {
 
 async function removePasskey(context, body) {
   const signedOut = await editAuth(context, (state, at) => {
-    const { member, session } = requireMember(
+    const { account, session } = requireMember(
       state,
       context,
       at,
       "viewer",
       true,
     );
-    const keys = state.passkeys.filter((entry) => entry.memberId === member.id);
+    const keys = state.passkeys.filter(
+      (entry) => entry.memberId === account.id,
+    );
     if (!keys.some((entry) => entry.id === body.id))
       throw new Problem("Passkey not found.", 404);
     if (keys.length === 1)

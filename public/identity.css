@@ -9,6 +9,7 @@
   padding: clamp(24px, 6vw, 64px) 0;
 }
 [data-screen="login"] .identity-layout,
+[data-screen="signup"] .identity-layout,
 [data-screen="invite"] .identity-layout,
 [data-screen="account"] .identity-layout {
   max-width: 490px;

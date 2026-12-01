@@ -1,3 +1,8 @@
+import {
+  retainedStages,
+  suggestedTopologies,
+  topologies,
+} from "../public/topologies.js";
 import { COLORS, LABELS, PRIORITIES, defaultSteps } from "./seed.js";
 import {
   actorStamp,
@@ -46,15 +51,33 @@ const getItem = (items, id, name) =>
   );
 const uid = () => crypto.randomUUID();
 const now = () => Date.now();
-const actorExists = (s, id) =>
-  s.roles.some((p) => p.id === id) || s.members.some((m) => m.id === id);
+const actorExists = (s, id, projectId) =>
+  s.roles.some(
+    (role) =>
+      role.id === id && (!role.projectId || role.projectId === projectId),
+  ) || s.members.some((m) => m.id === id);
 
 export function publicState(state) {
-  const { receipts, credentials, ...rest } = state;
+  const { receipts, credentials, pendingDeletes, ...rest } = state;
+  const archived = new Set(
+    rest.projects.filter((p) => p.archivedAt).map((p) => p.id),
+  );
+  const active = (item) => !archived.has(item.projectId);
   return {
     ...rest,
-    issues: rest.issues.map(issueBrief),
-    jobs: rest.jobs.map(({ lease, sessions, ...job }) => job),
+    projects: rest.projects.filter((p) => !p.archivedAt),
+    archivedProjects: rest.projects
+      .filter((p) => p.archivedAt)
+      .map(({ id, name, color, archivedAt }) => ({
+        id,
+        name,
+        color,
+        archivedAt,
+      })),
+    issues: rest.issues.filter(active).map(issueBrief),
+    events: rest.events.filter(active),
+    chats: rest.chats.filter(active),
+    jobs: rest.jobs.filter(active).map(({ lease, sessions, ...job }) => job),
     providers: credentials.map(
       ({ id, kind, label, roleId, lastSeen, capabilities }) => ({
         id,
@@ -108,10 +131,15 @@ function addNote(issue, author, body, type = "note") {
   return issue.notes.at(-1);
 }
 function issueFor(s, id) {
-  return getItem(s.issues, id, "Issue");
+  const issue = getItem(s.issues, id, "Issue");
+  projectFor(s, issue.projectId);
+  return issue;
 }
 function projectFor(s, id) {
-  return getItem(s.projects, id, "Project");
+  const project = getItem(s.projects, id, "Project");
+  if (project.archivedAt)
+    throw new Problem("Restore this project before changing it.", 409);
+  return project;
 }
 function stepFor(p, id) {
   return getItem(p.steps, id, "Step");
@@ -136,7 +164,7 @@ function createIssue(s, project, data, actor, source = {}) {
     description: clean(data.description, 16000),
     label: oneOf(data.label, LABELS, "Feature"),
     priority: oneOf(data.priority, PRIORITIES, "Medium"),
-    assignee: actorExists(s, data.assignee)
+    assignee: actorExists(s, data.assignee, project.id)
       ? data.assignee
       : step.agents[0] || null,
     parentId: parent?.id || null,
@@ -249,7 +277,13 @@ function saveWorkflow(s, cmd, actor) {
     requireValue(
       Array.isArray(step.agents) &&
         step.agents.length <= 24 &&
-        step.agents.every((id) => s.roles.some((p) => p.id === id)),
+        step.agents.every((id) =>
+          s.roles.some(
+            (role) =>
+              role.id === id &&
+              (!role.projectId || role.projectId === project.id),
+          ),
+        ),
       "Choose a valid role for each agent slot.",
     );
     requireValue(
@@ -293,8 +327,9 @@ function saveWorkflow(s, cmd, actor) {
   project.steps = steps;
   event(s, actor, "updated the workflow", project.id);
 }
-function saveRole(s, cmd, actor) {
+function saveRole(s, cmd, actor, projectId) {
   const old = cmd.id ? getItem(s.roles, cmd.id, "Role") : null;
+  if (old?.projectId) projectFor(s, old.projectId);
   if (old && cmd.base && cmd.base !== JSON.stringify(old))
     throw new Problem(
       "This role changed. Reopen it to edit the latest settings.",
@@ -346,7 +381,12 @@ function saveRole(s, cmd, actor) {
       )
         finishPlannerBrief(s, job);
   }
-  event(s, actor, "saved the " + role.name + " role");
+  event(
+    s,
+    actor,
+    "saved the " + role.name + " role",
+    old?.projectId || projectId,
+  );
   return role.id;
 }
 
@@ -528,7 +568,19 @@ function chat(s, cmd, actor, runStepId = null, sourceJob = null) {
     model: planner.model,
     harness: planner.harness,
   };
-  if (!isPlanner(planner)) {
+  const options = parent || sourceJob ? [] : suggestedTopologies(message);
+  if (options.length) {
+    response.body =
+      options.length === 1
+        ? "Here is a starting workflow for this project. Preview the stages and choose the harness for each role."
+        : "Choose a pattern for the work your team does. Each preview shows the roles, harnesses and handoff routes.";
+    response.setup = { options, base: JSON.stringify(project.steps) };
+    response.planner = {
+      name: "Chief of Staff",
+      model: PLANNER_MODEL,
+      harness: "builtin",
+    };
+  } else if (!isPlanner(planner)) {
     response.body =
       "Waiting for a provider to run the " + planner.name + " briefing.";
     s.jobs.unshift({
@@ -964,6 +1016,20 @@ export function claimJob(s, provider) {
     lease: job.lease,
     issue: issueBrief(issue),
     lineage: intentContext(s, issue),
+    followupStages: project.steps.map(({ id, name }) => ({ id, name })),
+    followupFindings: s.issues
+      .filter((child) => child.parentId === issue.id)
+      .slice(0, 20)
+      .map((child) => ({
+        key: child.key,
+        title: child.title,
+        stepId: child.stepId,
+        findings: child.notes.slice(-3).map((note) => clean(note.body, 2000)),
+        artifacts: child.artifacts.slice(-3).map((item) => ({
+          name: item.name,
+          excerpt: clean(item.body, 2000),
+        })),
+      })),
     role: { ...role },
     harness: job.harness,
     routes: stepFor(project, job.stepId).next.map((id) => stepFor(project, id)),
@@ -1167,6 +1233,145 @@ export function reportJob(s, provider, cmd) {
   return true;
 }
 
+function applySetup(s, cmd, actor) {
+  const message = getItem(s.chats, cmd.messageId, "Setup proposal");
+  const project = projectFor(s, message.projectId);
+  const preset = topologies.find((entry) => entry.id === cmd.topology);
+  requireValue(
+    preset && message.setup?.options.includes(preset.id),
+    "Choose a proposed workflow.",
+  );
+  if (
+    message.setup.applied ||
+    message.setup.base !== JSON.stringify(project.steps)
+  )
+    throw new Problem(
+      "The workflow changed. Ask the Chief of Staff for a fresh proposal.",
+      409,
+    );
+  const ids = new Map();
+  for (const role of preset.roles) {
+    const templateKey = preset.id + "-" + role.key;
+    const existing = s.roles.find(
+      (entry) =>
+        entry.projectId === project.id && entry.templateKey === templateKey,
+    );
+    const harness =
+      cmd.harnesses?.[role.key] ?? existing?.harness ?? role.harness;
+    requireValue(
+      localHarnesses.includes(harness),
+      "Choose a supported harness for each role.",
+    );
+    if (existing) {
+      if (harness !== existing.harness)
+        Object.assign(
+          existing,
+          defaultSelection(harness, s.credentials, existing.id),
+          { useProviderDefaults: true },
+        );
+      ids.set(role.key, existing.id);
+    } else {
+      const id = saveRole(
+        s,
+        {
+          name: role.name,
+          description: preset.name,
+          prompt: role.prompt,
+          harness,
+        },
+        actor,
+        project.id,
+      );
+      Object.assign(
+        s.roles.find((entry) => entry.id === id),
+        { projectId: project.id, templateKey },
+      );
+      ids.set(role.key, id);
+    }
+  }
+  const steps = preset.stages.map((stage, index) => ({
+    id: stage.id,
+    name: stage.name,
+    next: stage.next,
+    agents: stage.role ? Array(stage.slots ?? 1).fill(ids.get(stage.role)) : [],
+    runPolicy: stage.role && !stage.manual ? "arrival" : "manual",
+    color: COLORS[index % COLORS.length],
+    glyph: stage.role ? "custom" : "review",
+  }));
+  const retained = retainedStages(project, s.issues, preset);
+  const valid = new Set([...steps, ...retained].map((step) => step.id));
+  for (const step of retained)
+    steps.push({
+      ...step,
+      next: [
+        ...new Set([...step.next.filter((id) => valid.has(id)), steps[0].id]),
+      ],
+    });
+  saveWorkflow(s, { projectId: project.id, steps }, actor);
+  message.setup.applied = preset.id;
+  event(s, actor, "applied the " + preset.name + " workflow", project.id);
+  return project.id;
+}
+
+function projectObjects(issues, jobs) {
+  return [
+    ...issues.flatMap((issue) =>
+      issue.artifacts.filter((a) => a.fileKey).map((a) => "files/" + a.fileKey),
+    ),
+    ...jobs.flatMap((job) =>
+      (job.sessions || []).flatMap((session) => session.chunks || []),
+    ),
+  ];
+}
+
+function manageProject(s, cmd, actor) {
+  const project = getItem(s.projects, cmd.projectId, "Project");
+  if (cmd.type === "project.restore") {
+    delete project.archivedAt;
+    event(s, actor, "restored " + project.name, project.id);
+    return project.id;
+  }
+  requireValue(
+    cmd.confirmName === project.name,
+    "Confirm the project name to continue.",
+  );
+  const belongs = (entry) => entry.projectId === project.id;
+  const jobs = s.jobs.filter(belongs);
+  const jobIds = new Set(jobs.map((job) => job.id));
+  // A retried claim must never replay a cancelled lease or a deleted issue snapshot.
+  for (const receipt of s.receipts)
+    if (receipt.value?.lease && jobIds.has(receipt.value.id))
+      receipt.value = null;
+  if (cmd.type === "project.archive") {
+    project.archivedAt = now();
+    for (const job of jobs) {
+      if (!["queued", "running"].includes(job.status)) continue;
+      stopJob(job, "cancelled", "Project archived.");
+      if (job.kind === "brief") {
+        const message = s.chats.find((entry) => entry.id === job.messageId);
+        if (message)
+          message.body =
+            "This briefing was cancelled when the project was archived.";
+      }
+    }
+    event(s, actor, "archived " + project.name, project.id);
+  } else {
+    const objects = projectObjects(s.issues.filter(belongs), jobs);
+    for (const field of ["issues", "jobs", "events", "chats", "roles"])
+      s[field] = s[field].filter((entry) => !belongs(entry));
+    s.projects = s.projects.filter((entry) => entry !== project);
+    const retained = new Set(projectObjects(s.issues, s.jobs));
+    s.pendingDeletes = [
+      ...new Set([
+        ...(s.pendingDeletes || []),
+        ...objects.filter((key) => !retained.has(key)),
+      ]),
+    ];
+    event(s, actor, "deleted " + project.name);
+  }
+  return project.id;
+}
+
 export function applyCommand(s, cmd, user) {
   ensureMember(s, user);
   const actor = user.id;
@@ -1203,7 +1408,7 @@ export function applyCommand(s, cmd, user) {
         i.priority = oneOf(cmd.priority, PRIORITIES, i.priority);
       if (changed("label")) i.label = oneOf(cmd.label, LABELS, i.label);
       const assignee = changed("assignee")
-        ? actorExists(s, cmd.assignee)
+        ? actorExists(s, cmd.assignee, i.projectId)
           ? cmd.assignee
           : null
         : undefined;
@@ -1282,6 +1487,10 @@ export function applyCommand(s, cmd, user) {
       return cmd.projectId;
     case "role.save":
       return saveRole(s, cmd, actor);
+    case "project.archive":
+    case "project.delete":
+    case "project.restore":
+      return manageProject(s, cmd, actor);
     case "project.create": {
       const name = mustText(cmd.name, "Project name", 55);
       let prefix = clean(cmd.prefix, 6)
@@ -1310,6 +1519,8 @@ export function applyCommand(s, cmd, user) {
       return true;
     case "chief.chat":
       return chat(s, cmd, actor);
+    case "chief.applySetup":
+      return applySetup(s, cmd, actor);
     case "chief.approve":
       return acceptProposals(s, cmd, actor);
     case "job.queue":

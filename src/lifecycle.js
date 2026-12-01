@@ -2,7 +2,8 @@
 export function actorStamp(state, id) {
   const actor =
     state.roles.find((r) => r.id === id) ||
-    state.members.find((m) => m.id === id);
+    state.members.find((m) => m.id === id) ||
+    state.demoPeople?.find((m) => m.id === id);
   return id ? { id, name: actor?.name || id } : null;
 }
 export function stageStamp(project, id) {

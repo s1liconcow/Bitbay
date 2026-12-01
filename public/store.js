@@ -1,3 +1,4 @@
+import { workspacePath } from "./permissions.js";
 import { providerOnline } from "./capabilities.js";
 import { icon, esc } from "./icons.js";
 import { boardModel, defaultView, runActive } from "./model.js";
@@ -38,9 +39,13 @@ export function issueRoute(params, state) {
         : "activity",
   };
 }
+const projectKey =
+  "project" +
+  (snapshot.user?.workspaceId ? "." + snapshot.user.workspaceId : "");
 export const ui = {
   ...initialView,
-  projectId: initial.get("project") || stored("project", "platform"),
+  projectId:
+    initial.get("project") || stored(projectKey, initialView.projectId),
   page: initial.get("view") || "board",
   queueStep: initial.get("step") || "",
   mode: stored("board-mode", "board"),
@@ -56,6 +61,8 @@ export const ui = {
   handlers: {},
   drafts: {},
 };
+if (ui.s && !ui.s.projects.some((p) => p.id === ui.projectId))
+  ui.projectId = ui.s.projects[0]?.id || "";
 const model = boardModel(ui);
 export const {
   project,
@@ -66,6 +73,7 @@ export const {
   stepOf,
   filterIssues,
   whoOptions,
+  projectRoles,
 } = model;
 export const { shell, waiting } = createWorkspaceViews(model);
 export function toast(msg, error = false) {
@@ -84,15 +92,18 @@ export function route(replace = false) {
     q.set("issue", ui.dialog.id);
     q.set("tab", ui.dialog.tab);
   }
-  const path = location.pathname + location.search + "#" + q;
-  if (location.hash !== "#" + q)
+  const path =
+    workspacePath(location.pathname + location.search, ui.user?.workspaceId) +
+    "#" +
+    q;
+  if (path !== location.pathname + location.search + location.hash)
     history[replace ? "replaceState" : "pushState"](null, "", path);
 }
 export function navigate(page, projectId = ui.projectId, queueStep = "") {
   ui.queueStep = queueStep;
   ui.page = page;
   ui.projectId = projectId;
-  save("project", projectId);
+  save(projectKey, projectId);
   ui.dialog = null;
   ui.menu = null;
   ui.sidebar = false;
@@ -119,6 +130,10 @@ export function open(type, data = {}) {
   ui.handlers.focus?.();
 }
 export function close() {
+  if (ui.dialog?.type === "tour") {
+    ui.handlers.finishTour().catch(notifyError);
+    return;
+  }
   const prev = ui.dialog?.back;
   if (prev) {
     ui.dialog = prev;
@@ -147,7 +162,7 @@ const headers = () => ({
   ),
 });
 export async function call(path, body, form = false) {
-  const res = await fetch(path, {
+  const res = await fetch(workspacePath(path, ui.user?.workspaceId), {
     method: body ? "POST" : "GET",
     headers: {
       ...headers(),
@@ -160,7 +175,19 @@ export async function call(path, body, form = false) {
   const data = await res
     .json()
     .catch(() => ({ error: "The workspace did not return a response." }));
-  if (res.status === 401) location.replace("/login" + location.hash);
+  if (res.status === 401)
+    location.replace(
+      workspacePath("/login", ui.user?.workspaceId) + location.hash,
+    );
+  if (
+    res.status === 403 &&
+    data.error === "You do not have access to this workspace."
+  ) {
+    ui.dialog = null;
+    ui.s = null;
+    ui.handlers.render();
+    location.replace("/");
+  }
   if (!res.ok)
     throw new Error(data.error || "The request could not be completed.");
   return data;
@@ -168,6 +195,15 @@ export async function call(path, body, form = false) {
 export function adopt(data) {
   if (data.state && (!ui.s || data.state.version >= ui.s.version))
     ui.s = data.state;
+  if (
+    ui.s &&
+    !ui.s.projects.some((p) => p.id === ui.projectId) &&
+    (ui.projectId || ui.s.projects.length)
+  ) {
+    ui.projectId = ui.s.projects[0]?.id || "";
+    ui.dialog = null;
+    ui.menu = null;
+  }
   if (data.user) ui.user = data.user;
   ui.online = true;
 }
@@ -185,7 +221,7 @@ export async function act(cmd, opts = {}) {
   }
 }
 export function notifyError(e) {
-  const err = document.querySelector("#overlay .form-error");
+  const err = document.querySelector("#overlay .form-error, #app .form-error");
   if (err) {
     err.hidden = false;
     err.textContent = e.message || String(e);
@@ -201,8 +237,6 @@ export async function sync(initial = false) {
       previousRole = ui.user?.role,
       wasOnline = ui.online;
     adopt(data);
-    if (ui.s && !ui.s.projects.some((p) => p.id === ui.projectId))
-      ui.projectId = ui.s.projects[0].id;
     if (!["board", "issues", "agents", "runs", "activity"].includes(ui.page))
       ui.page = "board";
     if (ui.dialog?.type === "detail" && !issue(ui.dialog.id)) ui.dialog = null;

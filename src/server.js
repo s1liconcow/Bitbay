@@ -1,4 +1,9 @@
-import { createInitialState, upgradeWorkspace } from "./seed.js";
+import {
+  createDemoState,
+  createInitialState,
+  upgradeWorkspace,
+} from "./seed.js";
+import { runnerWorkspace, tenantStorage } from "./tenants.js";
 import { issueLifecycle, issueSessions } from "./lifecycle.js";
 import { refreshRoleDefaults } from "../public/capabilities.js";
 import { commandRoles, hasRole } from "../public/permissions.js";
@@ -25,7 +30,7 @@ const workspaceKey = "factory/workspace-v1.json";
 export function signInResponse() {
   return jsonResponse({ error: "Sign in to bitbay." }, 401);
 }
-export async function readState(storage) {
+export async function readState(storage, create = true) {
   for (let i = 0; i < 5; i++) {
     const obj = await storage.get(workspaceKey);
     if (obj)
@@ -33,7 +38,14 @@ export async function readState(storage) {
         state: upgradeWorkspace(await new Response(obj.body).json()),
         etag: obj.etag,
       };
-    const state = createInitialState();
+    if (!create)
+      throw new Problem(
+        "This runner token is invalid or has been revoked.",
+        401,
+      );
+    const state = storage.workspaceId
+      ? createDemoState()
+      : createInitialState();
     const created = await storage.put(workspaceKey, JSON.stringify(state), {
       ifNoneMatch: "*",
       contentType: "application/json",
@@ -64,7 +76,37 @@ async function transact(storage, id, fn) {
   throw new Problem("The board is receiving several edits. Please retry.", 409);
 }
 function requireRole(user, role) {
-  if (!hasRole(user, role)) throw new Problem("Your workspace role cannot perform this action.", 403);
+  if (!hasRole(user, role))
+    throw new Problem("Your workspace role cannot perform this action.", 403);
+}
+// Committing the removal first makes cleanup safe to retry after a crash or storage outage.
+async function drainDeletedObjects(storage, state) {
+  if (!state.pendingDeletes?.length) return;
+  try {
+    await transact(
+      storage,
+      "cleanup:" + crypto.randomUUID(),
+      async (latest) => {
+        if (!latest.pendingDeletes?.length) return;
+        const keys = latest.pendingDeletes.slice(0, 24);
+        await Promise.all(keys.map((key) => storage.delete(key)));
+        latest.pendingDeletes.splice(0, keys.length);
+        return true;
+      },
+    );
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "Project file cleanup will retry",
+        error: error.name,
+      }),
+    );
+  }
+}
+function visibleIssue(state, issue) {
+  return state.projects.some(
+    (project) => project.id === issue.projectId && !project.archivedAt,
+  );
 }
 async function digest(value) {
   return Array.from(
@@ -207,11 +249,15 @@ async function uploadedFile(request) {
 
 async function attachUpload(storage, upload, scope, resolveTarget) {
   const operationKey = scope + ":" + upload.operationId;
-  const fileKey = await digest(operationKey);
   return transact(storage, operationKey, async (state) => {
     const { issueId, actor } = await resolveTarget(state);
-    if (!state.issues.some((issue) => issue.id === issueId))
+    if (
+      !state.issues.some(
+        (issue) => issue.id === issueId && visibleIssue(state, issue),
+      )
+    )
       throw new Problem("Unknown issue.", 404);
+    const fileKey = await digest(operationKey + ":" + issueId);
     await storage.put("files/" + fileKey, await upload.file.arrayBuffer(), {
       ifNoneMatch: "*",
       contentType: upload.mime,
@@ -277,7 +323,9 @@ export async function handleApi(request, { storage, user }) {
       );
     if (historyPath && method === "GET") {
       const { state } = await readState(storage);
-      const issue = state.issues.find((i) => i.id === historyPath[1]);
+      const issue = state.issues.find(
+        (i) => i.id === historyPath[1] && visibleIssue(state, i),
+      );
       if (!issue) throw new Problem("Unknown issue.", 404);
       if (!historyPath[3])
         return jsonResponse({
@@ -301,6 +349,7 @@ export async function handleApi(request, { storage, user }) {
     }
     if (path === "/api/workspace" && method === "GET") {
       const { state } = await readState(storage);
+      await drainDeletedObjects(storage, state);
       return jsonResponse({
         version: state.version,
         user,
@@ -314,16 +363,24 @@ export async function handleApi(request, { storage, user }) {
       const key = path.slice("/api/artifacts/".length);
       if (!/^[a-zA-Z0-9-]{20,80}$/.test(key))
         throw new Problem("Unknown artifact.", 404);
+      const { state } = await readState(storage);
+      if (
+        !state.issues.some(
+          (issue) =>
+            visibleIssue(state, issue) &&
+            issue.artifacts.some((a) => a.fileKey === key),
+        )
+      )
+        throw new Problem("Unknown artifact.", 404);
       const file = await storage.get("files/" + key);
       if (!file) throw new Problem("The artifact could not be found.", 404);
       const ct = file.contentType || "application/octet-stream";
       const disposition =
         (ct.startsWith("image/") ? "inline" : "attachment") +
         "; filename*=UTF-8''" +
-        encodeURIComponent((file.filename || "artifact").toWellFormed()).replace(
-          /['()*]/g,
-          (char) => "%" + char.charCodeAt(0).toString(16),
-        );
+        encodeURIComponent(
+          (file.filename || "artifact").toWellFormed(),
+        ).replace(/['()*]/g, (char) => "%" + char.charCodeAt(0).toString(16));
       return new Response(file.body, {
         headers: {
           "Content-Type": ct,
@@ -335,12 +392,18 @@ export async function handleApi(request, { storage, user }) {
       });
     }
     if (runnerRequest) {
-      const token = request.headers.get("Authorization")?.match(
-        /^Bearer\s+(\S+)$/i,
-      )?.[1];
+      const token = request.headers
+        .get("Authorization")
+        ?.match(/^Bearer\s+(\S+)$/i)?.[1];
       if (!token || token.length < 20)
         throw new Problem("A runner token is required.", 401);
-      const credential = await signedRunner((await readState(storage)).state, token);
+      const workspaceId = runnerWorkspace(token);
+      if (!workspaceId) throw new Problem("Invalid runner token.", 401);
+      storage = tenantStorage(storage, workspaceId);
+      const credential = await signedRunner(
+        (await readState(storage, false)).state,
+        token,
+      );
       if (path === "/api/runner/artifact") {
         const upload = await uploadedFile(request);
         const result = await attachUpload(
@@ -411,9 +474,13 @@ export async function handleApi(request, { storage, user }) {
         throw new Problem("An operation identifier is required.");
       if (cmd.type === "artifact.add" && cmd.fileKey)
         throw new Problem("Use the upload endpoint for files.");
-      const tx = await transact(storage, user.id + ":" + cmd.operationId, (state) =>
-        applyCommand(state, cmd, user),
+      const tx = await transact(
+        storage,
+        user.id + ":" + cmd.operationId,
+        (state) => applyCommand(state, cmd, user),
       );
+      if (cmd.type === "project.delete")
+        await drainDeletedObjects(storage, tx.state);
       return wrapState(tx, user);
     }
     if (path === "/api/upload") {
@@ -445,7 +512,7 @@ export async function handleApi(request, { storage, user }) {
         return wrapState(tx, user);
       }
       const token =
-        "fdy_" +
+        (storage.workspaceId ? "bb." + storage.workspaceId + "." : "fdy_") +
         crypto.randomUUID().replaceAll("-", "") +
         crypto.randomUUID().replaceAll("-", "");
       const hash = await digest(token),

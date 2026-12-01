@@ -1,4 +1,4 @@
-import { hasRole, roleLabels, roles } from "./permissions.js";
+import { hasRole, roleLabels, roles, workspacePath } from "./permissions.js";
 
 const $ = (id) => document.getElementById(id);
 const screen = document.body.dataset.screen;
@@ -12,6 +12,10 @@ const canUsePasskeys =
   typeof window.PublicKeyCredential?.prototype.toJSON === "function";
 const unsupported = "Open this page in a browser that supports passkeys.";
 let busy = false;
+const workspaceId = new URLSearchParams(location.search).get("workspace");
+const boardUrl = () => workspacePath("/", workspaceId) + location.hash;
+for (const link of $("identity-nav").querySelectorAll("a"))
+  link.href = workspacePath(link.getAttribute("href"), workspaceId);
 
 function announce(message = "", error = false) {
   status.textContent = message;
@@ -20,7 +24,7 @@ function announce(message = "", error = false) {
 
 async function call(path, body) {
   const response = await fetch(
-    path,
+    workspacePath(path, workspaceId),
     body === undefined
       ? { cache: "no-store" }
       : {
@@ -82,12 +86,23 @@ async function webauthn(path, operation, body = {}) {
 
 function launchSignIn() {
   const joining = screen === "invite";
+  const signup = screen === "signup";
+  $("sign-up").hidden = signup || joining;
+  $("signup-name-field").hidden = !signup;
+  $("signup-name").required = signup;
+  if (signup) {
+    $("sign-in-title").textContent = "Create your account";
+    $("sign-in-intro").textContent =
+      "Verify your email and create a passkey. Then name your workspace and invite your team.";
+  }
   const invite = joining
     ? new URLSearchParams(location.hash.slice(1)).get("invite")
     : null;
   $("sign-in").hidden = false;
   const validInvite = !joining || /^[A-Za-z0-9_-]{43}$/.test(invite ?? "");
-  document.title = (joining ? "Accept invitation" : "Sign in") + " · bitbay";
+  document.title =
+    (joining ? "Accept invitation" : signup ? "Create account" : "Sign in") +
+    " · bitbay";
   if (joining) {
     $("sign-in-title").textContent = "Join the bitbay workspace";
     $("sign-in-intro").textContent = validInvite
@@ -99,11 +114,26 @@ function launchSignIn() {
   const emailForm = $("email-form");
   const codeForm = $("code-form");
   const enroll = $("enroll-passkey");
-  signIn.hidden = joining;
-  showEmail.hidden = joining;
+  if (joining && validInvite) {
+    call("/api/passkeys")
+      .then((account) => {
+        const join = $("join-account");
+        join.hidden = false;
+        join.textContent = "Join as " + account.email;
+        join.onclick = action(join, async () => {
+          const data = await call("/api/workspace/invitations/accept", {
+            invite,
+          });
+          location.replace(workspacePath("/", data.workspaceId));
+        });
+      })
+      .catch(() => {});
+  }
+  signIn.hidden = joining || signup;
+  showEmail.hidden = joining || signup;
   signIn.disabled = !canUsePasskeys;
   enroll.disabled = !canUsePasskeys;
-  emailForm.hidden = !joining || !validInvite;
+  emailForm.hidden = (!joining && !signup) || !validInvite;
   if (!canUsePasskeys) announce(unsupported, true);
   const openEmail = () => {
     codeForm.hidden = true;
@@ -116,7 +146,7 @@ function launchSignIn() {
   $("change-email").onclick = openEmail;
   signIn.onclick = action(signIn, async () => {
     await webauthn("/auth/passkey", "get");
-    location.replace("/" + location.hash);
+    location.replace(boardUrl());
   });
   emailForm.onsubmit = action(
     emailForm.querySelector('[type="submit"]'),
@@ -124,13 +154,16 @@ function launchSignIn() {
       await call("/auth/email/start", {
         email: $("email").value,
         ...(joining ? { invite } : {}),
+        ...(signup ? { signup: true, name: $("signup-name").value } : {}),
       });
       emailForm.hidden = true;
       codeForm.hidden = false;
       $("code").value = "";
       $("code").focus();
       announce(
-        "If this address has access, an eight-digit code is on its way.",
+        signup
+          ? "Check your email for an eight-digit code."
+          : "If this address has access, an eight-digit code is on its way.",
       );
     },
   );
@@ -150,7 +183,7 @@ function launchSignIn() {
     await webauthn("/auth/enroll", "create", {
       replace: $("replace-key").checked,
     });
-    location.replace("/" + (joining ? "" : location.hash));
+    location.replace(joining || signup ? "/" : boardUrl());
   });
 }
 
@@ -297,7 +330,7 @@ async function loadAccess() {
   const access = await call("/api/workspace/access");
   const admin = hasRole(access, "admin");
   $("your-role").textContent =
-    `Your workspace role is ${roleLabels[access.role]}.`;
+    `${access.workspace} · ${roleLabels[access.role]}`;
   $("workspace-members").replaceChildren(
     ...access.members.map((member) => memberRow(member, access)),
   );
@@ -381,7 +414,7 @@ async function loadAccess() {
   $("workspace-access").hidden = false;
 }
 
-if (["login", "invite"].includes(screen)) launchSignIn();
+if (["login", "signup", "invite"].includes(screen)) launchSignIn();
 else {
   $("identity-nav").hidden = false;
   (screen === "account" ? loadAccount() : loadAccess()).catch((error) =>

@@ -1,6 +1,7 @@
 import { handleAccess, isAccessPath } from "./access.js";
 import { devUser, handleAuth, isAuthPath } from "./auth.js";
 import { identify } from "./auth-store.js";
+import { originalWorkspace, tenantStorage } from "./tenants.js";
 import { Problem } from "./domain.js";
 import { jsonResponse } from "./http.js";
 import { renderLandingPage, renderPage } from "./page.js";
@@ -22,6 +23,7 @@ const publicAssets = new Set([
 ]);
 const identityPages = new Map([
   ["/login", "login"],
+  ["/signup", "signup"],
   ["/accept-invite", "invite"],
   ["/account", "account"],
   ["/settings/access", "access"],
@@ -41,7 +43,12 @@ export async function serveApplication(request, options) {
   const path = url.pathname;
   const { storage, publicFile, development } = options;
   const origin = options.origin ?? url.origin;
-  const context = { ...options, request, origin };
+  const context = {
+    ...options,
+    request,
+    origin,
+    workspaceId: url.searchParams.get("workspace"),
+  };
   if (url.origin !== origin)
     return new Response("Use the configured workspace address.", {
       status: 421,
@@ -56,16 +63,22 @@ export async function serveApplication(request, options) {
     if (["GET", "HEAD"].includes(request.method) && publicAssets.has(path))
       return await serveAsset(request, publicFile, path);
     const user = development ? devUser(request) : await identify(context);
-    const workspace = { storage, user };
+    const workspace = {
+      storage: user
+        ? tenantStorage(storage, user.workspaceId ?? originalWorkspace)
+        : storage,
+      user,
+    };
     if (path.startsWith("/api/")) return await handleApi(request, workspace);
     if (!["GET", "HEAD"].includes(request.method))
       return new Response("Not found", { status: 404 });
 
     const screen = identityPages.get(path);
     if (screen && !development) {
-      if (screen === "login" && user) return redirect("/");
+      if (["login", "signup"].includes(screen) && user)
+        return redirect("/" + url.search);
       if (["account", "access"].includes(screen) && !user)
-        return redirect("/login");
+        return redirect("/login" + url.search);
       return await serveAsset(request, publicFile, "/identity.html", {
         transform: (html) =>
           html.replace('data-screen=""', `data-screen="${screen}"`),
@@ -74,12 +87,14 @@ export async function serveApplication(request, options) {
     }
     const assetPath = publicAssetPath(path);
     if (!user) {
+      if (assetPath === "/index.html" && context.workspaceId)
+        return redirect("/login" + url.search);
       if (assetPath === "/index.html")
         return await serveAsset(request, publicFile, "/landing.html", {
           transform: renderLandingPage,
           policy: identityPolicy,
         });
-      return redirect("/login");
+      return redirect("/login" + url.search);
     }
     if (assetPath === "/identity.html" || assetPath === "/landing.html")
       return new Response("Not found", { status: 404 });

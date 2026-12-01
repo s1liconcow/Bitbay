@@ -19,7 +19,7 @@ To exercise passkeys locally, set the owner, auth secret, and SMTP settings belo
 
 Run bitbay on any Node.js or container host that can reach a private S3-compatible bucket. The bucket can be with a separate provider. Its API must support strongly consistent reads and conditional `PutObject` with both `If-None-Match: *` and `If-Match`. bitbay uses those conditions to preserve concurrent edits and retried handoffs across server instances.
 
-1. Create the bucket. Give the app `GetObject` and `PutObject` access to its keys. On AWS S3, also grant `ListBucket` on the bucket so a missing key returns a 404.
+1. Create the bucket. Give the app `GetObject`, `PutObject` and `DeleteObject` access to its keys. On AWS S3, also grant `ListBucket` on the bucket so a missing key returns a 404.
 2. Set the following in your host's environment. On a VM, save them in a private `.env` file.
 
    ```dotenv
@@ -80,9 +80,13 @@ Sign in with `npx cf auth login` before deploying. Put `BITBAY_OWNER` and `BITBA
 
 ### Sign in and manage access
 
+Choose **Sign up** to verify your email and register a passkey. Name your private workspace, then take the short tour of the board, Chief of Staff, agent roster and run queue. Each new workspace starts with one **Demo project**. You can replay the tour from the workspace menu.
+
+Choose **Share → Members and invitations** to invite a teammate. An invitation opens the workspace that issued it. Someone who already has a verified account can accept with their existing session. Use **Switch workspace** in the workspace menu to move between teams or create another workspace. Workspace owners, roles, boards, files and providers are scoped to each team.
+
 Sign in with a passkey at `/login`. Use **Your account** to add a backup passkey, remove one, or sign out. Adding and removing passkeys requires a sign-in within the last ten minutes. If you lose your passkey, verify your email and create a replacement. Passkeys are tied to the workspace hostname.
 
-In **Members and access**, owners and admins can email invitations and revoke pending links. Invitees must verify the exact recipient address and create a passkey. Invitations expire after seven days and can be accepted once. Role changes and membership removals take effect on the next request.
+In **Members and access**, owners and admins can email invitations and revoke pending links. New accounts verify the exact recipient address and create a passkey. Invitations expire after seven days and can be accepted once. Role changes and membership removals take effect on the next request.
 
 | Role | Workspace access |
 | --- | --- |
@@ -93,11 +97,19 @@ In **Members and access**, owners and admins can email invitations and revoke pe
 
 ### Move an existing workspace
 
-Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json`, `factory/auth-v1.json` if present, `files/`, and `traces/` to the target bucket. Preserve keys, content types, and custom metadata. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. Existing provider tokens are backed by the workspace data. Update `BITBAY_URL` on each provider machine if the URL changes.
+Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json`, `factory/auth-v1.json` if present, `files/`, and `traces/` to the target bucket. Include `workspaces/` for all additional tenants. Preserve keys, content types, and custom metadata. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. Existing accounts, invitations and provider tokens retain access to the original workspace when you upgrade. Update `BITBAY_URL` on each provider machine if the URL changes.
 
 When upgrading from Basic auth, provision `BITBAY_OWNER` before deploying the new version. Set its optional `id` to the matching `members[].id` in the workspace JSON to preserve the owner's assignments and attribution. Invite returning members from **Members and access** and choose **Link previous board identity** to keep their existing IDs. Everyone enrolls a new passkey. Existing passkey users also need to enroll again if you change the workspace hostname.
 
 ## Work with agents
+
+In **Chief of Staff**, choose **Set up workflow** or ask for help setting up the project's stages and agent roles. Preview the handoffs and choose each role's harness. Applying the proposal configures that project in one operation. Occupied stages stay available to their existing issues.
+
+- **Research swarm** splits work into parallel follow-ups and gives the research lead a synthesis stage. Queue synthesis when the follow-ups have reported. [Anthropic's multi-agent research system](https://www.anthropic.com/research/multi-agent-research-system)
+- **Adversarial review** pairs implementation with critique and independent verification. The default roles use Codex, Claude Code and Antigravity. [Du et al., multiagent debate](https://arxiv.org/abs/2305.14325)
+- **Evaluator–optimizer** routes a draft between an author and an evaluator until it is ready for human approval. [Anthropic's evaluator–optimizer workflow](https://www.anthropic.com/research/building-effective-agents)
+
+Admins can open **Manage projects** from the project picker or workspace menu. Archiving asks for confirmation, cancels pending runs and keeps the project available to restore. Deletion requires typing the project name and removes its issues, briefings, project-specific roles, runs and files.
 
 Open **Workflow** to assign roles to each step and choose its handoff routes. Under **Start runs**, select **When an issue enters** to queue work when someone creates, moves, or reopens an issue there. Approved Chief of Staff proposals and agent handoffs use the same setting. **On agent handoff** keeps the previous workflow behavior. **Manually** waits for someone to queue a run. Steps with no roles are human-only. Changing this setting applies to future arrivals.
 

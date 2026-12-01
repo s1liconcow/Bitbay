@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { filenameMetadata, storedFilename } from "./object-metadata.js";
 
 export async function fileStorage(directory) {
@@ -24,6 +24,7 @@ export async function fileStorage(directory) {
   }
 
   return {
+    delete: (key) => rm(fileFor(key), { force: true }),
     async get(key) {
       const stored = await read(key);
       if (!stored) return null;
@@ -82,6 +83,7 @@ export function s3Storage({ bucket, region, endpoint, pathStyle, prefix = "" }) 
   });
 
   return {
+    delete: (key) => client.send(new DeleteObjectCommand(location(key))),
     async get(key) {
       let object;
       try {

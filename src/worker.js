@@ -3,6 +3,7 @@ import { filenameMetadata, storedFilename } from "./object-metadata.js";
 
 function r2Storage(bucket) {
   return {
+    delete: (key) => bucket.delete(key),
     async get(key) {
       const object = await bucket.get(key);
       if (!object) return null;

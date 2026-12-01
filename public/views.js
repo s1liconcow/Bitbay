@@ -6,7 +6,7 @@ import {
   providerOnline,
 } from "./capabilities.js";
 import { button, ib, option, runActive } from "./model.js";
-import { hasRole, roleLabels } from "./permissions.js";
+import { hasRole, roleLabels, workspacePath } from "./permissions.js";
 import {
   esc,
   icon,
@@ -36,6 +36,7 @@ export function createWorkspaceViews({
   portrait,
   stepOf,
   filterIssues,
+  projectRoles,
 }) {
   const onlineLabel = () =>
     '<span class="live ' +
@@ -96,16 +97,21 @@ export function createWorkspaceViews({
         )
         .join("") +
       "</nav>" +
-      '<div class="side-bottom"><button class="nav-item" data-a="chief">' +
+      '<div class="side-bottom"><button class="nav-item" data-a="chief" ' +
+      (project() ? "" : "disabled") +
+      ">" +
       icon("chief", 18) +
       '<span>Chief of Staff</span></button><button class="nav-item" data-a="settings">' +
       icon("settings", 18) +
       '<span>Workspace settings</span></button><div class="side-account"><button data-a="' +
-      (ui.user?.verified ? "account" : "members") + '">' +
+      (ui.user?.verified ? "account" : "members") +
+      '">' +
       avatar(ui.user || { name: "Workspace member", avatar: "lavender" }, 31) +
       "<span><strong>" +
       esc(ui.user?.name || "My account") +
-      "</strong><small>" + esc(roleLabels[ui.user?.role] || "Workspace member") + "</small></span>" +
+      "</strong><small>" +
+      esc(roleLabels[ui.user?.role] || "Workspace member") +
+      "</small></span>" +
       icon("chevron", 15) +
       "</button></div></div></aside>"
     );
@@ -121,8 +127,7 @@ export function createWorkspaceViews({
       '</span><span class="mobile-brand">' +
       logo +
       '</span><b>/</b><button data-a="projects-menu">' +
-      projectMark(project()) +
-      esc(project().name) +
+      (project() ? projectMark(project()) + esc(project().name) : "Projects") +
       icon("chevron", 13) +
       '</button></div><div class="top-actions"><button class="avatar-group" data-a="members" aria-label="View workspace members">' +
       ui.s.members
@@ -217,7 +222,9 @@ export function createWorkspaceViews({
     return (
       '<article class="issue-card ' +
       (i.done ? "is-done" : "") +
-      '" tabindex="0" role="button" draggable="' + (ui.user?.verified ? hasRole(ui.user, "operator") : true) + '" aria-label="' +
+      '" tabindex="0" role="button" draggable="' +
+      (ui.user?.verified ? hasRole(ui.user, "operator") : true) +
+      '" aria-label="' +
       esc(i.key + " " + i.title) +
       '" data-a="detail" data-id="' +
       esc(i.id) +
@@ -233,7 +240,12 @@ export function createWorkspaceViews({
         ? '<div class="card-preview"><img src="' +
           (pic.type === "mockup"
             ? "/onboarding.svg"
-            : "/api/artifacts/" + esc(pic.fileKey)) +
+            : esc(
+                workspacePath(
+                  "/api/artifacts/" + pic.fileKey,
+                  ui.user?.workspaceId,
+                ),
+              )) +
           '" alt="' +
           esc(pic.name) +
           '" draggable="false"></div>'
@@ -365,13 +377,13 @@ export function createWorkspaceViews({
           button("New role", "role", "plus", "btn primary"),
       ) +
       '<div class="page-summary">' +
-      ui.s.roles.length +
+      projectRoles().length +
       " roles in " +
       esc(ui.s.workspace) +
       '</div><div class="agent-grid role-grid">' +
-      ui.s.roles
+      projectRoles()
         .map((role) => {
-          const slots = project().steps.filter((st) =>
+          const slots = (project()?.steps || []).filter((st) =>
             st.agents.includes(role.id),
           );
           const matches = ui.s.providers.filter((p) =>
@@ -492,7 +504,7 @@ export function createWorkspaceViews({
             : p.capabilities.length
               ? "Available"
               : "No models reported";
-      const roles = ui.s.roles.filter(
+      const roles = projectRoles().filter(
         (r) =>
           (!step || step.agents.includes(r.id)) && matchingCapability(p, r),
       );
@@ -640,14 +652,34 @@ export function createWorkspaceViews({
         (ui.initialError ? button("Retry", "retry") : "") +
         "</div>"
       );
+    if (!ui.s.workspace)
+      return (
+        '<main class="workspace-welcome"><section>' +
+        logo +
+        "<h1>Name your workspace</h1><p>This is where your team shares projects, issues and agent runs. A demo project is ready to explore.</p>" +
+        '<form data-form="welcome"><label class="field"><span>Workspace name</span><input name="name" autocomplete="organization" maxlength="55" required placeholder="e.g. Orbit Studio" value="' +
+        esc(ui.workspaceDraft || "") +
+        '"></label><div class="form-error" role="alert" hidden></div><button class="btn primary" type="submit">Open workspace</button></form></section></main>'
+      );
     const page =
       ui.page === "agents"
         ? agentPage()
-        : ui.page === "runs"
-          ? runQueue()
-          : ui.page === "activity"
-            ? activityPage()
-            : boardPage();
+        : !project()
+          ? '<div class="empty-state project-empty">' +
+            icon("folder", 32) +
+            "<h1>No active projects</h1>" +
+            (hasRole(ui.user, "admin")
+              ? button("New project", "new-project", "plus", "btn primary") +
+                (ui.s.archivedProjects?.length
+                  ? button("Archived projects", "manage-projects", "folder")
+                  : "")
+              : "<p>Your team can create or restore a project here.</p>") +
+            "</div>"
+          : ui.page === "runs"
+            ? runQueue()
+            : ui.page === "activity"
+              ? activityPage()
+              : boardPage();
     return (
       '<div class="app-shell">' +
       sidebar() +

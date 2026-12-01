@@ -21,8 +21,13 @@ import {
 } from "./store.js";
 
 import { defaultSelection, isPlanner, modelChoices } from "./capabilities.js";
-import { renderDialog, renderMenu, searchResults } from "./dialogs.js";
-import { hasRole } from "./permissions.js";
+import {
+  renderDialog,
+  renderMenu,
+  searchResults,
+  tourStops,
+} from "./dialogs.js";
+import { hasRole, workspacePath } from "./permissions.js";
 
 const root = document.getElementById("app"),
   overlay = document.getElementById("overlay"),
@@ -132,6 +137,13 @@ async function loadTrace(d, id, page) {
   if (ui.dialog === d && d.trace === trace) layers(true);
 }
 function render(remote = false) {
+  if (!ui.s?.workspace) ui.dialog = null;
+  else if (ui.user?.needsTour && !ui.tourStarted && !ui.dialog) {
+    ui.tourStarted = true;
+    ui.dialog = { type: "tour", step: 0, returnPage: ui.page };
+    ui.page = "board";
+    focusDialog();
+  }
   if (ui.user?.verified) document.body.dataset.access = ui.user.role;
   preserve(root, () => {
     root.innerHTML = shell();
@@ -165,7 +177,16 @@ function focusDialog() {
     el?.focus({ preventScroll: true });
   });
 }
-ui.handlers = { render, layers, focus: focusDialog };
+async function finishTour() {
+  const tour = ui.dialog;
+  if (tour?.type !== "tour") return;
+  if (ui.user?.needsTour) {
+    await call("/api/workspace/tour", {});
+    ui.user.needsTour = false;
+  }
+  navigate(tour.returnPage || "board");
+}
+ui.handlers = { render, layers, focus: focusDialog, finishTour };
 function showMenu(type, element, id) {
   if (ui.menu?.type === type && ui.menu.id === id) {
     ui.menu = null;
@@ -236,7 +257,12 @@ async function clipboard(value) {
   toast("Copied to clipboard");
 }
 function newIssue(step, parentId = null, back = null) {
-  if (ui.user?.verified && !hasRole(ui.user, "operator")) return;
+  if (
+    !project() ||
+    !ui.s?.workspace ||
+    (ui.user?.verified && !hasRole(ui.user, "operator"))
+  )
+    return;
   const dest =
     project().steps.find((st) => st.id === step) || project().steps[0];
   open("issue", {
@@ -251,7 +277,12 @@ async function handleAction(el) {
     id = el.dataset.id,
     d = ui.dialog;
   if (ui.user?.verified && ["members", "account"].includes(a)) {
-    location.assign(a === "members" ? "/settings/access" : "/account");
+    location.assign(
+      workspacePath(
+        a === "members" ? "/settings/access" : "/account",
+        ui.user.workspaceId,
+      ),
+    );
     return;
   }
   if (
@@ -269,6 +300,75 @@ async function handleAction(el) {
   }
   ui.menu = null;
   menuRender();
+  if (a === "workspaces") {
+    open("workspaces");
+    const dialog = ui.dialog;
+    try {
+      dialog.workspaces = (await call("/api/workspaces")).workspaces;
+    } catch (error) {
+      dialog.error = error.message;
+    }
+    if (ui.dialog === dialog) layers();
+    return;
+  }
+  if (a === "create-workspace" || a === "switch-workspace") {
+    const created = a === "create-workspace";
+    const data = await call(
+      created ? "/api/workspaces" : "/api/workspaces/select",
+      created
+        ? { operationId: (d.creationId ??= crypto.randomUUID()) }
+        : { id },
+    );
+    location.assign(workspacePath("/", data.workspaceId));
+    return;
+  }
+  if (a === "tour") {
+    open("tour", { step: 0, returnPage: ui.page });
+    ui.page = "board";
+    render();
+    return;
+  }
+  if (a === "tour-next" || a === "tour-back") {
+    d.step += a === "tour-next" ? 1 : -1;
+    ui.page = tourStops[d.step].page;
+    render();
+    focusDialog();
+    return;
+  }
+  if (a === "finish-tour") return finishTour();
+  if (a === "manage-projects") return open("manage-projects");
+  if (a === "archive-project" || a === "delete-project") {
+    const target = [...ui.s.projects, ...ui.s.archivedProjects].find(
+      (p) => p.id === id,
+    );
+    if (target)
+      open("confirm-project", {
+        id,
+        name: target.name,
+        action: a === "delete-project" ? "delete" : "archive",
+        back: d,
+      });
+    return;
+  }
+  if (a === "restore-project") {
+    await act(
+      { type: "project.restore", projectId: id },
+      { render: false, msg: "Project restored" },
+    );
+    navigate("board", id);
+    return;
+  }
+  if (a === "ask-setup") {
+    if (d?.type !== "chief") open("chief");
+    await postChat(
+      "Help me set up the stages and agent roles for this project.",
+    );
+    return;
+  }
+  if (a === "preview-setup") {
+    open("setup-preview", { id, messageId: el.dataset.message, back: d });
+    return;
+  }
   if (a === "retry") {
     await sync(true);
     return;
@@ -393,6 +493,7 @@ async function handleAction(el) {
       a,
     )
   ) {
+    if (a === "chief" && !project()) return;
     open(
       a,
       a === "chief" && d?.type === "detail" ? { parentId: d.id, back: d } : {},
@@ -406,6 +507,7 @@ async function handleAction(el) {
     return;
   }
   if (a === "workflow") {
+    if (!project()) return;
     workflow(id);
     return;
   }
@@ -601,6 +703,42 @@ async function submit(form) {
   const d = ui.dialog,
     values = Object.fromEntries(new FormData(form));
   switch (form.dataset.form) {
+    case "welcome":
+      await act(
+        { type: "workspace.rename", name: values.name },
+        { render: false },
+      );
+      ui.workspaceDraft = "";
+      render();
+      break;
+    case "manage-project": {
+      const action = d.action;
+      await act(
+        {
+          type: "project." + action,
+          projectId: d.id,
+          confirmName: action === "archive" ? d.name : values.name,
+        },
+        { render: false },
+      );
+      navigate("board", ui.projectId);
+      toast(action === "archive" ? "Project archived" : "Project deleted");
+      break;
+    }
+    case "apply-setup":
+      await act(
+        {
+          type: "chief.applySetup",
+          messageId: d.messageId,
+          topology: d.id,
+          harnesses: values,
+        },
+        { render: false, msg: "Workflow and roles applied" },
+      );
+      ui.dialog = null;
+      workflow();
+      render();
+      break;
     case "issue": {
       const id = await act(
         d.id
@@ -733,6 +871,12 @@ async function submit(form) {
         { render: false, msg: "Project created" },
       );
       navigate("board", id);
+      if (values.setup) {
+        open("chief");
+        await postChat(
+          "Help me set up the stages and agent roles for this project.",
+        );
+      }
       break;
     }
   }
@@ -774,6 +918,8 @@ document.addEventListener("submit", (event) => {
 });
 document.addEventListener("input", (event) => {
   const t = event.target;
+  if (t.closest('[data-form="welcome"]') && t.name === "name")
+    ui.workspaceDraft = t.value;
   if (t.id === "global-search") {
     ui.dialog.query = t.value;
     overlay.querySelector(".search-results").innerHTML = searchResults(t.value);
@@ -925,6 +1071,7 @@ document.addEventListener("dragend", () => {
     .forEach((c) => c.classList.remove("dragging", "drag-over"));
 });
 document.addEventListener("keydown", (event) => {
+  if (!ui.s?.workspace) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     if (ui.s) open("search");
@@ -990,7 +1137,8 @@ document.addEventListener("keydown", (event) => {
       event.preventDefault();
       newIssue();
     }
-    if (event.key.toLowerCase() === "c") open("chief");
+    if (event.key.toLowerCase() === "c" && project() && ui.s.workspace)
+      open("chief");
     if (event.key === "/") {
       event.preventDefault();
       open("search");
@@ -999,7 +1147,10 @@ document.addEventListener("keydown", (event) => {
 });
 window.addEventListener("popstate", () => {
   const q = new URLSearchParams(location.hash.slice(1));
-  ui.projectId = q.get("project") || ui.s?.projects[0].id;
+  ui.projectId =
+    ui.s?.projects.find((p) => p.id === q.get("project"))?.id ||
+    ui.s?.projects[0]?.id ||
+    "";
   ui.page = q.get("view") || "board";
   ui.queueStep = q.get("step") || "";
   ui.dialog =

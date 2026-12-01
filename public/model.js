@@ -47,7 +47,7 @@ export function defaultView(state, user) {
   return {
     s: state,
     user,
-    projectId: state?.projects[0]?.id || "platform",
+    projectId: state?.projects[0]?.id || "",
     page: "board",
     queueStep: "",
     mode: "board",
@@ -72,6 +72,7 @@ export function boardModel(ui) {
   const person = (id) =>
     ui.s?.roles.find((p) => p.id === id) ||
     ui.s?.members.find((m) => m.id === id) ||
+    ui.s?.demoPeople?.find((m) => m.id === id) ||
     (id === ui.user?.id ? ui.user : null) || { id: "", name: "Unassigned" };
   const portrait = (id, size = 22) => {
     const p = person(id);
@@ -108,10 +109,14 @@ export function boardModel(ui) {
       items.sort((a, b) => b.updatedAt - a.updatedAt);
     return items;
   }
+  const projectRoles = () =>
+    ui.s.roles.filter(
+      (role) => !role.projectId || role.projectId === ui.projectId,
+    );
   const whoOptions = (selected) =>
     option("", "Unassigned", selected) +
     [
-      ...ui.s.roles,
+      ...projectRoles(),
       ...ui.s.members,
       ...(ui.user && !ui.s.members.some((p) => p.id === ui.user.id)
         ? [ui.user]
@@ -130,5 +135,6 @@ export function boardModel(ui) {
     stepOf,
     filterIssues,
     whoOptions,
+    projectRoles,
   };
 }
