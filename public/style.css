@@ -1024,6 +1024,56 @@ main {
   margin-top: 17px;
   padding-top: 14px;
 }
+.agent-grid.role-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.25rem), 1fr));
+}
+.role-grid > .agent-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.role-grid dl {
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  margin: 0 0 17px;
+}
+.role-grid .agent-card-foot {
+  margin-top: auto;
+}
+.role-grid .agent-card-foot .btn {
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+}
+/* Share the heading, description, four metadata rows, and footer across each
+   visual row of cards. Wrapped content then moves the whole row together. */
+@supports (grid-template-rows: subgrid) {
+  .role-grid {
+    row-gap: 0;
+  }
+  .role-grid > .agent-card {
+    display: grid;
+    grid-row: span 8;
+    grid-template-rows: subgrid;
+    row-gap: 0;
+    margin-bottom: 16px;
+  }
+  .role-grid dl {
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: 0;
+  }
+  .role-grid dt:not(:first-of-type),
+  .role-grid dd:not(:first-of-type) {
+    padding-top: 10px;
+  }
+  .role-grid .agent-card-foot {
+    margin-top: 0;
+    align-items: stretch;
+  }
+}
 .inline-search {
   display: flex;
   align-items: center;

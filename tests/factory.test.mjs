@@ -14,7 +14,7 @@ import {
   reportJob,
 } from "../src/domain.js";
 import { handleApi } from "../src/server.js";
-import { modelChoices } from "../public/capabilities.js";
+import { defaultSelection, modelChoices } from "../public/capabilities.js";
 import { renderPage } from "../src/page.js";
 import { issueLifecycle } from "../src/lifecycle.js";
 import { lifecycleView } from "../public/lifecycle.js";
@@ -860,6 +860,190 @@ test("roles can be saved from public catalogs offline and require an exact harne
   );
 });
 
+test("role defaults are valid offline and prefer a live, eligible harness and its recommended settings", () => {
+  for (const role of createInitialState().roles) {
+    assert.ok(
+      modelChoices([], role.id, role.harness)
+        .get(role.model)
+        ?.has(role.thinking),
+    );
+  }
+  const provider = (capabilities, extra = {}) => ({
+    lastSeen: Date.now(),
+    capabilities,
+    ...extra,
+  });
+  const old = provider(
+    [{ harness: "codex", model: "previous", efforts: ["low"] }],
+    { lastSeen: 1 },
+  );
+  const scoped = provider(
+    [{ harness: "codex", model: "private", efforts: ["high"] }],
+    { roleId: "restricted" },
+  );
+  const live = provider([
+    { harness: "claude", model: "first", efforts: ["medium"] },
+    {
+      harness: "claude",
+      model: "recommended",
+      efforts: ["low", "high"],
+      isDefault: true,
+      defaultEffort: "high",
+    },
+  ]);
+  const providers = [old, scoped, live];
+  assert.deepEqual(defaultSelection(undefined, providers), {
+    harness: "claude",
+    model: "recommended",
+    thinking: "high",
+  });
+  assert.deepEqual(defaultSelection("codex", providers), {
+    harness: "codex",
+    model: "previous",
+    thinking: "low",
+  });
+  assert.equal(
+    defaultSelection("codex", providers, "restricted").model,
+    "private",
+  );
+  assert.deepEqual(defaultSelection("agy", []), {
+    harness: "agy",
+    model: "gemini-4-neon",
+    thinking: "medium",
+  });
+  const fixed = provider([
+    {
+      harness: "agy",
+      model: "router",
+      efforts: ["default"],
+      defaultEffort: "high",
+    },
+  ]);
+  assert.deepEqual(defaultSelection("agy", [fixed]), {
+    harness: "agy",
+    model: "router",
+    thinking: "default",
+  });
+});
+
+test("a newly connected provider can immediately run a default role while saved pins and running jobs keep their selections", async () => {
+  const request = client(new TestStorage());
+  const action = (cmd) =>
+    request("/api/actions", { ...cmd, operationId: crypto.randomUUID() });
+  const { state } = await request("/api/workspace");
+  const engineer = state.roles.find((r) => r.id === "codex");
+  assert.ok(engineer.useProviderDefaults);
+  const reviewer = state.roles.find((r) => r.id === "claude");
+  const pinned = await action({
+    ...reviewer,
+    type: "role.save",
+    harness: "codex",
+    model: engineer.model,
+    thinking: engineer.thinking,
+  });
+  assert.equal(
+    pinned.state.roles.find((r) => r.id === reviewer.id).useProviderDefaults,
+    false,
+  );
+  const queue = await action({
+    type: "job.queue",
+    issueId: "plt-33",
+    roleId: engineer.id,
+  });
+  const connection = await request("/api/connections", {
+    label: "Laptop",
+    operationId: crypto.randomUUID(),
+  });
+  const claim = (model, effort) =>
+    request(
+      "/api/runner/claim",
+      {
+        capabilities: [
+          {
+            harness: "codex",
+            model,
+            efforts: [effort],
+            isDefault: true,
+            defaultEffort: effort,
+          },
+        ],
+        operationId: crypto.randomUUID(),
+      },
+      { Authorization: "Bearer " + connection.token },
+    );
+  const picked = await claim("account-compiler", "high");
+  assert.equal(picked.result.id, queue.result);
+  assert.deepEqual(
+    [
+      picked.result.harness,
+      picked.result.role.model,
+      picked.result.role.thinking,
+    ],
+    ["codex", "account-compiler", "high"],
+  );
+  await claim("next-compiler", "low");
+  const latest = (await request("/api/workspace")).state;
+  assert.equal(
+    latest.roles.find((r) => r.id === engineer.id).model,
+    "next-compiler",
+  );
+  assert.equal(
+    latest.roles.find((r) => r.id === reviewer.id).model,
+    engineer.model,
+  );
+  const running = latest.jobs.find((j) => j.id === queue.result);
+  assert.deepEqual(
+    [running.model, running.thinking],
+    ["account-compiler", "high"],
+  );
+  const automatic = await action({
+    type: "role.save",
+    name: "Build assistant",
+    prompt: "Build the project.",
+  });
+  const role = automatic.state.roles.find((r) => r.id === automatic.result);
+  assert.deepEqual(
+    [role.model, role.thinking, role.useProviderDefaults],
+    ["next-compiler", "low", true],
+  );
+});
+
+test("obsolete starter selections are repaired and complete custom selections stay pinned on upgrade", () => {
+  const s = createInitialState();
+  for (const role of s.roles) delete role.useProviderDefaults;
+  const [chief, engineer, reviewer, prototype] = s.roles;
+  Object.assign(chief, {
+    harness: "claude",
+    model: "fable",
+    thinking: "xhigh",
+  });
+  Object.assign(engineer, { harness: "", model: "gpt-5.4", thinking: "high" });
+  Object.assign(prototype, {
+    harness: "agy",
+    model: "gemini-3-pro",
+    thinking: "medium",
+  });
+  Object.assign(reviewer, { model: "private-reviewer", thinking: "max" });
+  upgradeWorkspace(s);
+  for (const role of [engineer, prototype]) {
+    assert.ok(role.useProviderDefaults);
+    assert.ok(
+      modelChoices([], role.id, role.harness)
+        .get(role.model)
+        ?.has(role.thinking),
+    );
+  }
+  assert.deepEqual(
+    [chief.model, chief.thinking, chief.useProviderDefaults],
+    ["fable", "xhigh", false],
+  );
+  assert.deepEqual(
+    [reviewer.model, reviewer.thinking, reviewer.useProviderDefaults],
+    ["private-reviewer", "max", false],
+  );
+  assert.deepEqual(upgradeWorkspace(structuredClone(s)), s);
+});
+
 test("upgrading pre-harness roles preserves selections and holds ambiguous work until a harness is chosen", () => {
   const s = connectedWorkspace();
   const [chief, engineer, designer, prototyper] = s.roles;
@@ -1089,13 +1273,14 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
     if (req.method === "model/list") {
       const extra = req.params.cursor === "next";
       emit({ id: req.id, result: {
-        data: [{model: extra ? "hidden-model" : "compiler", hidden: extra,
+        data: [{model: extra ? "hidden-model" : "compiler", hidden: extra, isDefault: !extra, defaultReasoningEffort: "xhigh",
           supportedReasoningEfforts: [{reasoningEffort: "xhigh"}]}],
         nextCursor: extra ? null : "next",
       }});
     }
     if (req.type === "control_request") emit({type: "control_response", response: {
       request_id: req.request_id, response: {models: [
+        {value: "default", resolvedModel: "reviewer-v2", supportedEffortLevels: ["max"]},
         {value: "reviewer", resolvedModel: "reviewer-v2", supportedEffortLevels: ["max"]}, {value: "fixed", supportsEffort: false}
       ]}
     }});
@@ -1184,6 +1369,15 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
       );
       const advertised = JSON.parse(await readFile(join(dir, "catalog.json")));
       assert.ok(!advertised.some((m) => m.model === "hidden-model"));
+      assert.equal(
+        advertised.find((m) => m.harness === "codex" && m.isDefault)
+          ?.defaultEffort,
+        "xhigh",
+      );
+      assert.equal(
+        advertised.find((m) => m.harness === "claude" && m.isDefault)?.model,
+        "reviewer-v2",
+      );
       const report = JSON.parse(await readFile(join(dir, "last-report.json")));
       if (!cliModel) {
         assert.equal(report.type, "failed");

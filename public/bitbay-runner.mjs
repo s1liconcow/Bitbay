@@ -141,6 +141,10 @@ async function codexCatalog() {
             harness: "codex",
             model: model.model,
             efforts: efforts.length ? efforts : ["default"],
+            ...(model.isDefault ? { isDefault: true } : {}),
+            ...(efforts.includes(model.defaultReasoningEffort)
+              ? { defaultEffort: model.defaultReasoningEffort }
+              : {}),
           });
         }
         if (!message.result.nextCursor) return models;
@@ -183,6 +187,9 @@ async function claudeCatalog() {
       if (!Array.isArray(models))
         throw Error("Claude did not report its available models");
       const catalog = new Map();
+      const defaultModel = models.find(
+        (m) => m.value === "default",
+      )?.resolvedModel;
       for (const m of models) {
         const efforts = m.supportedEffortLevels?.length
           ? m.supportedEffortLevels
@@ -197,6 +204,7 @@ async function claudeCatalog() {
         harness: "claude",
         model,
         efforts: [...efforts],
+        ...(model === defaultModel ? { isDefault: true } : {}),
       }));
     },
   );

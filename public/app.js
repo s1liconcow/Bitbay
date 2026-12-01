@@ -213,7 +213,8 @@ const stashField = (target) => {
   else if (form === "chat") ui.drafts["chat-" + project().id] = target.value;
   else {
     d.form = d.form || {};
-    d.form[target.name] = target.value;
+    d.form[target.name] =
+      target.type === "checkbox" ? target.checked : target.value;
   }
 };
 async function clipboard(value) {
@@ -653,13 +654,26 @@ async function submit(form) {
       toast("Artifact attached");
       break;
     }
-    case "role":
+    case "role": {
+      const useProviderDefaults =
+        form.elements.useProviderDefaults?.checked === true;
+      if (useProviderDefaults) {
+        delete values.model;
+        delete values.thinking;
+      }
       await act(
-        { type: "role.save", id: d.id, base: d.base, ...values },
+        {
+          type: "role.save",
+          id: d.id,
+          base: d.base,
+          ...values,
+          useProviderDefaults,
+        },
         { render: false, msg: "Agent role saved" },
       );
       close();
       break;
+    }
     case "run":
       await act(
         { type: "job.queue", issueId: d.issueId, roleId: values.roleId },
@@ -837,22 +851,30 @@ document.addEventListener("change", (event) => {
       project().steps.find((s) => s.id === t.value)?.agents[0] || "";
     layers(true);
   }
-  if (d?.type === "role" && t.name === "harness") {
-    Object.assign(d.form, defaultSelection(t.value, ui.s.providers, d.id));
+  if (
+    d?.type === "role" &&
+    ["harness", "model", "thinking", "useProviderDefaults"].includes(t.name)
+  ) {
+    const fields = t.form.elements;
+    const harness = fields.harness.value;
+    const followDefaults =
+      t.name === "harness" || (t.name === "useProviderDefaults" && t.checked);
+    if (followDefaults)
+      Object.assign(d.form, defaultSelection(harness, ui.s.providers, d.id));
+    else {
+      const model = fields.model.value;
+      const efforts = modelChoices(ui.s.providers, d.id, harness).get(model);
+      if (efforts) {
+        const thinking =
+          [fields.thinking.value, "medium"].find((v) => efforts.has(v)) ??
+          efforts.values().next().value;
+        Object.assign(d.form, { harness, model, thinking });
+      } else
+        Object.assign(d.form, defaultSelection(harness, ui.s.providers, d.id));
+    }
+    d.form.useProviderDefaults = followDefaults && harness !== "builtin";
     layers(true);
   }
-  if (d?.type === "role" && t.name === "model") {
-    const harness = t.form.elements.harness.value;
-    const efforts = modelChoices(ui.s.providers, d.id, harness).get(t.value);
-    const previous = t.form.elements.thinking.value;
-    d.form.thinking = efforts?.has(previous)
-      ? previous
-      : efforts?.has("medium")
-        ? "medium"
-        : [...(efforts || [])][0] || "";
-    layers(true);
-  }
-  if (d?.type === "role" && t.name === "thinking") layers(true);
 });
 let dragged = null;
 document.addEventListener("dragstart", (e) => {

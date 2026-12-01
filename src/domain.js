@@ -12,6 +12,7 @@ import {
 
 import {
   PLANNER_MODEL,
+  defaultSelection,
   inferHarness,
   isPlanner,
   localHarnesses,
@@ -299,11 +300,27 @@ function saveRole(s, cmd, actor) {
       "This role changed. Reopen it to edit the latest settings.",
       409,
     );
-  const { model, thinking } = cmd;
-  const harness =
-    cmd.harness === undefined
-      ? inferHarness(s.credentials, { id: old?.id, model, thinking })
-      : cmd.harness;
+  let { harness, model, thinking } = cmd;
+  // Explicit settings pin the role, including for older clients that echo a
+  // whole role object. An automatic save delegates both values to the server.
+  const automatic =
+    (cmd.useProviderDefaults ?? !old) === true &&
+    model === undefined &&
+    thinking === undefined;
+  if (
+    automatic &&
+    (harness === undefined ||
+      localHarnesses.includes(harness) ||
+      (old?.id === "chief" && harness === "builtin"))
+  ) {
+    ({ harness, model, thinking } = defaultSelection(
+      harness ?? old?.harness,
+      s.credentials,
+      old?.id,
+    ));
+  } else if (harness === undefined) {
+    harness = inferHarness(s.credentials, { id: old?.id, model, thinking });
+  }
   requireValue(
     modelChoices(s.credentials, old?.id, harness).get(model)?.has(thinking),
     "Choose a model and thinking effort supported by the selected harness.",
@@ -313,6 +330,7 @@ function saveRole(s, cmd, actor) {
     name: mustText(cmd.name, "Role name", 50),
     description: clean(cmd.description, 80),
     harness,
+    useProviderDefaults: automatic && localHarnesses.includes(harness),
     model,
     thinking,
     prompt: mustText(cmd.prompt, "System prompt", 10000),
@@ -359,6 +377,10 @@ export function providerCapabilities(entries) {
       harness: entry.harness,
       model: entry.model,
       efforts: [...new Set(entry.efforts)],
+      ...(entry.isDefault === true ? { isDefault: true } : {}),
+      ...(entry.efforts.includes(entry.defaultEffort)
+        ? { defaultEffort: entry.defaultEffort }
+        : {}),
     };
   });
 }

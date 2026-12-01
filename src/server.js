@@ -1,5 +1,6 @@
 import { createInitialState, upgradeWorkspace } from "./seed.js";
 import { issueLifecycle, issueSessions } from "./lifecycle.js";
+import { refreshRoleDefaults } from "../public/capabilities.js";
 import {
   applyCommand,
   claimJob,
@@ -412,9 +413,13 @@ export async function handleApi(request, { storage, user }) {
               );
             provider.capabilities = catalog;
             provider.lastSeen = time;
+            const defaultsChanged = refreshRoleDefaults(
+              state.roles,
+              state.credentials,
+            );
             const job = claimJob(state, provider);
             // Idle polling only writes when the catalog or liveness needs publishing.
-            return job ?? (publish ? null : undefined);
+            return job ?? (publish || defaultsChanged ? null : undefined);
           }
           if (path === "/api/runner/report")
             return reportJob(state, provider, input);
@@ -458,6 +463,7 @@ export async function handleApi(request, { storage, user }) {
             state.credentials = state.credentials.filter(
               (c) => c.id !== data.id,
             );
+            refreshRoleDefaults(state.roles, state.credentials);
             return true;
           },
         );

@@ -69,7 +69,7 @@ Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json`, 
 
 Open **Workflow** to assign roles to each step and choose its handoff routes. Under **Start runs**, select **When an issue enters** to queue work when someone creates, moves, or reopens an issue there. Approved Chief of Staff proposals and agent handoffs use the same setting. **On agent handoff** keeps the previous workflow behavior. **Manually** waits for someone to queue a run. Steps with no roles are human-only. Changing this setting applies to future arrivals.
 
-In **Agent roster**, create or edit a role. Choose **Codex**, **Claude Code**, or **Antigravity (agy)**, select a model and its thinking effort, and enter the system prompt. You can save a role before pairing a provider. The Chief of Staff also offers the built-in workspace planner.
+In **Agent roster**, create or edit a role. Choose **Codex**, **Claude Code**, or **Antigravity (agy)** and enter the system prompt. **Use provider defaults** follows an available model and effort for that harness, using its published catalog before a provider connects. New roles start on an available harness when possible. Choosing a model or effort pins both values. The Chief of Staff also offers the built-in workspace planner.
 
 In **Connect local provider**, name your machine and choose **Create provider token**. Download the script into the repository where you want tasks to run. Use **Copy setup command** before closing the dialog and paste it into a shell in that directory. The command sets `BITBAY_URL` and `BITBAY_RUNNER_TOKEN`, then starts the provider.
 

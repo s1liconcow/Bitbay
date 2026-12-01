@@ -2,6 +2,7 @@ import {
   harnessLabels,
   isPlanner,
   matchingCapability,
+  modelChoices,
   providerOnline,
 } from "./capabilities.js";
 import { button, ib, option, runActive } from "./model.js";
@@ -365,7 +366,7 @@ export function createWorkspaceViews({
       ui.s.roles.length +
       " roles in " +
       esc(ui.s.workspace) +
-      '</div><div class="agent-grid">' +
+      '</div><div class="agent-grid role-grid">' +
       ui.s.roles
         .map((role) => {
           const slots = project().steps.filter((st) =>
@@ -374,12 +375,18 @@ export function createWorkspaceViews({
           const matches = ui.s.providers.filter((p) =>
             matchingCapability(p, role),
           );
-          const configured = role.harness && role.model;
+          const configured = modelChoices(ui.s.providers, role.id, role.harness)
+            .get(role.model)
+            ?.has(role.thinking);
           const availability = !configured
-            ? "Configure role"
+            ? "Review selection"
             : matches.some(providerOnline)
               ? "Provider online"
-              : "Waiting for a matching provider";
+              : !ui.s.providers.length
+                ? "No provider connected"
+                : ui.s.providers.some(providerOnline)
+                  ? "No matching provider"
+                  : "No provider online";
           return (
             '<article class="agent-card"><div class="agent-top"><span class="agent-glyph">' +
             portrait(role.id, 25) +

@@ -593,26 +593,34 @@ function roleDialog(d) {
     name: "",
     description: "",
     prompt: "",
-    ...(old || defaultSelection("codex", ui.s.providers)),
+    useProviderDefaults: true,
+    ...old,
     ...d.form,
   };
+  const validChoice = modelChoices(ui.s.providers, d.id, role.harness)
+    .get(role.model)
+    ?.has(role.thinking);
+  const replacing = old && !role.useProviderDefaults && !validChoice;
+  if (role.useProviderDefaults || !validChoice)
+    Object.assign(
+      role,
+      defaultSelection(
+        role.harness,
+        ui.s.providers,
+        d.id,
+        role.useProviderDefaults ? undefined : role,
+      ),
+    );
   const harnesses =
     d.id === "chief" ? ["builtin", ...localHarnesses] : localHarnesses;
   const models = modelChoices(ui.s.providers, d.id, role.harness);
   const efforts = [...(models.get(role.model) || [])];
-  const valid = efforts.includes(role.thinking);
   const available = ui.s.providers.filter(
     (p) => providerOnline(p) && matchingCapability(p, role),
   );
-  const unavailable = role.model && !models.has(role.model);
-  const modelOptions =
-    option("", "Choose a model", role.model) +
-    (unavailable
-      ? option(role.model, role.model + " (unavailable)", role.model)
-      : "") +
-    [...models.keys()]
-      .map((model) => option(model, model, role.model))
-      .join("");
+  const modelOptions = [...models.keys()]
+    .map((model) => option(model, model, role.model))
+    .join("");
   return frame(
     old ? "Edit agent role" : "New agent role",
     frm(
@@ -639,46 +647,36 @@ function roleDialog(d) {
           "Harness",
           select(
             "harness",
-            (!role.harness ? option("", "Choose a harness", "") : "") +
-              harnesses
-                .map((h) => option(h, harnessLabels[h], role.harness))
-                .join(""),
+            harnesses
+              .map((h) => option(h, harnessLabels[h], role.harness))
+              .join(""),
             "required",
           ),
         ) +
+        (role.harness !== "builtin"
+          ? '<label class="check-row"><input type="checkbox" name="useProviderDefaults"' +
+            (role.useProviderDefaults ? " checked" : "") +
+            ">Use provider defaults</label>"
+          : "") +
         '<div class="field-row">' +
-        field(
-          "Model",
-          select(
-            "model",
-            modelOptions,
-            "required" + (!models.size ? " disabled" : ""),
-          ),
-        ) +
+        field("Model", select("model", modelOptions, "required")) +
         field(
           "Thinking effort",
-          select(
-            "thinking",
-            (!valid
-              ? option(
-                  "",
-                  role.thinking
-                    ? role.thinking + " (unavailable)"
-                    : "Choose an effort",
-                  "",
-                )
-              : "") + choices(efforts, role.thinking),
-            "required" + (!efforts.length ? " disabled" : ""),
-          ),
+          select("thinking", choices(efforts, role.thinking), "required"),
         ) +
         "</div>" +
-        (valid && role.harness !== "builtin"
+        (replacing
+          ? '<p class="help-text">The saved selection is unavailable. Save this role to apply the selection shown.</p>'
+          : "") +
+        (role.harness !== "builtin"
           ? '<p class="help-text">' +
             (available.length
               ? "Available on " +
                 esc(available.map((p) => p.label).join(", ")) +
                 "."
-              : "You can save this role now. Its tasks will wait for a provider that offers this selection.") +
+              : role.useProviderDefaults
+                ? "This role will use a matching provider’s defaults when it connects."
+                : "You can save this role now. Its tasks will wait for a provider that offers this selection.") +
             "</p>"
           : "") +
         field(
@@ -691,7 +689,7 @@ function roleDialog(d) {
             'required maxlength="10000"',
           ),
         ) +
-        controls("Save role", valid ? "" : "disabled"),
+        controls("Save role"),
     ),
     { glyph: "bot" },
   );

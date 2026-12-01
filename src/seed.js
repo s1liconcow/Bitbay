@@ -2,6 +2,7 @@ import {
   PLANNER_MODEL,
   defaultSelection,
   inferHarness,
+  modelChoices,
 } from "../public/capabilities.js";
 export const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
 export const LABELS = [
@@ -87,6 +88,7 @@ export function createInitialState(now = Date.now()) {
       id: "chief",
       name: "Chief of Staff",
       harness: "builtin",
+      useProviderDefaults: false,
       model: PLANNER_MODEL,
       thinking: "default",
       prompt:
@@ -97,6 +99,7 @@ export function createInitialState(now = Date.now()) {
       id: "codex",
       name: "Software engineer",
       ...defaultSelection("codex"),
+      useProviderDefaults: true,
       prompt:
         "Implement focused changes in the connected repository. Read the issue and its artifacts, verify your work, and leave a clear handoff for the next step.",
       description: "Software engineering",
@@ -105,6 +108,7 @@ export function createInitialState(now = Date.now()) {
       id: "claude",
       name: "Design reviewer",
       ...defaultSelection("claude"),
+      useProviderDefaults: true,
       prompt:
         "Turn product intent into thoughtful designs and well-reviewed code. Record design decisions and identify follow-up issues for the Chief of Staff.",
       description: "Design & code review",
@@ -113,6 +117,7 @@ export function createInitialState(now = Date.now()) {
       id: "antigravity",
       name: "Prototyper",
       ...defaultSelection("agy"),
+      useProviderDefaults: true,
       prompt:
         "Develop and validate interaction prototypes. Attach findings and coordinate with the team before handing work to the next step.",
       description: "Prototyping & validation",
@@ -367,18 +372,41 @@ export function createInitialState(now = Date.now()) {
 export function upgradeWorkspace(state) {
   if (state.roles) {
     for (const role of state.roles) {
-      if (role.harness !== undefined) continue;
+      if (role.harness !== undefined && role.useProviderDefaults !== undefined)
+        continue;
       const seedHarness = {
+        chief: "builtin",
         codex: "codex",
         claude: "claude",
         antigravity: "agy",
       }[role.id];
-      if (seedHarness && !role.model && !role.thinking)
+      const missingSelection = !role.model || !role.thinking;
+      const legacyStarter =
+        (role.id === "codex" &&
+          role.model === "gpt-5.4" &&
+          role.thinking === "high") ||
+        (role.id === "antigravity" &&
+          role.model === "gemini-3-pro" &&
+          role.thinking === "medium");
+      role.harness ??= inferHarness(state.credentials, role);
+      if (!role.harness && (missingSelection || legacyStarter))
+        role.harness = seedHarness || "";
+      const expiredStarter =
+        legacyStarter &&
+        role.harness === seedHarness &&
+        !modelChoices(state.credentials, role.id, role.harness)
+          .get(role.model)
+          ?.has(role.thinking);
+      role.useProviderDefaults =
+        role.harness !== "builtin" && (missingSelection || expiredStarter);
+      if (
+        role.useProviderDefaults ||
+        (role.harness === "builtin" && role.id === "chief")
+      )
         Object.assign(
           role,
-          defaultSelection(seedHarness, state.credentials, role.id),
+          defaultSelection(role.harness, state.credentials, role.id, role),
         );
-      else role.harness = inferHarness(state.credentials, role);
     }
     return state;
   }
@@ -389,6 +417,9 @@ export function upgradeWorkspace(state) {
   };
   state.roles = state.profiles.map(({ provider, role, ...profile }) => {
     const builtin = profile.id === "chief" && provider === "Built-in";
+    const thinking = String(profile.thinking ?? "")
+      .trim()
+      .toLowerCase();
     return {
       ...profile,
       name:
@@ -403,9 +434,9 @@ export function upgradeWorkspace(state) {
       model: builtin ? PLANNER_MODEL : profile.model,
       thinking: builtin
         ? "default"
-        : profile.thinking === "Standard"
+        : thinking === "standard"
           ? "medium"
-          : profile.thinking.toLowerCase(),
+          : thinking,
     };
   });
   delete state.profiles;
@@ -421,5 +452,5 @@ export function upgradeWorkspace(state) {
     delete credential.profileId;
     Object.assign(credential, { kind: "local", capabilities: [], lastSeen: 0 });
   }
-  return state;
+  return upgradeWorkspace(state);
 }
