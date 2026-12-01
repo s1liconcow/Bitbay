@@ -30,22 +30,69 @@
       <section class="hero frame" aria-labelledby="hero-title">
         <div class="hero-copy">
           <h1 id="hero-title">Your team’s<br /><em>software factory.</em></h1>
-          <p class="hero-intro">Bitbay is open source and yours to host. Define your stages and plan work with a Chief of Staff agent, then track issues on a board the whole team shares.</p>
+          <p class="hero-intro">Define your stages and plan work with a Chief of Staff agent, then track issues on a board the whole team shares.</p>
           <div class="hero-actions">
-            <a class="primary-action" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self-host Bitbay <span class="arrow" aria-hidden="true"></span></a>
-            <a class="text-action" href="#workflow">Explore the board <span class="arrow" aria-hidden="true"></span></a>
+            <a class="primary-action" href="/login">Sign in <span class="arrow" aria-hidden="true"></span></a>
           </div>
           <p class="storage-note">S3-compatible object storage is the only datastore Bitbay needs.</p>
         </div>
-        <div class="assembly" aria-hidden="true">
-          <img class="assembly-image" src="/brand/handoff-640.webp"
-            srcset="/brand/handoff-640.webp 640w, /brand/handoff-1120.webp 1120w"
-            sizes="(max-width: 719px) 88vw, (max-width: 1280px) 45vw, 560px"
-            width="1120" height="1120" fetchpriority="high" alt="" />
-          <span class="callout callout-board">Board</span>
-          <span class="callout callout-agents">Agents</span>
-          <span class="callout callout-storage">Storage</span>
-        </div>
+        <figure class="engineering-loop" data-phase="approved" aria-label="Example engineering loop">
+          <div class="loop-map" role="img" aria-label="The Chief of Staff creates BIL-024. Antigravity designs the invoice and Codex opens PR #42. Code review passes. Design review sends the layout back for better contrast. Both agents revise their work on the same issue and both reviews approve it.">
+            <div class="loop-issue">
+              <div class="loop-issue-meta"><span>BIL-024</span><span class="issue-state" data-issue-state>Approved</span></div>
+              <strong>Download invoice PDFs</strong>
+              <span class="issue-origin"><img src="/favicon.svg" width="12" height="12" alt="" />Chief of Staff</span>
+            </div>
+            <div class="loop-fork" aria-hidden="true"></div>
+            <div class="loop-branches">
+              <div class="loop-branch">
+                <div class="agent-node" data-enter="1">
+                  <div class="agent-heading">
+                    <span class="agent-glyph"><!--bitbay-engineer--></span>
+                    <div><strong>Codex</strong><small>Engineering agent</small></div>
+                  </div>
+                  <div class="artifact-slot">
+                    <div class="loop-artifact" data-enter="2">
+                      <span class="diff-thumb" aria-hidden="true"><i></i><i></i><i></i></span>
+                      <div><strong>PR #42</strong><small data-pr-state>Updated</small></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="review-wire" aria-hidden="true"></div>
+                <div class="review-node" data-enter="2">
+                  <strong>Code review</strong><small data-code-review>Approved</small>
+                </div>
+              </div>
+              <div class="loop-branch design-branch">
+                <div class="feedback-wire" aria-hidden="true"><i></i></div>
+                <div class="agent-node" data-enter="1">
+                  <div class="agent-heading">
+                    <span class="agent-glyph"><!--bitbay-designer--></span>
+                    <div><strong>Antigravity</strong><small>Design agent</small></div>
+                  </div>
+                  <div class="artifact-slot">
+                    <div class="loop-artifact" data-enter="1">
+                      <span class="art-thumb" aria-hidden="true"><i class="invoice-paper"></i></span>
+                      <div><strong>Invoice layout</strong><small data-art-version>PNG · v2</small></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="review-wire" aria-hidden="true"></div>
+                <div class="review-node" data-enter="2">
+                  <strong>Design review</strong><small data-design-review>Approved</small>
+                </div>
+              </div>
+            </div>
+            <div class="loop-join" aria-hidden="true"></div>
+          </div>
+          <figcaption class="loop-caption">
+            <p data-loop-event>Both reviews approve the revised invoice.</p>
+            <div class="loop-controls" hidden>
+              <button type="button" data-loop-toggle aria-label="Play animation" title="Play animation"><span class="play-icon" aria-hidden="true"></span></button>
+              <button type="button" data-loop-next aria-label="Next animation step" title="Next step"><span class="next-icon" aria-hidden="true"></span></button>
+            </div>
+          </figcaption>
+        </figure>
       </section>
       <div class="tools">
         <div class="frame tools-inner">
@@ -118,7 +165,7 @@
     <footer>
       <div class="frame footer-inner">
         <a class="brand" href="#top" aria-label="bitbay, back to top"><img src="/brand/bitbay.svg" width="94" height="22" alt="bitbay" /></a>
-        <a class="footer-link" href="/login">Workspace sign in <span class="arrow" aria-hidden="true"></span></a>
+        <a class="footer-link" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self-hosting guide <span class="arrow" aria-hidden="true"></span></a>
       </div>
     </footer>
   </body>

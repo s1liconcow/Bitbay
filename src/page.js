@@ -5,12 +5,15 @@ import { boardModel, defaultView } from "../public/model.js";
 import { createWorkspaceViews } from "../public/views.js";
 
 export function renderLandingPage(template) {
-  return template.replace("<!--bitbay-harnesses-->", () =>
-    localHarnesses.map((id) => {
-      const name = id === "agy" ? "Antigravity" : harnessLabels[id];
-      return `<li>${harnessLogo(id, 26)}${name}</li>`;
-    }).join(""),
-  );
+  return template
+    .replace("<!--bitbay-engineer-->", () => harnessLogo("codex", 23))
+    .replace("<!--bitbay-designer-->", () => harnessLogo("agy", 23))
+    .replace("<!--bitbay-harnesses-->", () =>
+      localHarnesses.map((id) => {
+        const name = id === "agy" ? "Antigravity" : harnessLabels[id];
+        return `<li>${harnessLogo(id, 26)}${name}</li>`;
+      }).join(""),
+    );
 }
 
 export async function renderPage(template, workspace) {

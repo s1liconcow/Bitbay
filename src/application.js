@@ -10,8 +10,6 @@ import { handleApi, publicAssetPath } from "./server.js";
 const publicAssets = new Set([
   "/landing.css",
   "/landing.js",
-  "/brand/handoff-640.webp",
-  "/brand/handoff-1120.webp",
   "/identity.js",
   "/identity.css",
   "/permissions.js",
