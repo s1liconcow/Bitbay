@@ -1,4 +1,4 @@
-import { icon, esc, providerLogo, avatar } from "./icons.js";
+import { icon, esc, avatar } from "./icons.js";
 export const LABELS = [
   "Feature",
   "Design",
@@ -9,7 +9,6 @@ export const LABELS = [
 ];
 export const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
 export const COLORS = ["slate", "violet", "blue", "amber", "mint", "rose"];
-export const PROVIDERS = ["Codex", "Claude", "Antigravity"];
 export const button = (label, action, ico = "", cls = "btn", extra = "") =>
   '<button type="button" class="' +
   cls +
@@ -41,12 +40,16 @@ export const option = (v, txt, sel) =>
   ">" +
   esc(txt) +
   "</option>";
+export const runActive = (job) =>
+  job.status === "running" && job.expires > Date.now();
+
 export function defaultView(state, user) {
   return {
     s: state,
     user,
     projectId: state?.projects[0]?.id || "platform",
     page: "board",
+    queueStep: "",
     mode: "board",
     sidebar: false,
     search: "",
@@ -67,13 +70,13 @@ export function boardModel(ui) {
     ui.s?.projects.find((p) => p.id === ui.projectId) || ui.s?.projects[0];
   const issue = (id) => ui.s?.issues.find((i) => i.id === id);
   const person = (id) =>
-    ui.s?.profiles.find((p) => p.id === id) ||
+    ui.s?.roles.find((p) => p.id === id) ||
     ui.s?.members.find((m) => m.id === id) ||
     (id === ui.user?.id ? ui.user : null) || { id: "", name: "Unassigned" };
   const portrait = (id, size = 22) => {
     const p = person(id);
-    return p.provider
-      ? providerLogo(p.provider, size)
+    return p.prompt
+      ? icon(p.id === "chief" ? "chief" : "bot", size)
       : p.id
         ? avatar(p, size)
         : icon("user", size);
@@ -108,7 +111,7 @@ export function boardModel(ui) {
   const whoOptions = (selected) =>
     option("", "Unassigned", selected) +
     [
-      ...ui.s.profiles,
+      ...ui.s.roles,
       ...ui.s.members,
       ...(ui.user && !ui.s.members.some((p) => p.id === ui.user.id)
         ? [ui.user]

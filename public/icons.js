@@ -92,9 +92,9 @@ export function icon(name, size = 18, cls = "") {
 }
 export const logo =
   '<img class="bitbay-logo" src="/brand/bitbay.svg" width="156" height="36" alt="bitbay">';
-export function providerLogo(provider, size = 18) {
+export function harnessLogo(harness, size = 18) {
   let content = "";
-  if (provider === "Claude")
+  if (harness === "claude")
     content =
       '<g stroke="#ffae80" stroke-linecap="round">' +
       [0, 27, 55, 86, 115, 147, 176, 210, 237, 266, 295, 329]
@@ -110,7 +110,7 @@ export function providerLogo(provider, size = 18) {
         )
         .join("") +
       "</g>";
-  else if (provider === "Codex")
+  else if (harness === "codex")
     content =
       '<g transform="translate(12 12)" fill="none" stroke="#b1e9cf" stroke-width="1.4" stroke-linejoin="round">' +
       Array.from(
@@ -121,7 +121,7 @@ export function providerLogo(provider, size = 18) {
           ')" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/>',
       ).join("") +
       "</g>";
-  else if (provider === "Antigravity")
+  else if (harness === "agy")
     content =
       '<path d="M3 19c3-1 4.8-13.5 8.8-13.5 2.1 0 3.1 1.8 4 4.5l-2.5 2.7c-.6-1.8-1-3.3-1.5-3.3-1.9 0-3.8 10.4-8.8 9.6" fill="#5985dd"/><path d="M12 5.5c4.4-1.1 5 11.4 9 12.8-4.8 2.1-7.4-6.3-8.8-9.6L11 6.4z" fill="#b56fe2"/><path d="m16.4 12.6 1.7 3.2c.8 1.4 1.9 2.1 2.9 2.5-2.7 1.2-4.4-.1-6-2.4z" fill="#ee906e"/>';
   else return icon("chief", size, "provider-icon");

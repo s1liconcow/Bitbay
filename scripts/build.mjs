@@ -39,7 +39,12 @@ async function moduleSource(file) {
     .replace(/^export /gm, "");
 }
 const modules = await Promise.all(
-  ["src/seed.js", "src/domain.js", "src/server.js"].map(moduleSource),
+  [
+    "public/capabilities.js",
+    "src/seed.js",
+    "src/domain.js",
+    "src/server.js",
+  ].map(moduleSource),
 );
 const renderer = await Promise.all(
   ["public/icons.js", "public/model.js", "public/views.js", "src/page.js"].map(

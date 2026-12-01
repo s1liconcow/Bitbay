@@ -14,18 +14,23 @@ import {
   COLORS,
   LABELS,
   PRIORITIES,
-  PROVIDERS,
 } from "./store.js";
 import {
   icon,
   esc,
-  providerLogo,
   avatar,
   priorityIcon,
   statusIcon,
   labelView,
   relativeTime,
 } from "./icons.js";
+import {
+  isPlanner,
+  matchingCapability,
+  modelChoices,
+  providerOnline,
+} from "./capabilities.js";
+import { runActive } from "./model.js";
 import { projectMark } from "./views.js";
 const err = '<div class="form-error" role="alert" hidden></div>';
 const dataId = (id) => 'data-id="' + esc(id) + '"';
@@ -205,7 +210,7 @@ function detail(d) {
       (j) =>
         j.issueId === i.id &&
         ["running", "queued"].includes(j.status) &&
-        j.kind !== "brief",
+        (j.kind !== "brief" || j.stepId),
     );
   const relations = ui.s.issues.filter(
     (it) => it.parentId === i.id || it.id === i.parentId,
@@ -314,11 +319,10 @@ function detail(d) {
     "</div>" +
     (run
       ? '<div class="inline-info">' +
-        icon(run.status === "queued" ? "clock" : "activity", 15) +
+        icon(runActive(run) ? "activity" : "clock", 15) +
         esc(
-          run.status === "queued"
-            ? "Queued for " + person(run.profileId).name
-            : "Running with " + person(run.profileId).name,
+          (runActive(run) ? "Running with " : "Queued for ") +
+            person(run.roleId).name,
         ) +
         '<span class="grow"></span>' +
         button(
@@ -429,7 +433,7 @@ function workflow(d) {
   const p = project(),
     steps = d.steps;
   const content =
-    '<p class="dialog-intro">Assign agents to each step and choose where they can hand work off. A step with no agents belongs to your team.</p>' +
+    '<p class="dialog-intro">Assign roles, choose when work starts, and set the handoff routes for each step.</p>' +
     err +
     steps
       .map((st, index) => {
@@ -491,7 +495,7 @@ function workflow(d) {
                   (id, n) =>
                     '<span class="slot">' +
                     portrait(id, 14) +
-                    '<select aria-label="Agent profile for ' +
+                    '<select aria-label="Agent role for ' +
                     esc(st.name) +
                     " slot " +
                     (n + 1) +
@@ -500,7 +504,7 @@ function workflow(d) {
                     '" data-index="' +
                     n +
                     '">' +
-                    ui.s.profiles
+                    ui.s.roles
                       .map((pr) => option(pr.id, pr.name, id))
                       .join("") +
                     "</select>" +
@@ -514,6 +518,22 @@ function workflow(d) {
                 )
                 .join("") +
               "</div>"
+            : "") +
+          (st.agents.length
+            ? field(
+                "Start runs",
+                select(
+                  "run-policy",
+                  [
+                    ["arrival", "When an issue enters"],
+                    ["handoff", "On agent handoff"],
+                    ["manual", "Manually"],
+                  ]
+                    .map(([id, label]) => option(id, label, st.runPolicy))
+                    .join(""),
+                  'data-wf="policy" data-step="' + esc(st.id) + '"',
+                ),
+              )
             : "") +
           '<div class="wf-section"><span>Handoff routes</span></div><div class="route-options">' +
           steps
@@ -561,66 +581,85 @@ function workflow(d) {
       "</div>",
   });
 }
-function profileDialog(d) {
-  const old = ui.s.profiles.find((p) => p.id === d.id),
-    p = {
-      name: "",
-      provider: "Codex",
-      model: "gpt-5.4",
-      thinking: "High",
-      role: "",
-      prompt: "",
-      ...old,
-      ...d.form,
-    };
-  const opts = old?.id === "chief" ? ["Built-in", ...PROVIDERS] : PROVIDERS;
+function roleDialog(d) {
+  const old = ui.s.roles.find((r) => r.id === d.id);
+  const models = modelChoices(ui.s.providers, d.id);
+  const role = {
+    name: "",
+    model: "",
+    thinking: "",
+    description: "",
+    prompt: "",
+    ...old,
+    ...d.form,
+  };
+  const efforts = [...(models.get(role.model) || [])];
+  const valid = efforts.includes(role.thinking);
+  const unavailable = role.model && !models.has(role.model);
+  const modelOptions =
+    option("", "Choose a model", role.model) +
+    (unavailable
+      ? option(role.model, role.model + " (unavailable)", role.model)
+      : "") +
+    [...models.keys()]
+      .map((model) => option(model, model, role.model))
+      .join("");
   return frame(
-    old ? "Edit agent profile" : "New agent profile",
+    old ? "Edit agent role" : "New agent role",
     frm(
-      "profile",
+      "role",
       field(
-        "Profile name",
+        "Role name",
         input(
           "name",
-          p.name,
+          role.name,
           "e.g. Release engineer",
           'required maxlength="50" data-autofocus',
         ),
       ) +
-        '<div class="field-row">' +
-        field("Provider", select("provider", choices(opts, p.provider))) +
         field(
-          "Thinking level",
+          "Responsibilities",
+          input(
+            "description",
+            role.description,
+            "e.g. Release validation",
+            'maxlength="80"',
+          ),
+        ) +
+        '<div class="field-row">' +
+        field("Model", select("model", modelOptions, "required")) +
+        field(
+          "Thinking effort",
           select(
             "thinking",
-            choices(["Low", "Medium", "High", "Standard"], p.thinking),
+            (!valid
+              ? option(
+                  "",
+                  role.thinking
+                    ? role.thinking + " (unavailable)"
+                    : "Choose an effort",
+                  "",
+                )
+              : "") + choices(efforts, role.thinking),
+            "required" + (!efforts.length ? " disabled" : ""),
           ),
         ) +
         "</div>" +
-        field(
-          "Default model",
-          input(
-            "model",
-            p.model,
-            "Model identifier",
-            'required maxlength="90"',
-          ),
-        ) +
-        field(
-          "Role",
-          input("role", p.role, "e.g. Canary validation", 'maxlength="80"'),
-        ) +
+        (!models.size || unavailable
+          ? '<p class="help-text">Connect a provider that offers the model and effort this role needs.</p>' +
+            button("Connect local provider", "connect", "terminal", "btn small")
+          : "") +
         field(
           "System prompt",
           area(
             "prompt",
-            p.prompt,
-            "Describe how this agent should work and hand tasks off…",
+            role.prompt,
+            "Describe how this role should work and hand tasks off…",
             5,
             'required maxlength="10000"',
           ),
         ) +
-        controls("Save profile"),
+        controls("Save role", valid ? "" : "disabled"),
     ),
     { glyph: "bot" },
   );
@@ -690,7 +729,7 @@ function chiefDialog(d) {
   const p = project(),
     w = waiting(),
     messages = ui.s.chats.filter((m) => m.projectId === p.id),
-    profile = person("chief"),
+    chief = person("chief"),
     parent = d.parentId ? issue(d.parentId) : null;
   const intro =
     '<div class="chief-intro"><h3>' +
@@ -746,9 +785,9 @@ function chiefDialog(d) {
     ) +
     '<div class="composer-foot"><small>' +
     esc(
-      profile.provider === "Built-in"
+      isPlanner(chief)
         ? "Built-in planner"
-        : profile.provider + " · " + profile.model,
+        : chief.model + " · " + chief.thinking,
     ) +
     '</small><button class="btn small primary" type="submit">' +
     icon("send", 14) +
@@ -792,21 +831,20 @@ function editDraft(d) {
   );
 }
 function connect(d) {
-  const profile = person(d.id),
-    linked = ui.s.connections.filter((c) => c.profileId === d.id),
+  const linked = ui.s.providers,
     token = d.token;
   const code =
     'export BITBAY_URL="' +
     location.origin +
-    '"\nexport BITBAY_RUNNER_TOKEN="<runner token>"\nexport BITBAY_SITE_TOKEN="<private Site service token>"';
+    '"\nexport BITBAY_RUNNER_TOKEN="<provider token>"' +
+    (["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
+      ? ""
+      : '\nexport BITBAY_SITE_TOKEN="<private Site service token>"') +
+    "\nnode bitbay-runner.mjs";
   const body =
-    '<p class="dialog-intro">Run the bridge in your repository with your authenticated ' +
-    esc(profile.provider) +
-    " CLI. It claims queued work using the " +
-    esc(profile.name) +
-    " profile.</p>" +
+    '<p class="dialog-intro">Start a provider in your repository to run queued tasks with your local Codex, Claude or agy CLI. It reports the models and thinking efforts it can run.</p>' +
     (linked.length
-      ? '<div class="section-label"><h3>Paired runners</h3></div>' +
+      ? '<div class="section-label"><h3>Paired providers</h3></div>' +
         linked
           .map(
             (c) =>
@@ -815,7 +853,7 @@ function connect(d) {
               "<span>" +
               esc(c.label) +
               '</span><span class="grow"></span>' +
-              ib("Revoke runner token", "revoke", "trash", dataId(c.id)) +
+              ib("Revoke provider token", "revoke", "trash", dataId(c.id)) +
               "</div>",
           )
           .join("")
@@ -825,13 +863,13 @@ function connect(d) {
         icon("lock", 15) +
         'Copy this token now. It is shown once.</div><div class="share-field"><input class="control secret-token" readonly value="' +
         esc(token) +
-        '" aria-label="Runner token">' +
-        ib("Copy runner token", "copy-token", "copy") +
+        '" aria-label="Provider token">' +
+        ib("Copy provider token", "copy-token", "copy") +
         "</div>"
       : frm(
           "connect",
           field(
-            "Runner name",
+            "Provider name",
             input(
               "label",
               d.form?.label || "",
@@ -841,18 +879,14 @@ function connect(d) {
           ) +
             '<button class="btn primary" type="submit">' +
             icon("link", 15) +
-            "Create runner token</button>",
+            "Create provider token</button>",
         )) +
-    '<hr class="section-rule"><h3 class="section-title">Start the bridge</h3><ol class="help-list section-gap"><li>Download the bridge into your repository.</li><li>Export these environment variables in your terminal.</li><li>Run <code>node bitbay-runner.mjs</code> from the repository root.</li></ol><pre class="code-block">' +
+    '<hr class="section-rule"><h3 class="section-title">Start the local provider</h3><p class="help-text">Download the provider, sign in to your local CLI, and run these commands from the repository root.</p><pre class="code-block">' +
     esc(code) +
-    "</pre>" +
-    (profile.provider === "Antigravity"
-      ? '<p class="help-text">Set <code>BITBAY_AGENT_COMMAND</code> to your Antigravity adapter executable. The bridge sends the work request on standard input.</p>'
-      : "") +
-    '<a class="btn small" style="width:max-content" href="/bitbay-runner.mjs" download="bitbay-runner.mjs">' +
+    '</pre><a class="btn small" href="/bitbay-runner.mjs" download="bitbay-runner.mjs">' +
     icon("download", 14) +
-    "Download bridge</a>";
-  return frame("Connect " + profile.name, body, {
+    "Download local provider</a>";
+  return frame("Connect local provider", body, {
     wide: true,
     glyph: "terminal",
   });
@@ -862,7 +896,7 @@ function runDialog(d) {
     step = stepOf(i),
     slots = [...new Set(step.agents)],
     selected =
-      d.form?.profileId || (slots.includes(i.assignee) ? i.assignee : slots[0]);
+      d.form?.roleId || (slots.includes(i.assignee) ? i.assignee : slots[0]);
   return frame(
     "Run an agent",
     frm(
@@ -871,24 +905,23 @@ function runDialog(d) {
         esc(i.key + " · " + i.title) +
         "</p>" +
         field(
-          "Agent profile",
+          "Agent role",
           select(
-            "profileId",
+            "roleId",
             slots.map((id) => option(id, person(id).name, selected)).join(""),
           ),
         ) +
         '<p class="help-text">' +
-        (selected === "chief" && person("chief").provider === "Built-in"
+        (isPlanner(person(selected))
           ? "The Chief of Staff will draft follow-up work in the project thread."
-          : ui.s.connections.some((c) => c.profileId === selected)
-            ? "A paired runner can claim this issue when it is available."
-            : "The issue will wait in the queue until a runner connects to this profile.") +
+          : ui.s.providers.some(
+                (p) =>
+                  providerOnline(p) && matchingCapability(p, person(selected)),
+              )
+            ? "An online provider can run this role."
+            : "The task will wait for a provider that supports this role’s model and effort.") +
         "</p>" +
-        controls(
-          selected === "chief" && person("chief").provider === "Built-in"
-            ? "Plan follow-up"
-            : "Queue run",
-        ),
+        controls(isPlanner(person(selected)) ? "Plan follow-up" : "Queue run"),
     ),
     { glyph: "play" },
   );
@@ -1029,8 +1062,8 @@ export function renderDialog() {
       return artifactDialog(d);
     case "workflow":
       return workflow(d);
-    case "profile":
-      return profileDialog(d);
+    case "role":
+      return roleDialog(d);
     case "chief":
       return chiefDialog(d);
     case "draft":
@@ -1102,7 +1135,7 @@ export function renderMenu() {
         select(
           "agent",
           option("", "Anyone", ui.filters.agent) +
-            [...ui.s.profiles, ...ui.s.members]
+            [...ui.s.roles, ...ui.s.members]
               .map((a) => option(a.id, a.name, ui.filters.agent))
               .join(""),
           'data-filter="agent"',
@@ -1139,6 +1172,7 @@ export function renderMenu() {
   } else if (m.type === "step-menu")
     html =
       row("Add issue", "new-at-step", "plus", m.id) +
+      row("Run queue and providers", "queue", "list", m.id) +
       row("Configure step", "workflow", "workflow", m.id);
   else if (m.type === "move-menu")
     html = project()

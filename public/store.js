@@ -1,15 +1,8 @@
+import { providerOnline } from "./capabilities.js";
 import { icon, esc } from "./icons.js";
-import { boardModel, defaultView } from "./model.js";
+import { boardModel, defaultView, runActive } from "./model.js";
 import { createWorkspaceViews } from "./views.js";
-export {
-  button,
-  ib,
-  option,
-  LABELS,
-  PRIORITIES,
-  COLORS,
-  PROVIDERS,
-} from "./model.js";
+export { button, ib, option, LABELS, PRIORITIES, COLORS } from "./model.js";
 const stored = (k, f) => {
   try {
     const value =
@@ -35,6 +28,7 @@ export const ui = {
   ...initialView,
   projectId: initial.get("project") || stored("project", "platform"),
   page: initial.get("view") || "board",
+  queueStep: initial.get("step") || "",
   mode: stored("board-mode", "board"),
   dialog: initial.get("issue")
     ? { type: "detail", id: initial.get("issue"), tab: "activity" }
@@ -73,12 +67,14 @@ export function toast(msg, error = false) {
 }
 export function route(replace = false) {
   const q = new URLSearchParams({ project: ui.projectId, view: ui.page });
+  if (ui.page === "runs" && ui.queueStep) q.set("step", ui.queueStep);
   if (ui.dialog?.type === "detail") q.set("issue", ui.dialog.id);
   const path = location.pathname + location.search + "#" + q;
   if (location.hash !== "#" + q)
     history[replace ? "replaceState" : "pushState"](null, "", path);
 }
-export function navigate(page, projectId = ui.projectId) {
+export function navigate(page, projectId = ui.projectId, queueStep = "") {
+  ui.queueStep = queueStep;
   ui.page = page;
   ui.projectId = projectId;
   save("project", projectId);
@@ -178,6 +174,7 @@ export function notifyError(e) {
     err.textContent = e.message || String(e);
   } else toast(e.message || String(e), true);
 }
+let lastPresence = "";
 export async function sync(initial = false) {
   try {
     const data = await call(
@@ -188,11 +185,27 @@ export async function sync(initial = false) {
     adopt(data);
     if (ui.s && !ui.s.projects.some((p) => p.id === ui.projectId))
       ui.projectId = ui.s.projects[0].id;
-    if (!["board", "issues", "agents", "activity"].includes(ui.page))
+    if (!["board", "issues", "agents", "runs", "activity"].includes(ui.page))
       ui.page = "board";
     if (ui.dialog?.type === "detail" && !issue(ui.dialog.id)) ui.dialog = null;
-    if (initial || before !== ui.s?.version || !wasOnline)
+    const presence =
+      ui.s?.providers
+        .filter(providerOnline)
+        .map((p) => p.id)
+        .join() +
+      "/" +
+      ui.s?.jobs
+        .filter(runActive)
+        .map((j) => j.id)
+        .join();
+    if (
+      initial ||
+      before !== ui.s?.version ||
+      !wasOnline ||
+      presence !== lastPresence
+    )
       ui.handlers.render(!initial);
+    lastPresence = presence;
     if (initial) route(true);
   } catch (e) {
     ui.online = false;

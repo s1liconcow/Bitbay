@@ -14,22 +14,28 @@ Open the address on port 4173. Local workspace data is stored under the ignored 
 
 ## Work with agents
 
-Open **Workflow** to add steps, assign agent slots, and choose handoff routes. A step with zero slots is human-only. Issues can move directly between steps, or an agent can hand an issue to one of the step's configured destinations. An automated handoff queues the next agent and pauses in a human-only step.
+Open **Workflow** to assign roles to each step and choose its handoff routes. Under **Start runs**, select **When an issue enters** to queue work when someone creates, moves, or reopens an issue there. Approved Chief of Staff proposals and agent handoffs use the same setting. **On agent handoff** keeps the previous workflow behavior. **Manually** waits for someone to queue a run. Steps with no roles are human-only. Changing this setting applies to future arrivals.
 
-The built-in Chief of Staff plans issues and summarizes the board immediately. Approve or edit its drafts before adding them to the project. For model-backed planning, edit its profile in **Agent roster**, choose a provider, and pair a runner.
+The **Agent roster** holds roles. Each role has a system prompt, model, and thinking effort. The Chief of Staff starts with the built-in workspace planner. To use a local model for planning, select one in its role editor.
 
-Use **Connect runner** in the roster to generate a scoped token and download the Node bridge. Run the bridge in the repository the profile should work on. It uses your authenticated Codex or Claude CLI. For Antigravity or a custom adapter, set `BITBAY_AGENT_COMMAND` to an executable that reads a request from standard input and writes a JSON handoff to standard output. Optional `BITBAY_AGENT_ARGS` is a JSON array of argument strings.
+Use **Connect local provider** in the roster or **Run queue**. Name your machine, create a provider token, and download the Node script. Run it from the repository where you want tasks to execute, with one or more signed-in local CLIs on your PATH.
 
 ```sh
 export BITBAY_URL="https://your-site.example"
-export BITBAY_RUNNER_TOKEN="<token from the profile>"
+export BITBAY_RUNNER_TOKEN="<provider token>"
 export BITBAY_SITE_TOKEN="<private Site service token>"
 node bitbay-runner.mjs
 ```
 
-Existing runner downloads and `FOUNDRY_*` environment variables are still supported. `BITBAY_*` values take precedence.
+The Site service token is required for private hosted access. A local development server only needs the URL and provider token. The provider discovers models and per-model effort levels through Codex’s app server, Claude Code’s model list, and `agy models`. It refreshes its catalog every minute. Once it has reported, choose a model and effort for each role in the roster. A fixed-effort model uses **default**.
 
-The service token is required for private hosted access. A runner may claim work only for its paired profile. Agent commands receive the configured model, thinking level, and prompt. They can post updates, attach artifacts, create follow-ups, consult the Chief of Staff, and select a permitted handoff. Generated mockups and PDFs can be attached by repository-relative path, up to 5 MB per file. The bridge keeps its access tokens out of child processes. Source edits happen in the paired runner's working directory.
+One provider can run tasks for multiple roles. It claims the oldest compatible task with a free workflow slot and invokes the matching CLI in the current repository. Work waits in the queue when its configured model or effort is unavailable. Open **Run queue** to see pending work, active runs, and the models each machine offers. A step’s **Run queue and providers** menu item filters the view to that step.
+
+Providers send updates, attach artifacts, create follow-ups, consult the Chief of Staff, and select a permitted handoff. Generated images and PDFs can be attached by repository-relative path, up to 5 MB per file. The provider keeps its access tokens out of child processes.
+
+Existing workspaces keep their roles, assignments, prompts, model selections, and pending work. Download the current provider script to advertise capabilities. Existing role-scoped tokens retain that scope. Create a new provider token to serve the whole roster. The old runner download URL and `FOUNDRY_*` environment names are supported, with `BITBAY_*` taking precedence.
+
+For a custom adapter, set `BITBAY_AGENT_COMMAND` to its executable and optionally set `BITBAY_AGENT_ARGS` to a JSON array of arguments. Set `BITBAY_CAPABILITIES` to the combinations the adapter can run, for example `[{"harness":"agy","model":"my-model","efforts":["low","high"]}]`. The adapter receives the task on standard input and returns a JSON handoff on standard output. Its environment includes `BITBAY_HARNESS`, `BITBAY_MODEL` and `BITBAY_THINKING`.
 
 ## Verify and build
 

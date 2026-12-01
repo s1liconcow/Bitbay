@@ -1,4 +1,4 @@
-export const PROVIDERS = ["Codex", "Claude", "Antigravity"];
+import { PLANNER_MODEL } from "../public/capabilities.js";
 export const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
 export const LABELS = [
   "Feature",
@@ -16,6 +16,7 @@ export function defaultSteps() {
       id: "intake",
       name: "Intake",
       color: "slate",
+      runPolicy: "handoff",
       agents: ["chief"],
       next: ["design", "build"],
       glyph: "intake",
@@ -24,6 +25,7 @@ export function defaultSteps() {
       id: "design",
       name: "Design",
       color: "violet",
+      runPolicy: "handoff",
       agents: ["claude", "antigravity"],
       next: ["build", "review"],
       glyph: "design",
@@ -32,6 +34,7 @@ export function defaultSteps() {
       id: "build",
       name: "Build",
       color: "blue",
+      runPolicy: "handoff",
       agents: ["codex", "claude"],
       next: ["review"],
       glyph: "build",
@@ -40,6 +43,7 @@ export function defaultSteps() {
       id: "review",
       name: "Review",
       color: "amber",
+      runPolicy: "manual",
       agents: [],
       next: ["design", "build"],
       glyph: "review",
@@ -74,46 +78,42 @@ export function createInitialState(now = Date.now()) {
       steps: defaultSteps(),
     },
   ];
-  const profiles = [
+  const roles = [
     {
       id: "chief",
       name: "Chief of Staff",
-      provider: "Built-in",
-      model: "Workspace planner",
-      thinking: "Standard",
+      model: PLANNER_MODEL,
+      thinking: "default",
       prompt:
         "Translate team intent into scoped, reviewable issues. Read the current board, surface human handoffs, and coordinate follow-up work.",
-      role: "Planning & coordination",
+      description: "Planning & coordination",
     },
     {
       id: "codex",
-      name: "Codex",
-      provider: "Codex",
-      model: "gpt-5.4",
-      thinking: "High",
+      name: "Software engineer",
+      model: "",
+      thinking: "",
       prompt:
         "Implement focused changes in the connected repository. Read the issue and its artifacts, verify your work, and leave a clear handoff for the next step.",
-      role: "Software engineering",
+      description: "Software engineering",
     },
     {
       id: "claude",
-      name: "Claude",
-      provider: "Claude",
-      model: "sonnet",
-      thinking: "High",
+      name: "Design reviewer",
+      model: "",
+      thinking: "",
       prompt:
         "Turn product intent into thoughtful designs and well-reviewed code. Record design decisions and identify follow-up issues for the Chief of Staff.",
-      role: "Design & code review",
+      description: "Design & code review",
     },
     {
       id: "antigravity",
-      name: "Antigravity",
-      provider: "Antigravity",
-      model: "gemini-3-pro",
-      thinking: "Medium",
+      name: "Prototyper",
+      model: "",
+      thinking: "",
       prompt:
         "Develop and validate interaction prototypes. Attach findings and coordinate with the team before handing work to the next step.",
-      role: "Prototyping & validation",
+      description: "Prototyping & validation",
     },
   ];
   const members = [
@@ -350,7 +350,7 @@ export function createInitialState(now = Date.now()) {
     version: 1,
     workspace: "Orbit Studio",
     projects,
-    profiles,
+    roles,
     members,
     issues,
     events,
@@ -359,4 +359,45 @@ export function createInitialState(now = Date.now()) {
     credentials: [],
     receipts: [],
   };
+}
+
+// Keep role IDs stable so assignments, workflow slots and historical authors survive.
+export function upgradeWorkspace(state) {
+  if (state.roles) return state;
+  const seedNames = {
+    codex: "Software engineer",
+    claude: "Design reviewer",
+    antigravity: "Prototyper",
+  };
+  state.roles = state.profiles.map(({ provider, role, ...profile }) => {
+    const builtin = profile.id === "chief" && provider === "Built-in";
+    return {
+      ...profile,
+      name:
+        profile.name === provider && seedNames[profile.id]
+          ? seedNames[profile.id]
+          : profile.name,
+      description: role,
+      model: builtin ? PLANNER_MODEL : profile.model,
+      thinking: builtin
+        ? "default"
+        : profile.thinking === "Standard"
+          ? "medium"
+          : profile.thinking.toLowerCase(),
+    };
+  });
+  delete state.profiles;
+  for (const project of state.projects)
+    for (const step of project.steps)
+      step.runPolicy = step.agents.length ? "handoff" : "manual";
+  for (const job of state.jobs) {
+    job.roleId = job.profileId;
+    delete job.profileId;
+  }
+  for (const credential of state.credentials) {
+    credential.roleId = credential.profileId;
+    delete credential.profileId;
+    Object.assign(credential, { kind: "local", capabilities: [], lastSeen: 0 });
+  }
+  return state;
 }

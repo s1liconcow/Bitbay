@@ -19,6 +19,7 @@ import {
   COLORS,
 } from "./store.js";
 
+import { isPlanner, modelChoices } from "./capabilities.js";
 import { renderDialog, renderMenu, searchResults } from "./dialogs.js";
 
 const root = document.getElementById("app"),
@@ -88,12 +89,15 @@ function render(remote = false) {
         board: "Issue board",
         issues: "All issues",
         agents: "Agent roster",
+        runs: "Run queue",
         activity: "Activity",
       }[ui.page] || "Issue board") + " · bitbay";
   if (
     remote &&
     ui.dialog &&
-    !["detail", "chief", "members", "share"].includes(ui.dialog.type)
+    !["detail", "chief", "members", "share", "role", "connect", "run"].includes(
+      ui.dialog.type,
+    )
   ) {
     menuRender();
     return;
@@ -312,13 +316,17 @@ async function handleAction(el) {
     render();
     return;
   }
-  if (a === "profile") {
-    const p = ui.s.profiles.find((x) => x.id === id);
-    open("profile", { id, base: p ? JSON.stringify(p) : null });
+  if (a === "queue") {
+    navigate("runs", ui.projectId, id || "");
+    return;
+  }
+  if (a === "role") {
+    const p = ui.s.roles.find((x) => x.id === id);
+    open("role", { id, base: p ? JSON.stringify(p) : null });
     return;
   }
   if (a === "connect") {
-    open("connect", { id });
+    open("connect", returnData());
     return;
   }
   if (a === "copy-share") {
@@ -347,7 +355,7 @@ async function handleAction(el) {
     d.confirmRevoke = null;
     d.token = null;
     render();
-    toast("Runner token revoked");
+    toast("Provider token revoked");
     return;
   }
   if (a === "activity-filter") {
@@ -403,6 +411,7 @@ async function handleAction(el) {
       glyph: "custom",
       color: COLORS[(d.steps.length + 1) % COLORS.length],
       agents: [],
+      runPolicy: "manual",
       next: [],
     };
     d.steps.push(step);
@@ -451,7 +460,7 @@ async function handleAction(el) {
     if (a === "step-color") s.color = el.dataset.color;
     if (a === "slot-add")
       s.agents.push(
-        ui.s.profiles.find((p) => p.id === "codex")?.id || ui.s.profiles[0].id,
+        ui.s.roles.find((p) => p.id === "codex")?.id || ui.s.roles[0].id,
       );
     if (a === "slot-remove") s.agents.splice(Number(el.dataset.index), 1);
     layers(true);
@@ -542,26 +551,24 @@ async function submit(form) {
       toast("Artifact attached");
       break;
     }
-    case "profile":
+    case "role":
       await act(
-        { type: "profile.save", id: d.id, base: d.base, ...values },
-        { render: false, msg: "Agent profile saved" },
+        { type: "role.save", id: d.id, base: d.base, ...values },
+        { render: false, msg: "Agent role saved" },
       );
       close();
       break;
     case "run":
       await act(
-        { type: "job.queue", issueId: d.issueId, profileId: values.profileId },
+        { type: "job.queue", issueId: d.issueId, roleId: values.roleId },
         {
           render: false,
-          msg:
-            values.profileId === "chief" &&
-            person("chief").provider === "Built-in"
-              ? "Follow-up drafted"
-              : "Run queued",
+          msg: isPlanner(person(values.roleId))
+            ? "Follow-up drafted"
+            : "Run queued",
         },
       );
-      if (values.profileId === "chief") {
+      if (values.roleId === "chief") {
         open("chief");
         render();
       } else {
@@ -571,7 +578,7 @@ async function submit(form) {
       break;
     case "connect": {
       const response = await call("/api/connections", {
-        profileId: d.id,
+        kind: "local",
         label: values.label,
         operationId: crypto.randomUUID(),
       });
@@ -673,9 +680,14 @@ document.addEventListener("change", (event) => {
     render();
     return;
   }
+  if (t.name === "queue-step") {
+    navigate("runs", ui.projectId, t.value);
+    return;
+  }
   if (t.dataset.wf) {
     const st = d.steps.find((s) => s.id === t.dataset.step);
     if (t.dataset.wf === "slot") st.agents[Number(t.dataset.index)] = t.value;
+    else if (t.dataset.wf === "policy") st.runPolicy = t.value;
     else if (t.dataset.wf === "route")
       st.next = t.checked
         ? [...new Set([...st.next, t.value])]
@@ -692,21 +704,21 @@ document.addEventListener("change", (event) => {
     return;
   }
   stashField(t);
-  if (d?.type === "run" && t.name === "profileId") layers(true);
+  if (d?.type === "run" && t.name === "roleId") layers(true);
   if (d?.type === "issue" && t.name === "stepId" && !d.id) {
     d.form.assignee =
       project().steps.find((s) => s.id === t.value)?.agents[0] || "";
     layers(true);
   }
-  if (d?.type === "profile" && t.name === "provider") {
-    d.form.model = {
-      Codex: "gpt-5.4",
-      Claude: "sonnet",
-      Antigravity: "gemini-3-pro",
-      "Built-in": "Workspace planner",
-    }[t.value];
+  if (d?.type === "role" && t.name === "model") {
+    const efforts = modelChoices(ui.s.providers, d.id).get(t.value);
+    const previous = d.form.thinking ?? person(d.id).thinking;
+    d.form.thinking = efforts?.has(previous)
+      ? previous
+      : [...(efforts || [])][0] || "";
     layers(true);
   }
+  if (d?.type === "role" && t.name === "thinking") layers(true);
 });
 let dragged = null;
 document.addEventListener("dragstart", (e) => {
@@ -826,6 +838,7 @@ window.addEventListener("popstate", () => {
   const q = new URLSearchParams(location.hash.slice(1));
   ui.projectId = q.get("project") || ui.s?.projects[0].id;
   ui.page = q.get("view") || "board";
+  ui.queueStep = q.get("step") || "";
   ui.dialog =
     q.get("issue") && issue(q.get("issue"))
       ? { type: "detail", id: q.get("issue"), tab: "activity" }

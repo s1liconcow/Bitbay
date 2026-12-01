@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Run from the repository this profile is authorized to work in. Requires Node 22+.
-import { spawn } from "node:child_process";
+// Run from the repository this local provider is authorized to work in. Requires Node 22+.
+import { execFile, spawn } from "node:child_process";
 import {
   mkdtemp,
   open,
@@ -10,6 +10,8 @@ import {
   stat,
   rm,
 } from "node:fs/promises";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import {
   join,
@@ -30,6 +32,7 @@ const config = {
   runnerToken: setting("RUNNER_TOKEN"),
   siteToken: setting("SITE_TOKEN"),
   command: setting("AGENT_COMMAND"),
+  catalog: setting("CAPABILITIES"),
   args: setting("AGENT_ARGS"),
   once: setting("ONCE") === "1",
 };
@@ -52,6 +55,197 @@ for (const signal of ["SIGINT", "SIGTERM"])
     stopping = true;
     active?.kill("SIGTERM");
   });
+function childEnv() {
+  const env = { ...process.env };
+  for (const prefix of ["BITBAY_", "FOUNDRY_"]) {
+    delete env[prefix + "RUNNER_TOKEN"];
+    delete env[prefix + "SITE_TOKEN"];
+  }
+  return env;
+}
+
+// Both CLIs expose the current account's model picker over a line-delimited
+// control protocol. No model turn is needed to enumerate it.
+function readCatalog(command, args, firstMessage, onMessage) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      env: childEnv(),
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const lines = createInterface({ input: child.stdout });
+    const timer = setTimeout(
+      () => finish(Error("model discovery timed out")),
+      20000,
+    );
+    let done = false;
+    function finish(error, result) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      lines.close();
+      child.stdin.end();
+      child.kill();
+      if (error) reject(error);
+      else resolve(result);
+    }
+    const send = (value) => child.stdin.write(JSON.stringify(value) + "\n");
+    child.once("error", finish);
+    child.stdin.on("error", finish);
+    child.once("close", () =>
+      finish(Error("model discovery exited without a catalog")),
+    );
+    lines.on("line", (line) => {
+      try {
+        const result = onMessage(JSON.parse(line), send);
+        if (result) finish(null, result);
+      } catch (e) {
+        finish(e);
+      }
+    });
+    send(firstMessage);
+  });
+}
+
+async function codexCatalog() {
+  const models = [];
+  let id = 1;
+  return readCatalog(
+    "codex",
+    ["app-server"],
+    {
+      method: "initialize",
+      id,
+      params: { clientInfo: { name: "bitbay", title: "bitbay", version: "1" } },
+    },
+    (message, send) => {
+      if (message.id !== id) return;
+      if (message.error) throw Error("Codex could not list models");
+      if (id === 1) {
+        send({ method: "initialized" });
+        send({
+          id: ++id,
+          method: "account/read",
+          params: { refreshToken: false },
+        });
+        return;
+      }
+      if (id === 2) {
+        if (message.result.requiresOpenaiAuth && !message.result.account)
+          return [];
+      } else {
+        for (const model of message.result.data) {
+          if (model.hidden) continue;
+          const efforts = model.supportedReasoningEfforts.map(
+            (e) => e.reasoningEffort,
+          );
+          models.push({
+            harness: "codex",
+            model: model.model,
+            efforts: efforts.length ? efforts : ["default"],
+          });
+        }
+        if (!message.result.nextCursor) return models;
+      }
+      send({
+        id: ++id,
+        method: "model/list",
+        params: { cursor: message.result.nextCursor ?? null },
+      });
+    },
+  );
+}
+
+async function claudeCatalog() {
+  // Claude's model picker can list defaults even before the CLI is signed in.
+  const { stdout } = await promisify(execFile)("claude", ["auth", "status"], {
+    env: childEnv(),
+    timeout: 10000,
+  });
+  if (!JSON.parse(stdout).loggedIn) return [];
+  const request_id = crypto.randomUUID();
+  return readCatalog(
+    "claude",
+    [
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ],
+    { type: "control_request", request_id, request: { subtype: "initialize" } },
+    (message) => {
+      if (
+        message.type !== "control_response" ||
+        message.response.request_id !== request_id
+      )
+        return;
+      const models = message.response.response?.models;
+      if (!Array.isArray(models))
+        throw Error("Claude did not report its available models");
+      return models
+        .map((m) => ({
+          harness: "claude",
+          model: m.value === "default" ? m.resolvedModel : m.value,
+          efforts: m.supportedEffortLevels?.length
+            ? m.supportedEffortLevels
+            : ["default"],
+        }))
+        .filter((m) => m.model);
+    },
+  );
+}
+
+async function agyCatalog() {
+  const { stdout } = await promisify(execFile)("agy", ["models"], {
+    env: childEnv(),
+    timeout: 20000,
+  });
+  const models = new Map();
+  for (const line of stdout.split(/\r?\n/)) {
+    const slug = /^\s*([a-z0-9][a-z0-9._-]*)(?:[ \t]+.*)?$/.exec(line)?.[1];
+    if (!slug) continue;
+    const variant = /^(.+)-(low|medium|high|xhigh|max)$/.exec(slug);
+    const model = variant?.[1] ?? slug;
+    if (!models.has(model)) models.set(model, new Set());
+    models.get(model).add(variant?.[2] ?? "default");
+  }
+  return [...models].map(([model, efforts]) => ({
+    harness: "agy",
+    model,
+    efforts: [...efforts],
+  }));
+}
+
+async function discoverCapabilities() {
+  if (config.command) {
+    if (!config.catalog)
+      throw Error(
+        "Set BITBAY_CAPABILITIES to the model and effort list supported by your custom adapter.",
+      );
+    const catalog = JSON.parse(config.catalog);
+    if (!Array.isArray(catalog))
+      throw Error("BITBAY_CAPABILITIES must be a JSON array.");
+    return catalog;
+  }
+  const readers = {
+    codex: codexCatalog,
+    claude: claudeCatalog,
+    agy: agyCatalog,
+  };
+  const entries = await Promise.all(
+    Object.entries(readers).map(async ([name, read]) => {
+      try {
+        return await read();
+      } catch (error) {
+        if (error.code !== "ENOENT") console.error(name + ": " + error.message);
+        return [];
+      }
+    }),
+  );
+  return entries.flat();
+}
+
 async function post(endpoint, body) {
   const multipart = body instanceof FormData;
   if (multipart) body.set("operationId", crypto.randomUUID());
@@ -124,14 +318,13 @@ const issueOutput = {
   chiefRequest: "Optional intent to discuss with the Chief of Staff.",
 };
 function prompt(job) {
-  const { lease: ignored, ...context } = job;
+  const { lease, role, ...context } = job;
   const action =
     job.kind === "brief"
       ? "Plan or answer the intent using the current project. All proposed issues and moves require human approval. For a move proposal use kind=move, issueId and stepId. For an issue edit use kind=edit, issueId, field (title, description, or priority), and value. Do not change repository files for a briefing."
-      : "Work on the issue according to your profile. Choose a nextStep only when the work is ready for that route. Record a blocker in the summary and omit nextStep if you cannot complete the work. The optional description field revises the issue description.";
+      : "Work on the issue according to your role. Choose a nextStep only when the work is ready for that route. Record a blocker in the summary and omit nextStep if you cannot complete the work. The optional description field revises the issue description.";
   return (
-    job.profile.prompt +
-    "\n\n" +
+    (config.command || job.harness === "agy" ? role.prompt + "\n\n" : "") +
     action +
     "\n\nReturn one JSON object with only relevant fields. Arrays may be empty. Use actual identifiers from the supplied context.\n" +
     JSON.stringify(job.kind === "brief" ? briefOutput : issueOutput) +
@@ -140,23 +333,26 @@ function prompt(job) {
   );
 }
 function commandFor(job, lastFile) {
-  const p = job.profile,
-    effort = p.thinking === "Standard" ? "medium" : p.thinking.toLowerCase();
+  const role = job.role;
+  const effort = role.thinking;
   if (config.command) {
     const args = JSON.parse(config.args || "[]");
     if (!Array.isArray(args) || !args.every((a) => typeof a === "string"))
       throw Error("BITBAY_AGENT_ARGS must be a JSON array of strings.");
     return [config.command, args, false];
   }
-  if (p.provider === "Codex")
+  if (job.harness === "codex")
     return [
       "codex",
       [
         "exec",
         "--model",
-        p.model,
+        role.model,
+        ...(effort === "default"
+          ? []
+          : ["-c", "model_reasoning_effort=" + JSON.stringify(effort)]),
         "-c",
-        "model_reasoning_effort=" + JSON.stringify(effort),
+        "developer_instructions=" + JSON.stringify(role.prompt),
         "--sandbox",
         job.kind === "brief" ? "read-only" : "workspace-write",
         "--output-last-message",
@@ -165,41 +361,69 @@ function commandFor(job, lastFile) {
       ],
       true,
     ];
-  if (p.provider === "Claude")
+  if (job.harness === "claude")
     return [
       "claude",
       [
         "-p",
         "--model",
-        p.model,
-        "--effort",
-        effort,
+        role.model,
+        ...(effort === "default" ? [] : ["--effort", effort]),
+        "--append-system-prompt",
+        role.prompt,
         "--output-format",
         "text",
         ...(job.kind === "brief" ? ["--tools", ""] : []),
       ],
       false,
     ];
-  throw Error(
-    "Set BITBAY_AGENT_COMMAND to your Antigravity adapter executable. It must accept the work request on stdin and return JSON on stdout.",
-  );
+  if (job.harness === "agy")
+    return [
+      "agy",
+      [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--model",
+        effort === "default" ? role.model : role.model + "-" + effort,
+        ...(job.kind === "brief" ? ["--mode", "plan"] : []),
+      ],
+      false,
+    ];
+  throw Error("Unknown local harness.");
 }
 async function execute(job) {
+  if (
+    !capabilities.some(
+      (c) =>
+        c.harness === job.harness &&
+        c.model === job.role.model &&
+        c.efforts.includes(job.role.thinking),
+    )
+  )
+    throw Error(
+      "The local provider does not offer this model and thinking effort.",
+    );
   const dir = await mkdtemp(join(tmpdir(), "bitbay-run-")),
     lastFile = join(dir, "last-message.txt");
   try {
     const [cmd, args, useFile] = commandFor(job, lastFile);
-    const env = { ...process.env };
+    const env = childEnv();
     for (const prefix of ["BITBAY_", "FOUNDRY_"]) {
-      env[prefix + "MODEL"] = job.profile.model;
-      env[prefix + "THINKING"] = job.profile.thinking;
-      env[prefix + "PROVIDER"] = job.profile.provider;
-      delete env[prefix + "RUNNER_TOKEN"];
-      delete env[prefix + "SITE_TOKEN"];
+      env[prefix + "MODEL"] = job.role.model;
+      env[prefix + "THINKING"] = job.role.thinking;
+      env[prefix + "PROVIDER"] = "local";
+      env[prefix + "HARNESS"] = job.harness;
     }
+    const agyStream = !config.command && job.harness === "agy";
+    const task = prompt(job);
     const requestFile = join(dir, "request.txt"),
       outputFile = join(dir, "response.txt");
-    await writeFile(requestFile, prompt(job), { mode: 0o600 });
+    const inputText = agyStream
+      ? JSON.stringify({ event: "user", message: { content: task } }) + "\n"
+      : task;
+    await writeFile(requestFile, inputText, { mode: 0o600 });
     const input = await open(requestFile, "r"),
       output = await open(outputFile, "w", 0o600);
     try {
@@ -230,7 +454,7 @@ async function execute(job) {
             : reject(
                 Error(
                   "The " +
-                    job.profile.provider +
+                    job.harness +
                     " process exited with code " +
                     code +
                     ".",
@@ -242,9 +466,16 @@ async function execute(job) {
       await input.close();
       await output.close();
     }
-    const raw = (
-      await readFile(useFile ? lastFile : outputFile, "utf8")
-    ).trim();
+    let raw = (await readFile(useFile ? lastFile : outputFile, "utf8")).trim();
+    if (agyStream) {
+      const event = raw
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .findLast((m) => m.event === "result");
+      if (event?.result?.status !== "SUCCESS")
+        throw Error("agy did not complete the task.");
+      raw = event.result.response?.trim();
+    }
     if (!raw) throw Error("The agent returned an empty handoff.");
     const inner = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
     let result;
@@ -315,7 +546,7 @@ async function processJob(job) {
     "Claimed " +
       (job.kind === "brief" ? "a project briefing" : job.issue.key) +
       " for " +
-      job.profile.name +
+      job.role.name +
       ".",
   );
   let maintaining = false,
@@ -339,11 +570,11 @@ async function processJob(job) {
     if (job.kind !== "brief")
       await report("update", {
         body:
-          job.profile.name +
+          job.role.name +
           " picked up this issue using " +
-          job.profile.model +
+          job.role.model +
           " with " +
-          job.profile.thinking.toLowerCase() +
+          job.role.thinking.toLowerCase() +
           " thinking.",
       });
     const result = await execute(job);
@@ -373,10 +604,20 @@ async function processJob(job) {
     clearInterval(heartbeat);
   }
 }
-console.log("bitbay bridge ready. Waiting for queued work.");
+let capabilities = [];
+let refreshAt = 0;
+console.log("bitbay local provider ready.");
 while (!stopping) {
   try {
-    const job = await post("claim", {});
+    if (Date.now() >= refreshAt) {
+      capabilities = await discoverCapabilities();
+      refreshAt = Date.now() + 60000;
+      if (!capabilities.length)
+        console.error(
+          "No models found. Check that a supported CLI is installed and signed in.",
+        );
+    }
+    const job = await post("claim", { capabilities });
     if (job) {
       await processJob(job);
       if (config.once) break;

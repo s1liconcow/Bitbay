@@ -5,8 +5,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createInitialState } from "../src/seed.js";
-import { applyCommand, claimJob, reportJob } from "../src/domain.js";
+import { createInitialState, upgradeWorkspace } from "../src/seed.js";
+import {
+  applyCommand,
+  claimJob,
+  publicState,
+  reportJob,
+} from "../src/domain.js";
 import { handleApi } from "../src/server.js";
 import { renderPage } from "../src/page.js";
 import { boardModel, defaultView } from "../public/model.js";
@@ -45,6 +50,30 @@ class TestBucket {
 const user = { id: "test-engineer", name: "Engineer" };
 const domain = (s, cmd) => applyCommand(s, cmd, user);
 const base = "https://bitbay.test";
+const catalog = [
+  { harness: "codex", model: "engineering", efforts: ["low", "high"] },
+  { harness: "claude", model: "sonnet", efforts: ["medium", "high"] },
+  { harness: "agy", model: "prototype", efforts: ["default"] },
+];
+function connectedWorkspace() {
+  const state = createInitialState();
+  state.credentials.push({
+    id: "laptop",
+    kind: "local",
+    label: "Laptop",
+    lastSeen: Date.now(),
+    capabilities: catalog,
+  });
+  for (const [i, id] of ["codex", "claude", "antigravity"].entries()) {
+    domain(state, {
+      ...state.roles.find((r) => r.id === id),
+      type: "role.save",
+      model: catalog[i].model,
+      thinking: catalog[i].efforts.at(-1),
+    });
+  }
+  return state;
+}
 function client(env, userId = "u1") {
   return async function request(path, data, extra = {}) {
     const req = new Request(base + path, {
@@ -117,10 +146,11 @@ test("the first HTML response includes the current board and a private hydration
     operationId: crypto.randomUUID(),
   });
   const connection = await request("/api/connections", {
-    profileId: "codex",
+    kind: "local",
     label: "Paired runner",
     operationId: crypto.randomUUID(),
   });
+  assert.ok(connection.token);
   const template = await readFile(
     new URL("../public/index.html", import.meta.url),
     "utf8",
@@ -243,7 +273,7 @@ test("intents create editable drafts, explicit approval, linked follow-ups and c
 });
 
 test("branching workflows, human-only stages and capacity apply to queued runs", () => {
-  const s = createInitialState(),
+  const s = connectedWorkspace(),
     p = s.projects[0],
     steps = structuredClone(p.steps);
   steps.push({
@@ -262,18 +292,17 @@ test("branching workflows, human-only stages and capacity apply to queued runs",
     base: JSON.stringify(p.steps),
   });
   assert.throws(
-    () =>
-      domain(s, { type: "job.queue", issueId: "plt-27", profileId: "codex" }),
+    () => domain(s, { type: "job.queue", issueId: "plt-27", roleId: "codex" }),
     /agent assigned/,
   );
-  domain(s, { type: "job.queue", issueId: "plt-33", profileId: "codex" });
-  domain(s, { type: "job.queue", issueId: "plt-26", profileId: "codex" });
-  const run = claimJob(s, "codex");
+  domain(s, { type: "job.queue", issueId: "plt-33", roleId: "codex" });
+  domain(s, { type: "job.queue", issueId: "plt-26", roleId: "codex" });
+  const run = claimJob(s, s.credentials[0]);
   assert.ok(run.lease);
-  assert.equal(claimJob(s, "codex"), null);
+  assert.equal(claimJob(s, s.credentials[0]), null);
   assert.throws(
     () =>
-      reportJob(s, "codex", {
+      reportJob(s, s.credentials[0], {
         id: run.id,
         lease: "old",
         type: "complete",
@@ -283,7 +312,7 @@ test("branching workflows, human-only stages and capacity apply to queued runs",
   );
   assert.throws(
     () =>
-      reportJob(s, "codex", {
+      reportJob(s, s.credentials[0], {
         id: run.id,
         lease: run.lease,
         type: "complete",
@@ -292,7 +321,7 @@ test("branching workflows, human-only stages and capacity apply to queued runs",
       }),
     /outside/,
   );
-  reportJob(s, "codex", {
+  reportJob(s, s.credentials[0], {
     id: run.id,
     lease: run.lease,
     type: "complete",
@@ -305,9 +334,11 @@ test("branching workflows, human-only stages and capacity apply to queued runs",
   assert.equal(moved.stepId, "canary");
   assert.ok(moved.artifacts.some((a) => a.name === "validation.md"));
   assert.ok(s.issues.some((i) => i.parentId === moved.id));
-  const canary = claimJob(s, "codex");
+  const older = claimJob(s, s.credentials[0]);
+  assert.equal(older.issue.stepId, "build");
+  const canary = claimJob(s, s.credentials[0]);
   assert.equal(canary.issue.stepId, "canary");
-  reportJob(s, "codex", {
+  reportJob(s, s.credentials[0], {
     id: canary.id,
     lease: canary.lease,
     type: "complete",
@@ -324,11 +355,11 @@ test("branching workflows, human-only stages and capacity apply to queued runs",
 });
 
 test("leased work is reclaimed after interruption and cancelled by human handoffs", () => {
-  const s = createInitialState();
-  domain(s, { type: "job.queue", issueId: "plt-33", profileId: "codex" });
-  const first = claimJob(s, "codex");
+  const s = connectedWorkspace();
+  domain(s, { type: "job.queue", issueId: "plt-33", roleId: "codex" });
+  const first = claimJob(s, s.credentials[0]);
   s.jobs[0].expires = Date.now() - 1;
-  const retry = claimJob(s, "codex");
+  const retry = claimJob(s, s.credentials[0]);
   assert.notEqual(first.lease, retry.lease);
   domain(s, {
     type: "issue.move",
@@ -338,7 +369,7 @@ test("leased work is reclaimed after interruption and cancelled by human handoff
   });
   assert.throws(
     () =>
-      reportJob(s, "codex", {
+      reportJob(s, s.credentials[0], {
         id: first.id,
         lease: retry.lease,
         type: "complete",
@@ -350,27 +381,28 @@ test("leased work is reclaimed after interruption and cancelled by human handoff
 });
 
 test("a model-backed Chief of Staff can coordinate with the swarm and propose work", () => {
-  const s = createInitialState(),
-    p = s.profiles.find((p) => p.id === "chief");
+  const s = connectedWorkspace(),
+    p = s.roles.find((p) => p.id === "chief");
   domain(s, {
     ...p,
-    type: "profile.save",
-    provider: "Claude",
+    type: "role.save",
+    thinking: "medium",
     model: "sonnet",
   });
-  domain(s, { type: "job.queue", issueId: "plt-33", profileId: "codex" });
-  const run = claimJob(s, "codex"),
-    mid = reportJob(s, "codex", {
+  domain(s, { type: "job.queue", issueId: "plt-33", roleId: "codex" });
+  const run = claimJob(s, s.credentials[0]),
+    mid = reportJob(s, s.credentials[0], {
       id: run.id,
       lease: run.lease,
       type: "consult",
       body: "Plan a follow-up for consumer documentation.",
     });
-  const briefing = claimJob(s, "chief");
+  const briefing = claimJob(s, s.credentials[0]);
   assert.equal(briefing.kind, "brief");
-  assert.equal(briefing.profile.provider, "Claude");
+  assert.equal(briefing.harness, "claude");
+  assert.equal(briefing.role.id, "chief");
   assert.equal(briefing.issue.id, run.issue.id);
-  reportJob(s, "chief", {
+  reportJob(s, s.credentials[0], {
     id: briefing.id,
     lease: briefing.lease,
     type: "complete",
@@ -442,17 +474,11 @@ test("pair, claim, consult, complete and revoke through the runner HTTP contract
   const env = { BUCKET: new TestBucket() },
     request = client(env);
   const conn = await request("/api/connections", {
-    profileId: "codex",
+    kind: "local",
     label: "Test runner",
     operationId: crypto.randomUUID(),
   });
   assert.ok(conn.token && !JSON.stringify(conn.state).includes(conn.token));
-  await request("/api/actions", {
-    type: "job.queue",
-    issueId: "plt-33",
-    profileId: "codex",
-    operationId: crypto.randomUUID(),
-  });
   const runCall = (endpoint, body, token = conn.token) =>
     request(
       "/api/runner/" + endpoint,
@@ -460,7 +486,51 @@ test("pair, claim, consult, complete and revoke through the runner HTTP contract
       { Authorization: "Bearer " + token },
     );
   assert.equal((await runCall("claim", {}, "not-a-token")).status, 401);
-  const { result: job } = await runCall("claim", {});
+  assert.equal((await runCall("claim", {})).status, 400);
+  assert.equal(
+    (await runCall("claim", { capabilities: catalog })).result,
+    null,
+  );
+  const role = conn.state.roles.find((r) => r.id === "codex");
+  const save = await request("/api/actions", {
+    ...role,
+    type: "role.save",
+    model: "engineering",
+    thinking: "high",
+    operationId: crypto.randomUUID(),
+  });
+  assert.equal(save.status, 200);
+  await request("/api/actions", {
+    type: "job.queue",
+    issueId: "plt-33",
+    roleId: "codex",
+    operationId: crypto.randomUUID(),
+  });
+  assert.equal(
+    (await runCall("claim", { capabilities: [catalog[1]] })).result,
+    null,
+  );
+  const [first, second] = await Promise.all([
+    runCall("claim", { capabilities: catalog }),
+    runCall("claim", { capabilities: catalog }),
+  ]);
+  const jobs = [first.result, second.result].filter(Boolean);
+  assert.equal(jobs.length, 1);
+  const [job] = jobs;
+  const other = await request("/api/connections", {
+    kind: "local",
+    operationId: crypto.randomUUID(),
+  });
+  assert.equal(
+    (
+      await runCall(
+        "report",
+        { type: "heartbeat", id: job.id, lease: job.lease },
+        other.token,
+      )
+    ).status,
+    400,
+  );
   assert.equal(job.issue.key, "PLT-033");
   const upload = new FormData();
   upload.set("operationId", crypto.randomUUID());
@@ -532,7 +602,7 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
       hook,
       `import {writeFile} from "node:fs/promises";
       const reports=[];globalThis.fetch=async(url,opts)=>{const body=opts.body instanceof FormData?{type:"artifact",name:opts.body.get("file").name}:JSON.parse(opts.body);let result=true;
-      if(new URL(url).pathname.endsWith("/claim"))result={id:"run1",lease:"lease1",issue:{id:"i1",key:"TEST-001",title:"Validate adapter"},profile:{name:"Adapter",provider:"Antigravity",model:"configured-test-model",thinking:"High",prompt:"Validate the adapter."},routes:[],siblings:[]};
+      if(new URL(url).pathname.endsWith("/claim"))result={id:"run1",lease:"lease1",issue:{id:"i1",key:"TEST-001",title:"Validate adapter"},harness:"agy",role:{id:"adapter",name:"Adapter",model:"configured-test-model",thinking:"high",prompt:"Validate the adapter."},routes:[],siblings:[]};
       else {reports.push(body);await writeFile(process.env.REPORT_FILE,JSON.stringify(reports));}
       return Response.json({result});};`,
     );
@@ -560,6 +630,13 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
             [prefix + "SITE_TOKEN"]: "test-site",
             [prefix + "URL"]: base,
             [prefix + "AGENT_COMMAND"]: process.execPath,
+            [prefix + "CAPABILITIES"]: JSON.stringify([
+              {
+                harness: "agy",
+                model: "configured-test-model",
+                efforts: ["high"],
+              },
+            ]),
             [prefix + "AGENT_ARGS"]: JSON.stringify([agent]),
             [prefix + "ONCE"]: "1",
             REPORT_FILE: resultPath,
@@ -584,4 +661,358 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test("only a matching provider can take a role's work, in arrival order within slot limits", () => {
+  const s = connectedWorkspace(),
+    laptop = s.credentials[0];
+  const limited = {
+    id: "limited",
+    capabilities: [
+      { harness: "codex", model: "engineering", efforts: ["low"] },
+    ],
+  };
+  const edit = { ...s.roles.find((r) => r.id === "codex"), type: "role.save" };
+  for (const invalid of [
+    { model: "unknown" },
+    { thinking: "medium" },
+    { model: "prototype", thinking: "high" },
+  ])
+    assert.throws(
+      () => domain(s, { ...edit, ...invalid }),
+      /offered by a provider/,
+    );
+  const queue = (issueId, roleId) =>
+    domain(s, { type: "job.queue", issueId, roleId });
+  const first = queue("plt-33", "codex"),
+    second = queue("plt-26", "codex");
+  const design = queue("plt-32", "claude");
+  assert.equal(claimJob(s, limited), null);
+  assert.equal(claimJob(s, laptop).id, first);
+  assert.equal(claimJob(s, laptop).id, design);
+  assert.equal(claimJob(s, laptop), null);
+  assert.equal(s.jobs.find((j) => j.id === second).status, "queued");
+  const view = defaultView(publicState(s), user);
+  Object.assign(view, { page: "runs", queueStep: "build" });
+  const html = createWorkspaceViews(boardModel(view)).shell();
+  assert.match(html, /Implement the event stream API/);
+  assert.match(html, /Add indexes for issue search/);
+  assert.doesNotMatch(html, /Design the onboarding flow/);
+  assert.match(html, /Laptop/);
+  assert.match(html, /Busy/);
+});
+
+test("arrival policy queues creations, moves, approved drafts and repeats exactly once", async () => {
+  const env = { BUCKET: new TestBucket() },
+    request = client(env);
+  const { state } = await request("/api/workspace");
+  const steps = state.projects[0].steps;
+  steps.find((st) => st.id === "design").runPolicy = "arrival";
+  steps.find((st) => st.id === "build").runPolicy = "manual";
+  const act = (cmd) =>
+    request("/api/actions", { operationId: crypto.randomUUID(), ...cmd });
+  assert.equal(
+    (await act({ type: "workflow.save", projectId: "platform", steps })).state
+      .jobs.length,
+    0,
+  );
+  const cmd = {
+    type: "issue.create",
+    projectId: "platform",
+    title: "Incoming",
+    stepId: "design",
+    assignee: "antigravity",
+    operationId: crypto.randomUUID(),
+  };
+  const [created, replay] = await Promise.all([act(cmd), act(cmd)]);
+  assert.equal(created.result, replay.result);
+  const [run] = created.state.jobs;
+  assert.equal(run.roleId, "antigravity");
+  assert.equal(created.state.jobs.length, 1);
+  const move = { type: "issue.move", issueId: created.result };
+  const parked = await act({ ...move, from: "design", stepId: "build" });
+  assert.equal(parked.state.jobs[0].status, "cancelled");
+  assert.equal(parked.state.jobs.length, 1);
+  const edited = await act({
+    type: "issue.edit",
+    issueId: created.result,
+    stepId: "design",
+    assignee: "claude",
+  });
+  assert.equal(edited.state.jobs[0].roleId, "claude");
+  assert.equal((await act({ ...move, stepId: "design" })).state.jobs.length, 2);
+  const plan = await act({
+    type: "chief.chat",
+    projectId: "platform",
+    body: "Build an editor",
+  });
+  const draft = plan.state.chats.find((m) => m.id === plan.result).proposals[0];
+  const approved = await act({
+    type: "chief.approve",
+    messageId: plan.result,
+    ids: [draft.id],
+    edits: { [draft.id]: { stepId: "design" } },
+  });
+  assert.equal(
+    approved.state.jobs.filter(
+      (j) => j.issueId === approved.result[0] && j.status === "queued",
+    ).length,
+    1,
+  );
+
+  const s = connectedWorkspace();
+  const build = s.projects[0].steps.find((st) => st.id === "build");
+  build.next.push("build");
+  build.runPolicy = "arrival";
+  const id = domain(s, {
+    type: "issue.create",
+    title: "Repeatable",
+    stepId: "build",
+    projectId: "platform",
+  });
+  const first = claimJob(s, s.credentials[0]);
+  reportJob(s, s.credentials[0], {
+    id: first.id,
+    lease: first.lease,
+    type: "complete",
+    nextStep: "build",
+    summary: "One pass",
+  });
+  assert.equal(
+    s.jobs.filter((j) => j.issueId === id && j.status === "queued").length,
+    1,
+  );
+  const again = claimJob(s, s.credentials[0]);
+  build.runPolicy = "manual";
+  reportJob(s, s.credentials[0], {
+    id: again.id,
+    lease: again.lease,
+    type: "complete",
+    nextStep: "build",
+    summary: "Finished",
+  });
+  assert.ok(s.jobs.every((j) => j.status === "completed"));
+});
+
+test("legacy workspaces preserve roles, pending tasks and the scope of issued tokens", () => {
+  const s = createInitialState();
+  s.profiles = s.roles.map((role, i) => ({
+    id: role.id,
+    name: i === 1 ? "Release engineer" : role.name,
+    prompt: role.prompt,
+    role: role.description,
+    provider: ["Built-in", "Codex", "Claude", "Antigravity"][i],
+    model: i ? "shared-model" : "Workspace planner",
+    thinking: "Standard",
+  }));
+  delete s.roles;
+  const [project] = s.projects;
+  for (const st of project.steps) delete st.runPolicy;
+  s.jobs = ["codex", "claude"].map((profileId, i) => ({
+    id: "legacy-" + i,
+    profileId,
+    projectId: project.id,
+    issueId: i ? "plt-30" : "plt-33",
+    stepId: "build",
+    status: "queued",
+  }));
+  s.credentials.push({
+    id: "old",
+    label: "My old runner",
+    hash: "secret-hash",
+    profileId: "codex",
+  });
+  upgradeWorkspace(s);
+  const provider = s.credentials[0];
+  assert.equal(s.roles[1].name, "Release engineer");
+  assert.equal(s.roles[1].thinking, "medium");
+  assert.equal(project.steps[0].runPolicy, "handoff");
+  assert.equal(provider.roleId, "codex");
+  assert.equal(claimJob(s, provider), null);
+  provider.capabilities = [
+    { harness: "codex", model: "shared-model", efforts: ["medium"] },
+  ];
+  assert.equal(claimJob(s, provider).id, "legacy-0");
+  assert.equal(claimJob(s, provider), null);
+  assert.ok(!JSON.stringify(publicState(s)).includes("secret-hash"));
+  assert.deepEqual(upgradeWorkspace(structuredClone(s)), s);
+});
+
+test("local CLI discovery drives the exact model, effort and prompt used for a run", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "bitbay-harnesses-"));
+  const hook = join(dir, "transport.mjs");
+  const script = `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { basename } from "node:path";
+const harness = basename(process.argv[1]), args = process.argv.slice(2);
+if (process.env.BITBAY_RUNNER_TOKEN || process.env.BITBAY_SITE_TOKEN) throw Error("Credential exposed to CLI");
+const emit = (value) => console.log(JSON.stringify(value));
+if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-format"))) {
+  for await (const line of createInterface({input: process.stdin})) {
+    const req = JSON.parse(line);
+    if (req.method === "initialize") emit({id: req.id, result: {}});
+    if (req.method === "account/read")
+      emit({id: req.id, result: {requiresOpenaiAuth: true, account: process.env.TEST_SIGNED_OUT ? null : {type:"apiKey"}}});
+    if (req.method === "model/list") {
+      const extra = req.params.cursor === "next";
+      emit({ id: req.id, result: {
+        data: [{model: extra ? "hidden-model" : "compiler", hidden: extra,
+          supportedReasoningEfforts: [{reasoningEffort: "xhigh"}]}],
+        nextCursor: extra ? null : "next",
+      }});
+    }
+    if (req.type === "control_request") emit({type: "control_response", response: {
+      request_id: req.request_id, response: {models: [
+        {value: "reviewer", supportedEffortLevels: ["max"]}, {value: "fixed", supportsEffort: false}
+      ]}
+    }});
+  }
+} else if (args[0] === "auth") {
+  emit({loggedIn: !process.env.TEST_SIGNED_OUT});
+} else if (args[0] === "models") {
+  console.log("design-high    Design (High)\\ndesign-low     Design (Low)\\nauto-router    Auto Router");
+} else {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  writeFileSync("invocation.json", JSON.stringify({harness, args, input}));
+  const output = JSON.stringify({summary: "Done"});
+  if (harness === "codex") writeFileSync(args[args.indexOf("--output-last-message")+1], output);
+  else if (harness === "agy") emit({event:"result",result:{status:"SUCCESS",response:output}});
+  else console.log(output);
+}`;
+  try {
+    for (const harness of ["codex", "claude", "agy"])
+      await writeFile(join(dir, harness), script, { mode: 0o755 });
+    await writeFile(
+      hook,
+      `import { writeFileSync } from "node:fs";
+      globalThis.fetch = async (url, opts) => {
+        const body = JSON.parse(opts.body);
+        if (url.pathname.endsWith("/claim")) {
+          writeFileSync("catalog.json", JSON.stringify(body.capabilities));
+          if (process.env.TEST_SIGNED_OUT) return Response.json({result: null});
+          return Response.json({result:{id:"job",lease:"private-lease",harness:process.env.TEST_HARNESS,
+            role:{id:"role",name:"Role",model:process.env.TEST_MODEL,thinking:process.env.TEST_EFFORT,
+              prompt:"Review the release."},issue:{key:"TEST-42"}}});
+        }
+        writeFileSync("last-report.json", JSON.stringify(body));
+        return Response.json({result:true});
+      };`,
+    );
+    for (const [harness, model, thinking, cliModel] of [
+      ["codex", "compiler", "xhigh", "compiler"],
+      ["claude", "reviewer", "max", "reviewer"],
+      ["claude", "fixed", "default", "fixed"],
+      ["agy", "design", "low", "design-low"],
+      ["agy", "auto-router", "default", "auto-router"],
+      ["agy", "design", "max", null],
+    ]) {
+      await rm(join(dir, "invocation.json"), { force: true });
+      await promisify(execFile)(
+        process.execPath,
+        ["--import", hook, resolve("public/bitbay-runner.mjs")],
+        {
+          cwd: dir,
+          env: {
+            ...process.env,
+            PATH: dir + ":" + process.env.PATH,
+            BITBAY_URL: base,
+            BITBAY_RUNNER_TOKEN: "test-local-provider",
+            BITBAY_ONCE: "1",
+            TEST_HARNESS: harness,
+            TEST_MODEL: model,
+            TEST_EFFORT: thinking,
+          },
+          timeout: 10000,
+        },
+      );
+      const advertised = JSON.parse(await readFile(join(dir, "catalog.json")));
+      assert.ok(!advertised.some((m) => m.model === "hidden-model"));
+      const report = JSON.parse(await readFile(join(dir, "last-report.json")));
+      if (!cliModel) {
+        assert.equal(report.type, "failed");
+        await assert.rejects(readFile(join(dir, "invocation.json")), {
+          code: "ENOENT",
+        });
+        continue;
+      }
+      assert.ok(
+        advertised.some(
+          (m) =>
+            m.model === model &&
+            m.harness === harness &&
+            m.efforts.includes(thinking),
+        ),
+      );
+      assert.equal(report.type, "complete", report.summary);
+      const invocation = JSON.parse(
+        await readFile(join(dir, "invocation.json")),
+      );
+      assert.equal(invocation.harness, harness);
+      assert.equal(
+        invocation.args[invocation.args.indexOf("--model") + 1],
+        cliModel,
+      );
+      assert.ok(invocation.input.includes("TEST-42"));
+      assert.ok(!invocation.input.includes("private-lease"));
+      assert.ok(
+        (invocation.input + invocation.args.join(" ")).includes(
+          "Review the release.",
+        ),
+      );
+      if (harness === "codex")
+        assert.ok(invocation.args.includes('model_reasoning_effort="xhigh"'));
+      if (harness === "claude") {
+        if (thinking === "default")
+          assert.ok(!invocation.args.includes("--effort"));
+        else
+          assert.equal(
+            invocation.args[invocation.args.indexOf("--effort") + 1],
+            thinking,
+          );
+      }
+    }
+    await promisify(execFile)(
+      process.execPath,
+      ["--import", hook, resolve("public/bitbay-runner.mjs")],
+      {
+        cwd: dir,
+        env: {
+          ...process.env,
+          PATH: dir + ":" + process.env.PATH,
+          BITBAY_URL: base,
+          BITBAY_RUNNER_TOKEN: "test-local-provider",
+          BITBAY_ONCE: "1",
+          TEST_SIGNED_OUT: "1",
+        },
+        timeout: 10000,
+      },
+    );
+    const signedOut = JSON.parse(await readFile(join(dir, "catalog.json")));
+    assert.deepEqual([...new Set(signedOut.map((m) => m.harness))], ["agy"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("switching back to the built-in planner answers pending briefings and recovers an expired briefing", () => {
+  const s = connectedWorkspace(),
+    chief = s.roles.find((r) => r.id === "chief");
+  const builtIn = { ...chief, type: "role.save" };
+  domain(s, { ...builtIn, model: "sonnet", thinking: "high" });
+  for (const body of ["Summarize the board", "Add a settings panel"])
+    domain(s, { type: "chief.chat", projectId: "platform", body });
+  const claimed = claimJob(s, s.credentials[0]);
+  domain(s, builtIn);
+  assert.equal(s.jobs[0].status, "completed");
+  assert.ok(s.chats.at(-1).proposals.length);
+  const interrupted = s.jobs.find((j) => j.id === claimed.id);
+  interrupted.expires = Date.now() - 1;
+  assert.equal(claimJob(s, s.credentials[0]), null);
+  assert.equal(interrupted.status, "completed");
+  assert.match(
+    s.chats.find((m) => m.id === interrupted.messageId).body,
+    /open issues/,
+  );
 });

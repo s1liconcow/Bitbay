@@ -1,7 +1,8 @@
-import { createInitialState } from "./seed.js";
+import { createInitialState, upgradeWorkspace } from "./seed.js";
 import {
   applyCommand,
   claimJob,
+  providerCapabilities,
   reportJob,
   requireRunLease,
   publicState,
@@ -82,7 +83,8 @@ async function readState(env) {
   if (!env.BUCKET) throw new Problem("Workspace storage is unavailable.", 503);
   for (let i = 0; i < 5; i++) {
     const obj = await env.BUCKET.get(workspaceKey);
-    if (obj) return { state: await obj.json(), etag: obj.etag };
+    if (obj)
+      return { state: upgradeWorkspace(await obj.json()), etag: obj.etag };
     const state = createInitialState();
     const created = await env.BUCKET.put(workspaceKey, JSON.stringify(state), {
       onlyIf: { etagDoesNotMatch: "*" },
@@ -174,11 +176,11 @@ async function uploadedFile(request) {
   return { form, file, mime, operationId };
 }
 
-async function attachUpload(env, upload, actor, scope, resolveIssue) {
+async function attachUpload(env, upload, scope, resolveTarget) {
   const operationKey = scope + ":" + upload.operationId;
   const fileKey = await digest(operationKey);
   return transact(env, operationKey, async (state) => {
-    const issueId = await resolveIssue(state);
+    const { issueId, actor } = await resolveTarget(state);
     if (!state.issues.some((issue) => issue.id === issueId))
       throw new Problem("Unknown issue.", 404);
     await env.BUCKET.put("files/" + fileKey, await upload.file.arrayBuffer(), {
@@ -274,17 +276,16 @@ export async function handleApi(request, env) {
         const result = await attachUpload(
           env,
           upload,
-          { id: credential.profileId },
           credential.id,
           async (state) => {
-            await signedRunner(state, token);
-            const job = requireRunLease(state, credential.profileId, {
+            const provider = await signedRunner(state, token);
+            const job = requireRunLease(state, provider, {
               id: upload.form.get("id"),
               lease: upload.form.get("lease"),
             });
             if (!job.issueId || job.kind === "brief")
               throw new Problem("Attach files to an active issue run.");
-            return job.issueId;
+            return { issueId: job.issueId, actor: { id: job.roleId } };
           },
         );
         return jsonResponse({ result: result.result });
@@ -296,11 +297,25 @@ export async function handleApi(request, env) {
         env,
         credential.id + ":" + input.operationId,
         async (state) => {
-          await signedRunner(state, token);
-          if (path === "/api/runner/claim")
-            return claimJob(state, credential.profileId) ?? undefined;
+          const provider = await signedRunner(state, token);
+          if (path === "/api/runner/claim") {
+            const catalog = providerCapabilities(input.capabilities);
+            const time = Date.now();
+            const publish =
+              time - provider.lastSeen >= 30000 ||
+              JSON.stringify(catalog) !==
+                JSON.stringify(provider.capabilities) ||
+              state.jobs.some(
+                (j) => j.status === "running" && j.expires <= time,
+              );
+            provider.capabilities = catalog;
+            provider.lastSeen = time;
+            const job = claimJob(state, provider);
+            // Idle polling only writes when the catalog or liveness needs publishing.
+            return job ?? (publish ? null : undefined);
+          }
           if (path === "/api/runner/report")
-            return reportJob(state, credential.profileId, input);
+            return reportJob(state, provider, input);
           throw new Problem("Unknown runner action.", 404);
         },
       );
@@ -322,9 +337,10 @@ export async function handleApi(request, env) {
     }
     if (path === "/api/upload") {
       const upload = await uploadedFile(request);
-      const tx = await attachUpload(env, upload, user, user.id, () =>
-        clean(upload.form.get("issueId"), 80),
-      );
+      const tx = await attachUpload(env, upload, user.id, () => ({
+        issueId: clean(upload.form.get("issueId"), 80),
+        actor: user,
+      }));
       return wrapState(tx, user);
     }
     if (path === "/api/connections") {
@@ -354,19 +370,17 @@ export async function handleApi(request, env) {
         env,
         user.id + ":" + data.operationId,
         (state) => {
-          if (
-            !state.profiles.some(
-              (p) => p.id === data.profileId && p.provider !== "Built-in",
-            )
-          )
+          if ((data.kind ?? "local") !== "local" || data.profileId)
             throw new Problem(
-              "Choose an external provider in this agent profile.",
+              "Connect a local provider from the updated roster.",
             );
           state.credentials.push({
             id,
-            profileId: data.profileId,
+            kind: "local",
+            capabilities: [],
+            lastSeen: 0,
             hash,
-            label: clean(data.label, 70) || "Local runner",
+            label: clean(data.label, 70) || "Local provider",
             at: Date.now(),
           });
           return id;

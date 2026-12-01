@@ -1,4 +1,12 @@
-import { COLORS, LABELS, PRIORITIES, PROVIDERS, defaultSteps } from "./seed.js";
+import { COLORS, LABELS, PRIORITIES, defaultSteps } from "./seed.js";
+
+import {
+  PLANNER_MODEL,
+  isPlanner,
+  localHarnesses,
+  matchingCapability,
+  modelChoices,
+} from "../public/capabilities.js";
 
 export class Problem extends Error {
   constructor(message, status = 400) {
@@ -27,23 +35,27 @@ const getItem = (items, id, name) =>
 const uid = () => crypto.randomUUID();
 const now = () => Date.now();
 const actorExists = (s, id) =>
-  s.profiles.some((p) => p.id === id) || s.members.some((m) => m.id === id);
+  s.roles.some((p) => p.id === id) || s.members.some((m) => m.id === id);
 
 export function publicState(state) {
   const { receipts, credentials, ...rest } = state;
   return {
     ...rest,
     jobs: rest.jobs.map(({ lease, ...job }) => job),
-    connections: credentials.map(({ id, profileId, label, at }) => ({
-      id,
-      profileId,
-      label,
-      at,
-    })),
+    providers: credentials.map(
+      ({ id, kind, label, roleId, lastSeen, capabilities }) => ({
+        id,
+        kind,
+        label,
+        roleId,
+        lastSeen,
+        capabilities,
+      }),
+    ),
   };
 }
 export function ensureMember(s, user) {
-  if (!user || s.profiles.some((p) => p.id === user.id)) return;
+  if (!user || s.roles.some((p) => p.id === user.id)) return;
   const entry = s.members.find((m) => m.id === user.id);
   if (!entry)
     s.members.push({
@@ -121,6 +133,7 @@ function createIssue(s, project, data, actor) {
     project.id,
     issue.id,
   );
+  queueOnEntry(s, issue, step, actor);
   return issue;
 }
 function cancelJobs(s, issueId, except) {
@@ -132,15 +145,19 @@ function cancelJobs(s, issueId, except) {
     )
       job.status = "cancelled";
 }
-function moveIssue(s, issue, stepId, actor, except) {
+function moveIssue(s, issue, stepId, actor, fromRun, assignee) {
   const p = projectFor(s, issue.projectId),
     dest = stepFor(p, stepId);
-  if (issue.stepId === stepId && !issue.done) return;
+  if (assignee !== undefined) issue.assignee = assignee;
+  if (issue.stepId === stepId && !issue.done) {
+    if (fromRun) queueOnEntry(s, issue, dest, actor, true);
+    return;
+  }
   const prev = stepFor(p, issue.stepId);
-  cancelJobs(s, issue.id, except);
+  cancelJobs(s, issue.id, fromRun);
   issue.stepId = dest.id;
   issue.done = false;
-  if (!dest.agents.includes(issue.assignee))
+  if (assignee === undefined && !dest.agents.includes(issue.assignee))
     issue.assignee = dest.agents[0] || null;
   addNote(
     issue,
@@ -149,6 +166,19 @@ function moveIssue(s, issue, stepId, actor, except) {
     "handoff",
   );
   event(s, actor, "moved " + issue.key + " to " + dest.name, p.id, issue.id);
+  queueOnEntry(s, issue, dest, actor, !!fromRun);
+}
+function queueOnEntry(s, issue, step, actor, handoff = false) {
+  if (!step.agents.length) return;
+  if (
+    step.runPolicy === "arrival" ||
+    (handoff && step.runPolicy === "handoff")
+  ) {
+    const roleId = step.agents.includes(issue.assignee)
+      ? issue.assignee
+      : step.agents[0];
+    queueJob(s, { issueId: issue.id, roleId }, actor);
+  }
 }
 function saveWorkflow(s, cmd, actor) {
   const project = projectFor(s, cmd.projectId);
@@ -174,15 +204,21 @@ function saveWorkflow(s, cmd, actor) {
     requireValue(
       Array.isArray(step.agents) &&
         step.agents.length <= 24 &&
-        step.agents.every((id) => s.profiles.some((p) => p.id === id)),
-      "Choose a valid profile for each agent slot.",
+        step.agents.every((id) => s.roles.some((p) => p.id === id)),
+      "Choose a valid role for each agent slot.",
     );
     requireValue(
       Array.isArray(step.next) && step.next.every((id) => ids.has(id)),
       "Choose a valid destination for every route.",
     );
+    const policy = step.runPolicy ?? "handoff";
+    requireValue(
+      ["arrival", "handoff", "manual"].includes(policy),
+      "Choose when this step should run.",
+    );
     return {
       id: step.id,
+      runPolicy: step.agents.length ? policy : "manual",
       name: mustText(step.name, "Step name", 48),
       color: oneOf(step.color, COLORS, "violet"),
       glyph: clean(step.glyph || "custom", 20),
@@ -198,47 +234,80 @@ function saveWorkflow(s, cmd, actor) {
   }
   for (const job of s.jobs.filter(
     (j) =>
-      j.kind !== "brief" &&
+      j.stepId &&
       j.projectId === project.id &&
       ["queued", "running"].includes(j.status),
   )) {
-    if (
-      !steps.find((st) => st.id === job.stepId)?.agents.includes(job.profileId)
-    )
+    if (!steps.find((st) => st.id === job.stepId)?.agents.includes(job.roleId))
       job.status = "cancelled";
   }
   project.steps = steps;
   event(s, actor, "updated the workflow", project.id);
 }
-function saveProfile(s, cmd, actor) {
-  const old = cmd.id ? s.profiles.find((p) => p.id === cmd.id) : null;
+function saveRole(s, cmd, actor) {
+  const old = cmd.id ? getItem(s.roles, cmd.id, "Role") : null;
   if (old && cmd.base && cmd.base !== JSON.stringify(old))
     throw new Problem(
-      "This profile changed. Reopen it to edit the latest settings.",
+      "This role changed. Reopen it to edit the latest settings.",
       409,
     );
-  const chief = old?.id === "chief";
-  const p = {
+  const { model, thinking } = cmd;
+  requireValue(
+    modelChoices(s.credentials, old?.id).get(model)?.has(thinking),
+    "Choose a model and thinking effort offered by a provider.",
+  );
+  const role = {
     id: old?.id || uid(),
-    name: mustText(cmd.name, "Profile name", 50),
-    provider: oneOf(
-      cmd.provider,
-      chief ? ["Built-in", ...PROVIDERS] : PROVIDERS,
-      chief ? "Built-in" : "Codex",
-    ),
-    model: mustText(cmd.model, "Model", 90),
-    thinking: oneOf(
-      cmd.thinking,
-      ["Low", "Medium", "High", "Standard"],
-      "Medium",
-    ),
+    name: mustText(cmd.name, "Role name", 50),
+    description: clean(cmd.description, 80),
+    model,
+    thinking,
     prompt: mustText(cmd.prompt, "System prompt", 10000),
-    role: clean(cmd.role, 80) || "Workspace agent",
   };
-  if (old) Object.assign(old, p);
-  else s.profiles.push(p);
-  event(s, actor, "updated the " + p.name + " profile");
-  return p.id;
+  if (old) Object.assign(old, role);
+  else s.roles.push(role);
+  if (isPlanner(role)) {
+    for (const job of s.jobs)
+      if (
+        job.kind === "brief" &&
+        job.roleId === role.id &&
+        job.status === "queued"
+      )
+        finishPlannerBrief(s, job);
+  }
+  event(s, actor, "saved the " + role.name + " role");
+  return role.id;
+}
+
+// The provider reports only the model/effort combinations its local harnesses can run.
+export function providerCapabilities(entries) {
+  requireValue(
+    Array.isArray(entries) && entries.length <= 300,
+    "Download the current local provider and send its capability list.",
+  );
+  return entries.map((entry) => {
+    requireValue(
+      entry &&
+        localHarnesses.includes(entry.harness) &&
+        typeof entry.model === "string" &&
+        entry.model.length <= 200 &&
+        entry.model.trim() === entry.model &&
+        entry.model.length &&
+        entry.model !== PLANNER_MODEL &&
+        Array.isArray(entry.efforts) &&
+        entry.efforts.length > 0 &&
+        entry.efforts.length <= 32 &&
+        entry.efforts.every(
+          (e) => typeof e === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(e),
+        ),
+      "Invalid harness, model or thinking efforts in the provider catalog.",
+    );
+    return {
+      harness: entry.harness,
+      model: entry.model,
+      efforts: [...new Set(entry.efforts)],
+    };
+  });
 }
 function readableTitle(value) {
   let t = clean(value, 175)
@@ -357,7 +426,7 @@ export function briefing(s, project) {
     automated: project.steps.filter((st) => st.agents.length).length,
   };
 }
-function chat(s, cmd, actor) {
+function chat(s, cmd, actor, runStepId = null) {
   const project = projectFor(s, cmd.projectId),
     message = mustText(cmd.body, "Intent", 4000);
   const parent = cmd.parentId ? issueFor(s, cmd.parentId) : null;
@@ -366,6 +435,48 @@ function chat(s, cmd, actor) {
       parent.projectId === project.id,
       "Choose an issue in this project.",
     );
+  const response = {
+    id: uid(),
+    projectId: project.id,
+    author: "chief",
+    at: now(),
+    body: "",
+    proposals: [],
+    refs: [],
+  };
+  const planner = getItem(s.roles, "chief", "Chief of Staff");
+  if (!isPlanner(planner)) {
+    response.body =
+      "Waiting for a provider to run the " + planner.name + " briefing.";
+    s.jobs.unshift({
+      id: uid(),
+      kind: "brief",
+      messageId: response.id,
+      intent: message,
+      issueId: parent?.id || null,
+      projectId: project.id,
+      stepId: runStepId,
+      roleId: "chief",
+      status: "queued",
+      at: now(),
+      lease: null,
+      expires: 0,
+    });
+  } else writePlannerReply(s, project, message, parent, response);
+  s.chats.push(
+    {
+      id: uid(),
+      projectId: project.id,
+      author: actor,
+      at: now(),
+      body: message,
+      refs: parent ? [parent.id] : [],
+    },
+    response,
+  );
+  return response.id;
+}
+function writePlannerReply(s, project, message, parent, response) {
   const keyRef = message.match(/\b([a-z]{2,6})-(\d+)\b/i);
   const match =
     keyRef &&
@@ -376,34 +487,8 @@ function chat(s, cmd, actor) {
           keyRef[1].toLowerCase() + "-" + keyRef[2].padStart(3, "0"),
     );
   const b = briefing(s, project),
-    lower = message.toLowerCase(),
-    response = {
-      id: uid(),
-      projectId: project.id,
-      author: "chief",
-      at: now(),
-      body: "",
-      proposals: [],
-      refs: [],
-    };
-  const planner = getItem(s.profiles, "chief", "Chief of Staff");
-  if (planner.provider !== "Built-in") {
-    response.body = "Queued for the " + planner.provider + " planning runner.";
-    s.jobs.unshift({
-      id: uid(),
-      kind: "brief",
-      messageId: response.id,
-      intent: message,
-      issueId: parent?.id || null,
-      projectId: project.id,
-      stepId: null,
-      profileId: "chief",
-      status: "queued",
-      at: now(),
-      lease: null,
-      expires: 0,
-    });
-  } else if (
+    lower = message.toLowerCase();
+  if (
     match &&
     /^(?:please )?(?:rename|retitle|update|change|set)\b/i.test(message) &&
     /\s(?:to|as)\s/i.test(message)
@@ -520,18 +605,26 @@ function chat(s, cmd, actor) {
       status: "draft",
     }));
   }
-  s.chats.push(
-    {
-      id: uid(),
-      projectId: project.id,
-      author: actor,
-      at: now(),
-      body: message,
-      refs: parent ? [parent.id] : [],
-    },
-    response,
-  );
-  return response.id;
+}
+function finishPlannerBrief(s, job) {
+  const response = getItem(s.chats, job.messageId, "Briefing");
+  const project = projectFor(s, job.projectId);
+  try {
+    writePlannerReply(
+      s,
+      project,
+      job.intent,
+      job.issueId ? issueFor(s, job.issueId) : null,
+      response,
+    );
+    job.status = "completed";
+  } catch (error) {
+    if (!(error instanceof Problem)) throw error;
+    response.body = error.message;
+    job.status = "failed";
+  }
+  response.at = job.finishedAt = now();
+  job.lease = null;
 }
 function acceptProposals(s, cmd, actor) {
   const msg = getItem(s.chats, cmd.messageId, "Briefing");
@@ -594,18 +687,21 @@ function queueJob(s, cmd, actor) {
     step = stepFor(project, issue.stepId);
   requireValue(!issue.done, "Reopen this issue before starting work.");
   requireValue(
-    step.agents.includes(cmd.profileId),
+    step.agents.includes(cmd.roleId),
     "Choose an agent assigned to this step.",
   );
-  const profile = getItem(s.profiles, cmd.profileId, "Profile");
+  const role = getItem(s.roles, cmd.roleId, "Role");
   requireValue(
     !s.jobs.some(
-      (j) => j.issueId === issue.id && ["queued", "running"].includes(j.status),
+      (j) =>
+        j.issueId === issue.id &&
+        (j.kind !== "brief" || j.stepId) &&
+        ["queued", "running"].includes(j.status),
     ),
     "This issue already has a pending run.",
   );
-  if (profile.id === "chief") {
-    chat(
+  if (role.id === "chief") {
+    const messageId = chat(
       s,
       {
         projectId: project.id,
@@ -613,7 +709,10 @@ function queueJob(s, cmd, actor) {
         body: "Create a follow-up for " + issue.key + ": " + issue.title,
       },
       actor,
+      step.id,
     );
+    if (!isPlanner(role))
+      return s.jobs.find((j) => j.messageId === messageId).id;
     addNote(
       issue,
       "chief",
@@ -634,7 +733,7 @@ function queueJob(s, cmd, actor) {
     issueId: issue.id,
     projectId: project.id,
     stepId: step.id,
-    profileId: profile.id,
+    roleId: role.id,
     status: "queued",
     at: now(),
     lease: null,
@@ -644,40 +743,53 @@ function queueJob(s, cmd, actor) {
   event(
     s,
     actor,
-    "queued " + issue.key + " for " + profile.name,
+    "queued " + issue.key + " for " + role.name,
     project.id,
     issue.id,
   );
   return job.id;
 }
-export function claimJob(s, profileId) {
+export function claimJob(s, provider) {
   for (const j of s.jobs)
     if (j.status === "running" && j.expires <= now()) {
       j.status = "queued";
       j.lease = null;
+      j.providerId = null;
+      j.harness = null;
+      if (
+        j.kind === "brief" &&
+        isPlanner(s.roles.find((r) => r.id === j.roleId))
+      )
+        finishPlannerBrief(s, j);
     }
-  const job = s.jobs.find((j) => {
-    if (j.status !== "queued" || j.profileId !== profileId) return false;
-    if (j.kind === "brief")
-      return !s.jobs.some(
-        (r) =>
-          r.kind === "brief" &&
-          r.projectId === j.projectId &&
-          r.status === "running",
-      );
+  const running = s.jobs.filter((j) => j.status === "running");
+  const job = s.jobs.findLast((j) => {
+    if (j.status !== "queued") return false;
+    const role = s.roles.find((r) => r.id === j.roleId);
+    if (!matchingCapability(provider, role)) return false;
+    if (
+      j.kind === "brief" &&
+      running.some((r) => r.kind === "brief" && r.projectId === j.projectId)
+    )
+      return false;
+    if (!j.stepId) return j.kind === "brief";
     const step = stepFor(projectFor(s, j.projectId), j.stepId);
-    const capacity = step.agents.filter((id) => id === profileId).length;
+    const capacity = step.agents.filter((id) => id === j.roleId).length;
     return (
-      s.jobs.filter(
+      running.filter(
         (r) =>
           r.projectId === j.projectId &&
           r.stepId === j.stepId &&
-          r.profileId === profileId &&
-          r.status === "running",
+          r.roleId === j.roleId,
       ).length < capacity
     );
   });
   if (!job) return null;
+  const role = getItem(s.roles, job.roleId, "Role");
+  job.harness = matchingCapability(provider, role).harness;
+  job.providerId = provider.id;
+  job.model = role.model;
+  job.thinking = role.thinking;
   job.status = "running";
   job.lease = uid();
   job.expires = now() + 120000;
@@ -687,7 +799,8 @@ export function claimJob(s, profileId) {
       id: job.id,
       kind: "brief",
       lease: job.lease,
-      profile: getItem(s.profiles, profileId, "Profile"),
+      role: { ...role },
+      harness: job.harness,
       intent: job.intent,
       issue: job.issueId ? issueFor(s, job.issueId) : null,
       project: { name: project.name, steps: project.steps },
@@ -708,12 +821,13 @@ export function claimJob(s, profileId) {
   }
   const issue = issueFor(s, job.issueId),
     project = projectFor(s, job.projectId);
-  event(s, profileId, "started work on " + issue.key, project.id, issue.id);
+  event(s, role.id, "started work on " + issue.key, project.id, issue.id);
   return {
     id: job.id,
     lease: job.lease,
     issue,
-    profile: getItem(s.profiles, profileId, "Profile"),
+    role: { ...role },
+    harness: job.harness,
     routes: stepFor(project, job.stepId).next.map((id) => stepFor(project, id)),
     coordination: s.chats.filter((m) => m.projectId === project.id).slice(-10),
     siblings: s.issues
@@ -722,10 +836,12 @@ export function claimJob(s, profileId) {
       .slice(0, 50),
   };
 }
-export function requireRunLease(s, profileId, cmd) {
+export function requireRunLease(s, provider, cmd) {
   const job = getItem(s.jobs, cmd.id, "Run");
   requireValue(
-    job.profileId === profileId &&
+    (job.providerId
+      ? job.providerId === provider.id
+      : !!provider.roleId && provider.roleId === job.roleId) &&
       job.status === "running" &&
       job.lease === cmd.lease &&
       job.expires > now(),
@@ -734,8 +850,10 @@ export function requireRunLease(s, profileId, cmd) {
   return job;
 }
 
-export function reportJob(s, profileId, cmd) {
-  const job = requireRunLease(s, profileId, cmd);
+export function reportJob(s, provider, cmd) {
+  const job = requireRunLease(s, provider, cmd);
+  const roleId = job.roleId;
+  provider.lastSeen = now();
   job.expires = now() + 120000;
   if (cmd.type === "heartbeat") return true;
   if (job.kind === "brief") {
@@ -822,13 +940,7 @@ export function reportJob(s, profileId, cmd) {
     job.status = cmd.type === "complete" ? "completed" : "failed";
     job.finishedAt = now();
     job.lease = null;
-    event(
-      s,
-      profileId,
-      "updated the project briefing",
-      project.id,
-      job.issueId,
-    );
+    event(s, roleId, "updated the project briefing", project.id, job.issueId);
     return true;
   }
   const issue = issueFor(s, job.issueId),
@@ -837,17 +949,11 @@ export function reportJob(s, profileId, cmd) {
     return chat(
       s,
       { projectId: project.id, body: cmd.body, parentId: issue.id },
-      profileId,
+      roleId,
     );
   if (cmd.type === "update") {
-    addNote(issue, profileId, cmd.body, "update");
-    event(
-      s,
-      profileId,
-      "posted an update on " + issue.key,
-      project.id,
-      issue.id,
-    );
+    addNote(issue, roleId, cmd.body, "update");
+    event(s, roleId, "posted an update on " + issue.key, project.id, issue.id);
     return true;
   }
   requireValue(
@@ -866,7 +972,7 @@ export function reportJob(s, profileId, cmd) {
       0,
       8,
     ))
-      createIssue(s, project, { ...f, parentId: issue.id }, profileId);
+      createIssue(s, project, { ...f, parentId: issue.id }, roleId);
     for (const a of (Array.isArray(cmd.artifacts) ? cmd.artifacts : []).slice(
       0,
       8,
@@ -876,33 +982,21 @@ export function reportJob(s, profileId, cmd) {
         name: mustText(a.name, "Artifact name", 110),
         type: "text",
         body: mustText(a.body, "Artifact content", 50000),
-        author: profileId,
+        author: roleId,
         at: now(),
       });
     }
   }
-  addNote(issue, profileId, cmd.summary || "Run finished.", "update");
+  addNote(issue, roleId, cmd.summary || "Run finished.", "update");
   job.status = cmd.type === "complete" ? "completed" : "failed";
   job.lease = null;
   job.finishedAt = now();
   if (cmd.nextStep && cmd.type === "complete") {
-    moveIssue(s, issue, cmd.nextStep, profileId, job.id);
-    const next = stepFor(project, cmd.nextStep);
-    if (next.agents.length)
-      queueJob(
-        s,
-        {
-          issueId: issue.id,
-          profileId: next.agents.includes(issue.assignee)
-            ? issue.assignee
-            : next.agents[0],
-        },
-        profileId,
-      );
+    moveIssue(s, issue, cmd.nextStep, roleId, job.id);
   }
   event(
     s,
-    profileId,
+    roleId,
     (job.status === "failed"
       ? "reported a failed run on "
       : "completed a run on ") + issue.key,
@@ -942,14 +1036,18 @@ export function applyCommand(s, cmd, user) {
         );
       const changed = (k) =>
         cmd[k] !== undefined && (!cmd.base || cmd[k] !== cmd.base[k]);
-      if (changed("stepId")) moveIssue(s, i, cmd.stepId, actor);
       if (changed("title")) i.title = mustText(cmd.title, "Issue title", 180);
       if (changed("description")) i.description = clean(cmd.description, 16000);
       if (changed("priority"))
         i.priority = oneOf(cmd.priority, PRIORITIES, i.priority);
       if (changed("label")) i.label = oneOf(cmd.label, LABELS, i.label);
-      if (changed("assignee"))
-        i.assignee = actorExists(s, cmd.assignee) ? cmd.assignee : null;
+      const assignee = changed("assignee")
+        ? actorExists(s, cmd.assignee)
+          ? cmd.assignee
+          : null
+        : undefined;
+      if (changed("stepId")) moveIssue(s, i, cmd.stepId, actor, null, assignee);
+      else if (assignee !== undefined) i.assignee = assignee;
       i.updatedAt = now();
       event(s, actor, "edited " + i.key, i.projectId, i.id);
       return i.id;
@@ -963,9 +1061,17 @@ export function applyCommand(s, cmd, user) {
     }
     case "issue.done": {
       const i = issueFor(s, cmd.issueId);
+      const reopening = i.done && !cmd.done;
       i.done = !!cmd.done;
       i.updatedAt = now();
       if (i.done) cancelJobs(s, i.id);
+      if (reopening)
+        queueOnEntry(
+          s,
+          i,
+          stepFor(projectFor(s, i.projectId), i.stepId),
+          actor,
+        );
       event(
         s,
         actor,
@@ -1002,8 +1108,8 @@ export function applyCommand(s, cmd, user) {
     case "workflow.save":
       saveWorkflow(s, cmd, actor);
       return cmd.projectId;
-    case "profile.save":
-      return saveProfile(s, cmd, actor);
+    case "role.save":
+      return saveRole(s, cmd, actor);
     case "project.create": {
       const name = mustText(cmd.name, "Project name", 55);
       let prefix = clean(cmd.prefix, 6)

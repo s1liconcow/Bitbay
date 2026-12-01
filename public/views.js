@@ -1,10 +1,15 @@
-import { button, ib } from "./model.js";
+import {
+  isPlanner,
+  matchingCapability,
+  providerOnline,
+} from "./capabilities.js";
+import { button, ib, option, runActive } from "./model.js";
 import {
   esc,
   icon,
   logo,
   avatar,
-  providerLogo,
+  harnessLogo,
   priorityIcon,
   labelView,
   statusIcon,
@@ -15,6 +20,7 @@ const navItems = [
   ["board", "board", "Issue board"],
   ["issues", "issues", "All issues"],
   ["agents", "bot", "Agent roster"],
+  ["runs", "list", "Run queue"],
   ["activity", "activity", "Activity"],
 ];
 export const projectMark = (p) =>
@@ -280,7 +286,10 @@ export function createWorkspaceViews({
             "<span>" +
             (num === 0
               ? "Human only"
-              : num + " " + (num === 1 ? "agent" : "agents")) +
+              : num +
+                " " +
+                (num === 1 ? "role" : "roles") +
+                (step.runPolicy === "arrival" ? " · Auto-run" : "")) +
             '</span></div></div><div class="card-stack">' +
             list.map(issueCard).join("") +
             '</div><button class="add-in-column" data-a="new-issue" data-step="' +
@@ -348,49 +357,51 @@ export function createWorkspaceViews({
     return (
       heading(
         "Agent roster",
-        button("New profile", "profile", "plus", "btn primary"),
+        button("Connect local provider", "connect", "terminal") +
+          button("New role", "role", "plus", "btn primary"),
       ) +
       '<div class="page-summary">' +
-      ui.s.profiles.length +
-      " profiles in " +
+      ui.s.roles.length +
+      " roles in " +
       esc(ui.s.workspace) +
       '</div><div class="agent-grid">' +
-      ui.s.profiles
-        .map((p) => {
+      ui.s.roles
+        .map((role) => {
           const slots = project().steps.filter((st) =>
-              st.agents.includes(p.id),
-            ),
-            linked = ui.s.connections.filter(
-              (c) => c.profileId === p.id,
-            ).length;
+            st.agents.includes(role.id),
+          );
+          const matches = ui.s.providers.filter((p) =>
+            matchingCapability(p, role),
+          );
+          const availability = !role.model
+            ? "Choose a model"
+            : matches.some(providerOnline)
+              ? "Provider online"
+              : "Waiting for a matching provider";
           return (
             '<article class="agent-card"><div class="agent-top"><span class="agent-glyph">' +
-            providerLogo(p.provider, 29) +
+            portrait(role.id, 25) +
             "</span>" +
-            ib("Edit " + p.name, "profile", "pencil", attr("id", p.id)) +
+            ib("Edit " + role.name, "role", "pencil", attr("id", role.id)) +
             "</div><h2>" +
-            esc(p.name) +
+            esc(role.name) +
             "</h2><p>" +
-            esc(p.role) +
-            "</p><dl><dt>Default model</dt><dd>" +
-            esc(p.model) +
-            "</dd><dt>Thinking level</dt><dd>" +
-            esc(p.thinking) +
+            esc(role.description) +
+            "</p><dl><dt>Model</dt><dd>" +
+            esc(role.model || "Unconfigured") +
+            "</dd><dt>Thinking effort</dt><dd>" +
+            esc(role.thinking || "—") +
             "</dd><dt>Workflow steps</dt><dd>" +
             esc(slots.map((st) => st.name).join(", ") || "Unassigned") +
             '</dd></dl><div class="agent-card-foot">' +
-            (p.provider === "Built-in"
+            (isPlanner(role)
               ? button("Open briefing", "chief", "message", "btn small")
               : button(
-                  linked
-                    ? linked +
-                        " paired " +
-                        (linked === 1 ? "runner" : "runners")
-                    : "Connect runner",
-                  "connect",
-                  "terminal",
+                  availability,
+                  role.model ? "queue" : "role",
+                  role.model ? "list" : "pencil",
                   "btn small",
-                  attr("id", p.id),
+                  role.model ? "" : attr("id", role.id),
                 )) +
             "</div></article>"
           );
@@ -399,14 +410,167 @@ export function createWorkspaceViews({
       "</div>"
     );
   }
+  function runQueue() {
+    const step = project().steps.find((st) => st.id === ui.queueStep);
+    const jobs = ui.s.jobs
+      .filter(
+        (j) =>
+          j.projectId === project().id &&
+          (!step || j.stepId === step.id) &&
+          ["running", "queued"].includes(j.status),
+      )
+      .reverse();
+    const rows = jobs.map((j) => {
+      const role = person(j.roleId);
+      const current = ui.s.issues.find((i) => i.id === j.issueId);
+      const stage =
+        project().steps.find((st) => st.id === j.stepId)?.name || "Briefing";
+      const provider = ui.s.providers.find((p) => p.id === j.providerId);
+      const running = runActive(j);
+      const ready = ui.s.providers.some(
+        (p) => providerOnline(p) && matchingCapability(p, role),
+      );
+      const status = running ? "Running" : "Queued";
+      const detail = running
+        ? [provider?.label || "Local provider", j.harness]
+            .filter(Boolean)
+            .join(" · ")
+        : !role.model
+          ? "Role needs a model"
+          : ready
+            ? "Awaiting pickup"
+            : "Waiting for a matching provider";
+      const title =
+        j.kind === "brief" ? j.intent || "Project briefing" : current?.title;
+      return (
+        '<article class="queue-row"><div><small>' +
+        esc([current?.key, stage, role.name].filter(Boolean).join(" · ")) +
+        '</small><button class="queue-title" data-a="' +
+        (j.kind === "brief" ? "chief" : "detail") +
+        '" ' +
+        attr("id", j.issueId || "") +
+        ">" +
+        esc(title) +
+        '</button></div><div class="queue-status"><b>' +
+        esc(status) +
+        "</b><small>" +
+        esc(detail) +
+        "</small></div>" +
+        ib("Cancel run", "cancel-job", "close", attr("id", j.id)) +
+        "</article>"
+      );
+    });
+    const eligibleProviders = step
+      ? ui.s.providers.filter((p) =>
+          ui.s.roles.some(
+            (role) =>
+              step.agents.includes(role.id) && matchingCapability(p, role),
+          ),
+        )
+      : ui.s.providers;
+    const providers = eligibleProviders.map((p) => {
+      const busy = ui.s.jobs.some((j) => j.providerId === p.id && runActive(j));
+      const status = !p.lastSeen
+        ? "Awaiting connection"
+        : !providerOnline(p)
+          ? "Offline"
+          : busy
+            ? "Busy"
+            : p.capabilities.length
+              ? "Available"
+              : "No models reported";
+      const roles = ui.s.roles.filter(
+        (r) =>
+          (!step || step.agents.includes(r.id)) && matchingCapability(p, r),
+      );
+      const harnesses = [...new Set(p.capabilities.map((c) => c.harness))];
+      const catalog = harnesses
+        .map(
+          (h) =>
+            '<div class="provider-harness"><b>' +
+            harnessLogo(h, 16) +
+            " " +
+            esc(h) +
+            "</b><ul>" +
+            p.capabilities
+              .filter((c) => c.harness === h)
+              .map(
+                (c) =>
+                  "<li>" +
+                  esc(c.model) +
+                  " · " +
+                  esc(c.efforts.join(", ")) +
+                  "</li>",
+              )
+              .join("") +
+            "</ul></div>",
+        )
+        .join("");
+      return (
+        '<article class="agent-card provider-card"><div class="agent-top">' +
+        icon("terminal", 20) +
+        '<span class="provider-status">' +
+        esc(status) +
+        "</span></div><h3>" +
+        esc(p.label) +
+        "</h3><p>" +
+        esc(
+          p.roleId ? "Scoped to " + person(p.roleId).name : "Local provider",
+        ) +
+        "</p><p>" +
+        esc(
+          roles.length
+            ? roles.map((r) => r.name).join(", ")
+            : step
+              ? "No matching roles in this step"
+              : "No matching roles",
+        ) +
+        "</p>" +
+        (catalog
+          ? "<details><summary>" +
+            esc(harnesses.join(", ")) +
+            " models</summary>" +
+            catalog +
+            "</details>"
+          : "") +
+        "</article>"
+      );
+    });
+    return (
+      heading(
+        "Run queue",
+        button("Connect local provider", "connect", "terminal", "btn primary"),
+      ) +
+      '<div class="queue-toolbar"><label>Workflow step <select class="control" name="queue-step">' +
+      option("", "All steps", step?.id || "") +
+      project()
+        .steps.map((st) => option(st.id, st.name, step?.id))
+        .join("") +
+      '</select></label></div><div class="queue-list">' +
+      (rows.join("") ||
+        '<p class="queue-empty">No queued or running tasks' +
+          (step ? " in " + esc(step.name) : "") +
+          ".</p>") +
+      '</div><h2 class="providers-heading">Providers</h2>' +
+      (providers.length
+        ? '<div class="agent-grid">' + providers.join("") + "</div>"
+        : '<p class="queue-empty">' +
+          (step
+            ? step.agents.length
+              ? "No provider matches the roles in this step."
+              : "This step is human-only."
+            : "Connect a local provider to see its harnesses, models, and availability.") +
+          "</p>")
+    );
+  }
   function activityPage() {
     const items = ui.s.events.filter(
       (e) =>
         (e.projectId === ui.projectId || !e.projectId) &&
         (ui.group === "Everything" ||
           (ui.group === "Agents"
-            ? ui.s.profiles.some((p) => p.id === e.author)
-            : !ui.s.profiles.some((p) => p.id === e.author))),
+            ? ui.s.roles.some((p) => p.id === e.author)
+            : !ui.s.roles.some((p) => p.id === e.author))),
     );
     return (
       heading("Activity", "") +
@@ -466,9 +630,11 @@ export function createWorkspaceViews({
     const page =
       ui.page === "agents"
         ? agentPage()
-        : ui.page === "activity"
-          ? activityPage()
-          : boardPage();
+        : ui.page === "runs"
+          ? runQueue()
+          : ui.page === "activity"
+            ? activityPage()
+            : boardPage();
     return (
       '<div class="app-shell">' +
       sidebar() +
