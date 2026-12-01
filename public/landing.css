@@ -54,7 +54,7 @@ a:focus-visible, button:focus-visible, .step:has(input:focus-visible) {
   color: var(--canvas);
 }
 .masthead { border-bottom: 1px solid var(--rule); }
-.header-inner, nav, .hero-actions, .sign-in, .primary-action,
+.header-inner, nav, .hero-actions, .self-host, .primary-action,
 .tools-inner, .tools ul, .tools li, .byok-link, .board-bar, .board-bar h3, .footer-inner, .footer-link {
   display: flex;
   align-items: center;
@@ -72,7 +72,7 @@ nav { gap: 30px; }
   font-size: 0.875rem;
   font-weight: 550;
 }
-.sign-in {
+.self-host {
   gap: 12px;
   min-height: 44px;
   padding: 0 17px;
@@ -143,7 +143,7 @@ h1 em { color: var(--copper); font-style: normal; }
   color: #25170f;
   font-weight: 650;
 }
-.byok-link .arrow, .footer-link .arrow { --turn: -45deg; }
+.self-host .arrow, .byok-link .arrow, .footer-link .arrow { --turn: -45deg; }
 
 .engineering-loop {
   position: relative;
@@ -575,15 +575,15 @@ h2 {
 @media (hover: hover) {
   .nav-workflow:hover, .signup-link:hover, .footer-link:hover { color: var(--ink); }
   .byok-link:hover { color: var(--copper); }
-  .sign-in:hover { background: #252b25; border-color: #788477; }
+  .self-host:hover { background: #252b25; border-color: #788477; }
   .primary-action:hover { background: #ffb692; }
   .step:hover strong, .step:hover::after { color: #9a421d; }
 }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
   a, .step strong, .arrow { transition: background-color 150ms, border-color 150ms, color 150ms, transform 150ms; }
-  .primary-action:hover .arrow, .sign-in:hover .arrow { transform: translateX(2px); }
-  .footer-link:hover .arrow { transform: translate(2px, -2px) rotate(var(--turn)); }
+  .primary-action:hover .arrow { transform: translateX(2px); }
+  .self-host:hover .arrow, .footer-link:hover .arrow { transform: translate(2px, -2px) rotate(var(--turn)); }
 }
 @media (max-width: 900px) {
   .tools-inner, .tools ul { gap: 18px; }
@@ -606,8 +606,8 @@ h2 {
   .header-inner { min-height: 65px; }
   .header-inner .brand img { width: 106px; height: auto; }
   nav { gap: 17px; }
-  .nav-workflow, .sign-in { font-size: 0.81rem; }
-  .sign-in { padding-inline: 13px; gap: 8px; }
+  .nav-workflow, .self-host { font-size: 0.81rem; }
+  .self-host { padding-inline: 13px; gap: 8px; }
   .hero { grid-template-columns: minmax(0, 1fr); }
   .hero-copy { padding: 44px 0 0; }
   h1 { font-size: clamp(38px, 11.8vw, 76px); }

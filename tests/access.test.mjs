@@ -236,6 +236,7 @@ test("email setup requires a passkey, consumes proofs once and revokes sessions 
     assert.equal(landing.status, 200);
     assert.equal(landing.response.headers.get("Cache-Control"), "private, no-store");
     const html = await landing.response.text();
+    assert.match(html, /class="self-host" href="https:\/\/github\.com\/s1liconcow\/Bitbay#host-bitbay">Self Host/);
     assert.match(html, /class="primary-action" href="\/login">Sign in/);
     assert.match(html, /class="engineering-loop" data-phase="approved"/);
     assert.match(html, /id="example-plan"/);
