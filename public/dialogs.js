@@ -34,6 +34,7 @@ import {
   providerOnline,
 } from "./capabilities.js";
 import { runActive } from "./model.js";
+import { lifecycleView } from "./lifecycle.js";
 import { projectMark } from "./views.js";
 const err = '<div class="form-error" role="alert" hidden></div>';
 const dataId = (id) => 'data-id="' + esc(id) + '"';
@@ -220,11 +221,13 @@ function detail(d) {
   );
   const tabs = [
     ["activity", "Activity", i.notes.length],
+    ["lifecycle", "Lifecycle"],
     ["artifacts", "Artifacts", i.artifacts.length],
     ["related", "Related", relations.length],
   ];
   let section = "";
-  if (d.tab === "artifacts")
+  if (d.tab === "lifecycle") section = lifecycleView(d, issue(i.parentId));
+  else if (d.tab === "artifacts")
     section =
       '<div class="section-label"><h3>Attached artifacts</h3>' +
       button("Attach", "attach", "clip", "btn small") +
@@ -778,7 +781,9 @@ function chiefDialog(d) {
     messages
       .map(
         (m) =>
-          '<div class="chat-entry ' +
+          '<div data-message-id="' +
+          esc(m.id) +
+          '" class="chat-entry ' +
           (m.author === "chief" ? "" : "human") +
           '"><div class="entry-by">' +
           portrait(m.author, 18) +

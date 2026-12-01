@@ -2528,3 +2528,191 @@ select option {
     grid-row: 1 / span 2;
   }
 }
+
+/* Issue lifecycle */
+.issue-lifecycle {
+  display: grid;
+  gap: 1.5rem;
+  overflow-wrap: anywhere;
+}
+.life-origin {
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+}
+.life-heading,
+.life-run-title,
+.trace-pages {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.life-heading h3,
+.life-heading h4,
+.life-run-title h4,
+.life-stage h4 {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+.life-heading > label,
+.life-heading > .inline-link,
+.run-state {
+  margin-left: auto;
+}
+.life-heading select {
+  max-width: 9rem;
+  font-size: 0.875rem;
+}
+.life-origin blockquote {
+  margin: 0.85rem 0;
+  border-left: 2px solid var(--accent);
+  padding: 0.1rem 0 0.1rem 0.8rem;
+  white-space: pre-wrap;
+  font-size: 1rem;
+  line-height: 1.55;
+}
+.life-meta,
+.trace-pages,
+.trace-filter {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--muted);
+}
+p.life-meta {
+  margin: 0.35rem 0;
+}
+.life-origin .life-meta + .life-meta {
+  margin-top: 0.2rem;
+}
+.life-parent {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.65rem;
+}
+.life-parent .inline-link {
+  text-align: left;
+}
+.life-text {
+  margin: 0.55rem 0;
+  font-size: 0.9375rem;
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+.life-origin .life-disclosure {
+  margin-top: 0.8rem;
+}
+.life-disclosure {
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
+.life-disclosure summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1.55;
+}
+.life-disclosure summary:focus-visible {
+  outline: 2px solid var(--mint);
+}
+.life-disclosure[open] > summary {
+  margin-bottom: 0.45rem;
+}
+.life-disclosure h4 {
+  margin: 0.8rem 0 0.15rem;
+}
+.life-totals {
+  margin: 0.4rem 0;
+}
+.life-timeline {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0 0 0 0.4rem;
+}
+.life-timeline li {
+  position: relative;
+  border-left: 1px solid var(--edge);
+  padding: 0 0 1.1rem 1.15rem;
+}
+.life-timeline li:last-child {
+  padding-bottom: 0;
+  border-color: transparent;
+}
+.life-timeline li::before {
+  position: absolute;
+  content: "";
+  top: 0.45rem;
+  left: -0.24rem;
+  width: 0.42rem;
+  height: 0.42rem;
+  background: var(--panel);
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+}
+.life-timeline .life-runs::before {
+  background: var(--mint);
+  border-color: var(--mint);
+}
+.life-run {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+}
+.life-run-title {
+  align-items: baseline;
+  margin: 0.2rem 0;
+}
+.run-state {
+  font: 0.75rem var(--mono);
+  color: var(--text);
+}
+.life-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+  margin: 0.65rem 0 0.3rem;
+  font: 0.8125rem var(--mono);
+  color: var(--ink);
+}
+.life-run > .btn {
+  margin-top: 0.5rem;
+}
+.trace-pane {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--edge);
+}
+.trace-filter {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  margin: 0.65rem 0;
+}
+.trace-filter input {
+  width: auto;
+  margin: 0;
+}
+.trace-pane pre {
+  overflow: auto;
+  max-height: 24rem;
+  margin: 0.4rem 0;
+  padding: 0.65rem;
+  border-radius: 4px;
+  background: var(--canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 0.8125rem/1.55 var(--mono);
+}
+.trace-pages {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding-top: 0.65rem;
+}
+.tabs {
+  flex-wrap: wrap;
+  column-gap: clamp(0.65rem, 3vw, 1.2rem);
+  row-gap: 0;
+}

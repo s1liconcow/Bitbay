@@ -48,11 +48,11 @@ if (
 )
   throw Error("Use HTTPS for a hosted factory.");
 let stopping = false,
-  active = null;
+  stopActive = null;
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
     stopping = true;
-    active?.kill("SIGTERM");
+    stopActive?.();
   });
 function childEnv() {
   const env = { ...process.env };
@@ -272,7 +272,8 @@ async function post(endpoint, body) {
         signal: AbortSignal.timeout(20000),
       });
       const data = await res.json().catch(() => ({
-        error: "bitbay did not return JSON. Check BITBAY_URL and the provider token.",
+        error:
+          "bitbay did not return JSON. Check BITBAY_URL and the provider token.",
       }));
       if (!res.ok || data.error) {
         const err = new Error(data.error || "bitbay request failed");
@@ -346,6 +347,7 @@ function commandFor(job, lastFile) {
       "codex",
       [
         "exec",
+        "--json",
         "--model",
         role.model,
         ...(effort === "default"
@@ -372,7 +374,8 @@ function commandFor(job, lastFile) {
         "--append-system-prompt",
         role.prompt,
         "--output-format",
-        "text",
+        "stream-json",
+        "--verbose",
         ...(job.kind === "brief" ? ["--tools", ""] : []),
       ],
       false,
@@ -393,7 +396,231 @@ function commandFor(job, lastFile) {
     ];
   throw Error("Unknown local harness.");
 }
-async function execute(job) {
+// Provider usage is cumulative within an attempt. Native event IDs keep starts,
+// updates and completions of the same tool invocation from being counted twice.
+function sessionTrace(job) {
+  const calls = new Set(),
+    partialUsage = new Map();
+  const secrets = [config.runnerToken, setting("SITE_TOKEN"), job.lease].filter(
+    Boolean,
+  );
+  let page = 0,
+    size = 0,
+    entries = [],
+    writing = Promise.resolve(),
+    error;
+  let usage = null,
+    toolCalls = null,
+    providerSessionId;
+
+  function safeString(value) {
+    for (const secret of secrets)
+      value = value.replaceAll(secret, "[redacted]");
+    return value
+      .replace(/\bBearer\s+[\w.\-+/=]+/gi, "Bearer [redacted]")
+      .replace(
+        /\b(?:sk-(?:proj-|ant-)?[\w-]{18,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,})/g,
+        "[redacted]",
+      );
+  }
+  function visible(key, value) {
+    if (
+      /^(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|secret|lease|cookie|set-cookie)$/i.test(
+        key,
+      )
+    )
+      return "[redacted]";
+    if (
+      /^(thinking|reasoning|encrypted_content|signature|thinking_delta|thoughtSignature)$/i.test(
+        key,
+      ) ||
+      /^(reasoning|thinking|redacted_thinking|thinking_delta)$/.test(
+        value?.type,
+      )
+    )
+      return undefined;
+    return typeof value === "string" ? safeString(value) : value;
+  }
+  function flush() {
+    if (!entries.length) return writing;
+    const batch = {
+      id: job.id,
+      lease: job.lease,
+      sessionId: job.sessionId,
+      providerSessionId,
+      page: page++,
+      entries,
+      usage: usage && { ...usage },
+      toolCalls,
+    };
+    entries = [];
+    size = 0;
+    writing = writing.then(() => post("trace", batch));
+    // The timer and the stream reader both observe the same serialized write.
+    writing.catch((e) => {
+      error = e;
+    });
+    return writing;
+  }
+  async function record(kind, title, value) {
+    if (!job.sessionId) return;
+    if (error) throw error;
+    const text =
+      typeof value === "string"
+        ? safeString(value)
+        : JSON.stringify(value, visible, 2);
+    if (!text) return;
+    const at = Date.now();
+    for (let offset = 0; offset < text.length; offset += 12000) {
+      const entry = {
+        at,
+        kind,
+        title:
+          safeString(String(title)).slice(0, 145) +
+          (offset ? " (continued)" : ""),
+        text: text.slice(offset, offset + 12000),
+      };
+      const length = Buffer.byteLength(JSON.stringify(entry));
+      if (size + length > 64000 || entries.length >= 60) await flush();
+      entries.push(entry);
+      size += length;
+    }
+  }
+  function tokens(raw, claude) {
+    if (!raw || typeof raw !== "object") return null;
+    const result = {};
+    const fields = {
+      input: raw.input_tokens ?? raw.input,
+      output: raw.output_tokens ?? raw.output,
+      cached:
+        raw.cache_read_input_tokens ??
+        raw.cached_input_tokens ??
+        raw.cache_read_tokens ??
+        raw.cached,
+      cacheWrite: raw.cache_creation_input_tokens ?? raw.cacheWrite,
+      thinking: raw.thinking_tokens ?? raw.reasoning_output_tokens,
+      total: raw.total_tokens ?? raw.total,
+    };
+    for (const [key, value] of Object.entries(fields))
+      if (Number.isSafeInteger(value) && value >= 0) result[key] = value;
+    if (claude && result.input != null)
+      result.input += (result.cached || 0) + (result.cacheWrite || 0);
+    if (result.total == null && result.input != null && result.output != null)
+      result.total = result.input + result.output;
+    return Object.keys(result).length ? result : null;
+  }
+  function measure(raw, key, isClaude = false) {
+    const sample = tokens(raw, isClaude);
+    if (!sample) return;
+    if (key == null) {
+      usage = sample;
+      return;
+    }
+    partialUsage.set(key, sample);
+    usage = {};
+    for (const sample of partialUsage.values())
+      for (const [name, value] of Object.entries(sample))
+        usage[name] = (usage[name] || 0) + value;
+  }
+  function tool(id) {
+    calls.add(id ?? Symbol());
+    toolCalls = calls.size;
+  }
+  async function observe(m) {
+    if (!m || typeof m !== "object") return;
+    const tag = m.type || m.event || "message";
+    providerSessionId ??=
+      m.thread_id ||
+      m.session_id ||
+      m.conversation_id ||
+      m.result?.conversation_id;
+    let kind = "session",
+      title = tag;
+    if (
+      m.item?.type === "reasoning" ||
+      /^(?:thinking|reasoning|redacted_thinking)$/.test(tag)
+    )
+      return;
+    if (m.item) {
+      const item = m.item;
+      if (
+        /^(command_execution|mcp_tool_call|web_search|file_change|collab_tool_call|dynamic_tool_call|tool_call)$/.test(
+          item.type,
+        )
+      ) {
+        tool(item.id);
+        kind = "tool";
+        title = item.tool || item.command || item.type;
+      } else {
+        kind = "message";
+        title = item.type || tag;
+      }
+    } else if (tag === "turn.completed") {
+      measure(m.usage, partialUsage.size);
+      kind = "usage";
+    } else if (tag === "assistant" || tag === "user") {
+      measure(m.message?.usage, m.message?.id, true);
+      const blocks = Array.isArray(m.message?.content) ? m.message.content : [];
+      const used = blocks.filter((b) =>
+        /^(tool_use|server_tool_use|mcp_tool_use)$/.test(b.type),
+      );
+      for (const b of used) tool(b.id);
+      const isTool =
+        used.length || blocks.some((b) => /tool_result$/.test(b.type));
+      kind = isTool ? "tool" : "message";
+      title =
+        used.map((b) => b.name).join(", ") || (isTool ? "Tool result" : tag);
+    } else if (m.step_update) {
+      const step = m.step_update;
+      if (/thinking|reasoning/.test(step.step_type)) return;
+      measure(step.usage, step.step_index);
+      kind = step.step_type === "tool" ? "tool" : "message";
+      title = step.tool_name || step.step_type;
+      if (kind === "tool") tool(step.step_index);
+    } else if (tag === "result") {
+      measure(
+        m.result?.usage || m.usage,
+        null,
+        !config.command && job.harness === "claude",
+      );
+      kind =
+        m.is_error || (m.result?.status && m.result.status !== "SUCCESS")
+          ? "error"
+          : "handoff";
+    } else if (tag === "tool_call" || tag === "tool_result") {
+      kind = "tool";
+      title = m.name || tag;
+      if (tag === "tool_call") tool(m.id);
+    } else if (tag === "usage") {
+      measure(m.usage, null);
+      kind = "usage";
+    } else if (tag === "error" || tag === "turn.failed") kind = "error";
+    else if (tag === "message" || m.summary) kind = "message";
+    if (
+      toolCalls === null &&
+      !config.command &&
+      ["thread.started", "system", "init", "turn.completed", "result"].includes(
+        tag,
+      )
+    )
+      toolCalls = 0;
+    await record(kind, title, m);
+  }
+  const timer = setInterval(() => {
+    flush().catch(() => {});
+  }, 2000);
+  return {
+    record,
+    observe,
+    measure,
+    async close() {
+      clearInterval(timer);
+      await flush();
+    },
+  };
+}
+
+async function execute(job, trace) {
   if (
     !capabilities.some(
       (c) =>
@@ -421,75 +648,128 @@ async function execute(job) {
     }
     const agyStream = !config.command && job.harness === "agy";
     const task = prompt(job);
-    const requestFile = join(dir, "request.txt"),
-      outputFile = join(dir, "response.txt");
+    await trace.record("request", "Role instructions", job.role.prompt);
+    await trace.record("request", "Task sent to provider", task);
+    const requestFile = join(dir, "request.txt");
     const inputText = agyStream
       ? JSON.stringify({ event: "user", message: { content: task } }) + "\n"
       : task;
     await writeFile(requestFile, inputText, { mode: 0o600 });
-    const input = await open(requestFile, "r"),
-      output = await open(outputFile, "w", 0o600);
+    const input = await open(requestFile, "r");
+    let raw = "",
+      failure;
     try {
-      await new Promise((resolve, reject) => {
-        const child = spawn(cmd, args, {
-          cwd: process.cwd(),
-          env,
-          shell: false,
-          stdio: [input.fd, output.fd, "inherit"],
-        });
-        active = child;
-        const timer = setTimeout(() => {
-          child.kill("SIGTERM");
-          reject(
-            Error("The configured agent exceeded its 45-minute run limit."),
-          );
-        }, 45 * 60000);
-        child.on("error", (e) => {
-          clearTimeout(timer);
-          active = null;
-          reject(e);
-        });
-        child.on("close", (code) => {
-          clearTimeout(timer);
-          active = null;
-          code === 0
-            ? resolve()
-            : reject(
-                Error(
-                  "The " +
-                    job.harness +
-                    " process exited with code " +
-                    code +
-                    ".",
-                ),
-              );
-        });
+      const child = spawn(cmd, args, {
+        cwd: process.cwd(),
+        env,
+        shell: false,
+        stdio: [input.fd, "pipe", "pipe"],
       });
+      let forceStop;
+      stopActive = () => {
+        if (forceStop) return;
+        child.kill("SIGTERM");
+        forceStop = setTimeout(() => child.kill("SIGKILL"), 5000);
+      };
+      const exited = new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", (code) => resolve(code));
+      });
+      const timer = setTimeout(() => {
+        failure = "The configured agent exceeded its 45-minute run limit.";
+        stopActive();
+      }, 45 * 60000);
+      const readLines = async (stream, consume) => {
+        try {
+          for await (const line of createInterface({
+            input: stream,
+            crlfDelay: Infinity,
+          }))
+            await consume(line);
+        } catch (e) {
+          stopActive();
+          throw e;
+        }
+      };
+      try {
+        const results = await Promise.allSettled([
+          exited,
+          readLines(child.stdout, async (line) => {
+            if (config.command) {
+              raw += line + "\n";
+              return;
+            }
+            if (!line.trim()) return;
+            let m;
+            try {
+              m = JSON.parse(line);
+            } catch {
+              await trace.record("message", "Provider output", line);
+              if (!useFile) raw += line + "\n";
+              return;
+            }
+            await trace.observe(m);
+            if (m.event === "result") {
+              raw = m.result?.response || "";
+              if (m.result?.status !== "SUCCESS")
+                failure = m.result?.error || "agy did not complete the task.";
+            } else if (m.type === "result") {
+              raw = m.result || "";
+              if (m.is_error)
+                failure =
+                  (typeof raw === "string" && raw) ||
+                  "Claude reported an error.";
+            } else if (m.summary) raw = line;
+          }),
+          readLines(child.stderr, (line) =>
+            trace.record("error", "Provider diagnostic", line),
+          ),
+        ]);
+        const rejected = results.find((r) => r.status === "rejected");
+        if (rejected) throw rejected.reason;
+        if (results[0].value !== 0) {
+          failure ||=
+            "The " +
+            job.harness +
+            " process exited with code " +
+            results[0].value +
+            ".";
+        }
+      } finally {
+        clearTimeout(timer);
+        clearTimeout(forceStop);
+        stopActive = null;
+      }
     } finally {
       await input.close();
-      await output.close();
     }
-    let raw = (await readFile(useFile ? lastFile : outputFile, "utf8")).trim();
-    if (agyStream) {
-      const event = raw
-        .split("\n")
-        .map((line) => JSON.parse(line))
-        .findLast((m) => m.event === "result");
-      if (event?.result?.status !== "SUCCESS")
-        throw Error("agy did not complete the task.");
-      raw = event.result.response?.trim();
-    }
+    if (failure && (!config.command || !raw.trim())) throw Error(failure);
+    if (useFile) raw = await readFile(lastFile, "utf8");
+    raw = raw.trim();
     if (!raw) throw Error("The agent returned an empty handoff.");
     const inner = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
     let result;
     try {
       result = JSON.parse(inner);
     } catch {
+      await trace.record("message", "Provider response", raw);
       result = { summary: raw.slice(0, 11000) };
     }
-    if (!result || typeof result.summary !== "string" || !result.summary.trim())
+    if (config.command && result) {
+      for (const item of Array.isArray(result.trace) ? result.trace : [])
+        await trace.observe(item);
+      trace.measure(result.usage, null);
+    }
+    const { trace: adapterTrace, ...handoff } = result || {};
+    await trace.record(
+      failure ? "error" : "handoff",
+      failure ? "Adapter output" : "Agent handoff",
+      handoff,
+    );
+    if (failure) throw Error(failure);
+    if (typeof handoff.summary !== "string" || !handoff.summary.trim())
       throw Error("The agent handoff needs a summary.");
-    return result;
+    return handoff;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -552,6 +832,7 @@ async function processJob(job) {
       job.role.name +
       ".",
   );
+  const trace = sessionTrace(job);
   let maintaining = false,
     lost = false;
   const heartbeat = setInterval(async () => {
@@ -562,7 +843,7 @@ async function processJob(job) {
     } catch (e) {
       if (e.status && e.status < 500) {
         lost = true;
-        active?.kill("SIGTERM");
+        stopActive?.();
       }
       console.error(e.message);
     } finally {
@@ -580,7 +861,8 @@ async function processJob(job) {
           job.role.thinking.toLowerCase() +
           " thinking.",
       });
-    const result = await execute(job);
+    const result = await execute(job, trace);
+    await trace.close();
     if (lost) throw Error("Run cancelled or lease expired.");
     if (job.kind !== "brief" && result.chiefRequest)
       await report("consult", { body: result.chiefRequest });
@@ -599,6 +881,8 @@ async function processJob(job) {
     console.log("Handoff saved.");
   } catch (e) {
     console.error(e.message);
+    await trace.record("error", "Run stopped", e.message).catch(() => {});
+    await trace.close().catch((err) => console.error(err.message));
     if (!lost)
       await report("failed", { summary: "Runner stopped: " + e.message }).catch(
         (err) => console.error(err.message),

@@ -16,6 +16,8 @@ import {
 import { handleApi } from "../src/server.js";
 import { modelChoices } from "../public/capabilities.js";
 import { renderPage } from "../src/page.js";
+import { issueLifecycle } from "../src/lifecycle.js";
+import { lifecycleView } from "../public/lifecycle.js";
 import { boardModel, defaultView } from "../public/model.js";
 import { createWorkspaceViews } from "../public/views.js";
 
@@ -525,10 +527,64 @@ test("pair, claim, consult, complete and revoke through the runner HTTP contract
   const jobs = [first.result, second.result].filter(Boolean);
   assert.equal(jobs.length, 1);
   const [job] = jobs;
+  const tracePath = "/api/issues/plt-33/sessions/" + job.sessionId + "/trace";
+  const trace = {
+    id: job.id,
+    lease: job.lease,
+    sessionId: job.sessionId,
+    page: 0,
+    entries: [
+      {
+        kind: "tool",
+        at: Date.now(),
+        title: "Run checks",
+        text: "trace-only <payload> " + conn.token + " " + job.lease,
+      },
+    ],
+    usage: { input: 8, output: 3, total: 11 },
+    toolCalls: 1,
+  };
   const other = await request("/api/connections", {
     kind: "local",
     operationId: crypto.randomUUID(),
   });
+  assert.equal((await runCall("trace", trace, other.token)).status, 400);
+  assert.equal((await runCall("trace", { ...trace, page: 2 })).status, 409);
+  const duplicates = await Promise.all([
+    runCall("trace", trace),
+    runCall("trace", trace),
+  ]);
+  assert.ok(duplicates.every((reply) => reply.status === 200));
+  assert.equal(
+    (
+      await runCall("trace", {
+        ...trace,
+        entries: [{ ...trace.entries[0], text: "different" }],
+      })
+    ).status,
+    409,
+  );
+  assert.equal((await runCall("trace", { ...trace, page: 1 })).status, 200);
+  assert.equal(
+    (await handleApi(new Request(base + tracePath), { storage, user: null })).status,
+    401,
+  );
+  assert.equal(
+    (await request(tracePath.replace("plt-33", "plt-28"))).status,
+    404,
+  );
+  assert.equal((await request(tracePath + "?page=2")).status, 404);
+  const page = await request(tracePath);
+  assert.equal(page.pages, 2);
+  assert.equal(
+    page.entries[0].text,
+    "trace-only <payload> [redacted] [redacted]",
+  );
+  assert.ok(
+    !JSON.stringify((await request("/api/workspace")).state).includes(
+      "trace-only",
+    ),
+  );
   assert.equal(
     (
       await runCall(
@@ -598,6 +654,23 @@ test("pair, claim, consult, complete and revoke through the runner HTTP contract
     operationId: crypto.randomUUID(),
   });
   assert.equal((await runCall("claim", {})).status, 401);
+  const lifecycle = await request("/api/issues/plt-33/lifecycle");
+  const run = lifecycle.jobs.find((j) => j.id === job.id);
+  const saved = run.sessions[0];
+  assert.equal(saved.status, "completed");
+  assert.deepEqual(saved.usage, trace.usage);
+  assert.equal(saved.toolCalls, 1);
+  assert.equal(saved.pages, 2);
+  assert.deepEqual(saved.toolPages, [0, 1]);
+  assert.ok(saved.activity.some((a) => a.artifactId === mockup.id));
+  assert.ok(saved.activity.some((a) => a.messageId));
+  const html = lifecycleView({
+    lifecycle,
+    trace: { id: saved.id, page: 0, data: page },
+  });
+  assert.match(html, /11 recorded tokens/);
+  assert.match(html, /trace-only &lt;payload&gt;/);
+  assert.doesNotMatch(JSON.stringify(lifecycle), /"lease"|"chunks"|trace-only/);
 });
 
 test("the downloadable bridge invokes a CLI adapter and publishes its handoff", async () => {
@@ -611,7 +684,7 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
       `import {writeFile} from "node:fs/promises";
       const reports=[];globalThis.fetch=async(url,opts)=>{if(opts.headers.Authorization!=="Bearer test-scope"||opts.headers["OAI-Sites-Authorization"])throw Error("Unexpected authorization headers");
       const body=opts.body instanceof FormData?{type:"artifact",name:opts.body.get("file").name}:JSON.parse(opts.body);let result=true;
-      if(new URL(url).pathname.endsWith("/claim"))result={id:"run1",lease:"lease1",issue:{id:"i1",key:"TEST-001",title:"Validate adapter"},harness:"agy",role:{id:"adapter",name:"Adapter",model:"configured-test-model",thinking:"high",prompt:"Validate the adapter."},routes:[],siblings:[]};
+      if(new URL(url).pathname.endsWith("/claim"))result={id:"run1",sessionId:"custom-attempt",lease:"lease1",issue:{id:"i1",key:"TEST-001",title:"Validate adapter"},harness:"agy",role:{id:"adapter",name:"Adapter",model:"configured-test-model",thinking:"high",prompt:"Validate the adapter."},routes:[],siblings:[]};
       else {reports.push(body);await writeFile(process.env.REPORT_FILE,JSON.stringify(reports));}
       return Response.json({result});};`,
     );
@@ -624,7 +697,8 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
       }
       if (!input.includes("TEST-001")) throw Error("Missing issue");
       await writeFile("preview.png",Buffer.from([137,80,78,71,13,10,26,10]));
-      console.log(JSON.stringify({summary:"Adapter verified",artifacts:[{name:"result.md",body:"Passed"},{name:"preview.png",path:"preview.png"}]}));`,
+      console.log(JSON.stringify({summary:"Adapter verified",usage:{input_tokens:17,output_tokens:4},
+        trace:[{type:"tool_call",id:"read-1",name:"read"},{type:"tool_result",id:"read-1",output:"passed"}],artifacts:[{name:"result.md",body:"Passed"},{name:"preview.png",path:"preview.png"}]}));`,
     );
     const run = promisify(execFile);
     for (const prefix of ["BITBAY_", "FOUNDRY_"]) {
@@ -660,6 +734,9 @@ test("the downloadable bridge invokes a CLI adapter and publishes its handoff", 
         stderr + " " + reports.at(-1).summary,
       );
       assert.equal(reports.at(-1).summary, "Adapter verified");
+      const telemetry = reports.find((r) => r.entries?.some((e) => e.kind === "tool"));
+      assert.equal(telemetry.usage.total, 21);
+      assert.equal(telemetry.toolCalls, 1);
       assert.ok(
         reports.some(
           (report) =>
@@ -1033,31 +1110,49 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
   if (harness === "claude" && process.env.CLAUDE_CODE_EFFORT_LEVEL) throw Error("Inherited effort overrides the selected role");
   writeFileSync("invocation.json", JSON.stringify({harness, args, input}));
   const output = JSON.stringify({summary: "Done"});
-  if (harness === "codex") writeFileSync(args[args.indexOf("--output-last-message")+1], output);
-  else if (harness === "agy") emit({event:"result",result:{status:"SUCCESS",response:output}});
-  else console.log(output);
+  if (harness === "codex") {
+    if (!args.includes("--json")) throw Error("Expected JSON event stream");
+    emit({type:"thread.started",thread_id:"thread-1"});
+    emit({type:"item.started",item:{id:"cmd-1",type:"command_execution",command:"npm test"}});
+    emit({type:"item.completed",item:{id:"cmd-1",type:"command_execution",command:"npm test",
+      aggregated_output:"checked".repeat(14000)+"last output line",api_key:"test-private-key"}});
+    emit({type:"turn.completed",usage:{input_tokens:18,cached_input_tokens:3,output_tokens:5}});
+    if (process.env.TEST_FAIL_AFTER_TOOLS === "yes") process.exitCode = 1;
+    else writeFileSync(args[args.indexOf("--output-last-message")+1], output);
+  } else if (harness === "agy") {
+    for (const state of ["ACTIVE","DONE"])
+      emit({event:"step_update",step_update:{step_type:"tool",tool_name:"run_command",step_index:2,state}});
+    emit({event:"result",result:{status:"SUCCESS",response:output,usage:{input_tokens:18,output_tokens:5,cache_read_tokens:3,total_tokens:23}}});
+  } else {
+    if (args[args.indexOf("--output-format")+1] !== "stream-json") throw Error("Expected JSON event stream");
+    emit({type:"assistant",message:{id:"message-1",content:[{type:"tool_use",id:"tool-1",name:"Read",input:{file_path:"README.md"}}]}});
+    emit({type:"user",message:{content:[{type:"tool_result",tool_use_id:"tool-1",content:"test output"}]}});
+    emit({type:"result",result:output,usage:{input_tokens:15,cache_read_input_tokens:3,output_tokens:5}});
+  }
 }`;
   try {
     for (const harness of ["codex", "claude", "agy"])
       await writeFile(join(dir, harness), script, { mode: 0o755 });
     await writeFile(
       hook,
-      `import { writeFileSync } from "node:fs";
+      `import { writeFileSync, appendFileSync } from "node:fs";
       globalThis.fetch = async (url, opts) => {
         const body = JSON.parse(opts.body);
         if (url.pathname.endsWith("/claim")) {
           writeFileSync("catalog.json", JSON.stringify(body.capabilities));
           if (process.env.TEST_SIGNED_OUT) return Response.json({result: null});
-          return Response.json({result:{id:"job",lease:"private-lease",harness:process.env.TEST_HARNESS,
+          return Response.json({result:{id:"job",sessionId:"attempt",lease:"private-lease",harness:process.env.TEST_HARNESS,
             role:{id:"role",name:"Role",model:process.env.TEST_MODEL,thinking:process.env.TEST_EFFORT,
               prompt:"Review the release."},issue:{key:"TEST-42"}}});
         }
-        writeFileSync("last-report.json", JSON.stringify(body));
+        if (url.pathname.endsWith("/trace")) appendFileSync("trace-pages.jsonl", JSON.stringify(body)+"\\n");
+        else writeFileSync("last-report.json", JSON.stringify(body));
         return Response.json({result:true});
       };`,
     );
-    for (const [harness, model, thinking, cliModel] of [
+    for (const [harness, model, thinking, cliModel, fail] of [
       ["codex", "compiler", "xhigh", "compiler"],
+      ["codex", "compiler", "xhigh", "compiler", true],
       ["claude", "reviewer", "max", "reviewer"],
       ["claude", "reviewer-v2", "max", "reviewer-v2"],
       ["claude", "fixed", "default", "fixed"],
@@ -1066,6 +1161,7 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
       ["agy", "design", "max", null],
     ]) {
       await rm(join(dir, "invocation.json"), { force: true });
+      await rm(join(dir, "trace-pages.jsonl"), { force: true });
       await promisify(execFile)(
         process.execPath,
         ["--import", hook, resolve("public/bitbay-runner.mjs")],
@@ -1079,6 +1175,7 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
             BITBAY_ONCE: "1",
             CLAUDE_CODE_EFFORT_LEVEL: "low",
             TEST_HARNESS: harness,
+            TEST_FAIL_AFTER_TOOLS: fail ? "yes" : "no",
             TEST_MODEL: model,
             TEST_EFFORT: thinking,
           },
@@ -1103,7 +1200,36 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
             m.efforts.includes(thinking),
         ),
       );
-      assert.equal(report.type, "complete", report.summary);
+      assert.equal(report.type, fail ? "failed" : "complete", report.summary);
+      const pages = (await readFile(join(dir, "trace-pages.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.equal(pages.at(-1).usage.total, 23);
+      assert.equal(pages.at(-1).usage.input, 18);
+      assert.equal(pages.at(-1).usage.output, 5);
+      assert.equal(pages.at(-1).toolCalls, 1);
+      if (harness === "codex") assert.equal(pages.at(-1).providerSessionId, "thread-1");
+      assert.deepEqual(
+        pages.map((p) => p.page),
+        pages.map((_, i) => i),
+      );
+      const entries = pages.flatMap((p) => p.entries);
+      assert.ok(entries.some((e) => e.kind === "tool"));
+      assert.doesNotMatch(
+        JSON.stringify(entries),
+        /private-lease|test-private-key|test-local-provider/,
+      );
+      if (harness === "codex") {
+        assert.ok(pages.length > 1);
+        assert.match(
+          entries
+            .filter((e) => e.kind === "tool")
+            .map((e) => e.text)
+            .join(""),
+          /last output line/,
+        );
+      }
       const invocation = JSON.parse(
         await readFile(join(dir, "invocation.json")),
       );
@@ -1177,5 +1303,157 @@ test("switching back to the built-in planner answers pending briefings and recov
   assert.match(
     s.chats.find((m) => m.id === interrupted.messageId).body,
     /open issues/,
+  );
+});
+
+test("an edited CoS proposal keeps its request, planning session, stages and every attempt after completion", () => {
+  const s = connectedWorkspace(),
+    provider = s.credentials[0];
+  domain(s, {
+    ...s.roles[0],
+    type: "role.save",
+    harness: "claude",
+    model: "sonnet",
+    thinking: "high",
+  });
+  const intent = "Explain the cost of a release before approval";
+  const messageId = domain(s, {
+    type: "chief.chat",
+    projectId: "platform",
+    body: intent,
+  });
+  const planning = claimJob(s, provider);
+  reportJob(s, provider, {
+    ...planning,
+    type: "complete",
+    summary: "Surface the estimate at review.",
+    proposals: [
+      {
+        title: "Estimate release cost",
+        description: "Include provider usage.",
+        stepId: "build",
+      },
+    ],
+  });
+  const reply = s.chats.find((m) => m.id === messageId);
+  const proposal = reply.proposals[0];
+  const [id] = domain(s, {
+    type: "chief.approve",
+    messageId,
+    ids: [proposal.id],
+    edits: {
+      [proposal.id]: {
+        title: "Show estimated release cost",
+        description: "Display on the review screen.",
+      },
+    },
+  });
+  const issue = s.issues.find((i) => i.id === id);
+  domain(s, {
+    type: "issue.edit",
+    issueId: id,
+    title: "Final release estimate",
+    description: "Revised",
+  });
+  const jobId = domain(s, { type: "job.queue", issueId: id, roleId: "codex" });
+  const first = claimJob(s, provider);
+  assert.equal(first.lineage[0].intent, intent);
+  s.jobs.find((j) => j.id === jobId).expires = Date.now() - 1;
+  const retry = claimJob(s, provider);
+  assert.notEqual(retry.sessionId, first.sessionId);
+  assert.throws(
+    () => reportJob(s, provider, { ...first, type: "update", body: "stale" }),
+    /no longer holds/,
+  );
+  reportJob(s, provider, {
+    ...retry,
+    type: "complete",
+    summary: "Added and verified the estimate.",
+    nextStep: "review",
+    followups: [{ title: "Expand the cost breakdown", stepId: "build" }],
+  });
+  const child = s.issues.find((i) => i.parentId === id);
+  const project = s.projects[0];
+  const steps = structuredClone(project.steps);
+  steps.find((st) => st.id === "build").name = "Implementation";
+  domain(s, { type: "workflow.save", projectId: project.id, steps });
+  const role = s.roles.find((r) => r.id === "codex");
+  domain(s, { ...role, type: "role.save", name: "Release engineer" });
+  domain(s, { type: "issue.done", issueId: id, done: true });
+  domain(s, { type: "issue.done", issueId: id, done: false });
+  domain(s, { type: "issue.done", issueId: id, done: true });
+  s.events = []; // The rolling board feed is no longer the source of this history.
+  const reloaded = upgradeWorkspace(JSON.parse(JSON.stringify(s)));
+  const history = issueLifecycle(
+    reloaded,
+    reloaded.issues.find((i) => i.id === id),
+  );
+  assert.equal(history.origin.request.body, intent);
+  assert.equal(history.origin.proposal.id, proposal.id);
+  assert.equal(history.origin.proposal.title, "Estimate release cost");
+  assert.equal(history.origin.title, "Show estimated release cost");
+  assert.equal(history.origin.actor.name, user.name);
+  assert.equal(history.origin.briefing.planner.model, "sonnet");
+  assert.deepEqual(
+    history.jobs.map((j) => j.id),
+    [planning.id, jobId],
+  );
+  const sessions = history.jobs[1].sessions;
+  assert.deepEqual(
+    sessions.map((a) => a.status),
+    ["interrupted", "completed"],
+  );
+  assert.ok(
+    sessions.every(
+      (a) => a.role.name === "Software engineer" && a.stage.name === "Build",
+    ),
+  );
+  assert.equal(sessions[1].summary, "Added and verified the estimate.");
+  assert.deepEqual(
+    history.history.map((e) => e.label),
+    [
+      "Issue created",
+      "Stage handoff",
+      "Issue completed",
+      "Issue reopened",
+      "Issue completed",
+    ],
+  );
+  const childHistory = issueLifecycle(s, child);
+  assert.equal(childHistory.origin.sourceSessionId, retry.sessionId);
+  assert.equal(childHistory.ancestors[0].intent, intent);
+  assert.equal(childHistory.jobs[0].id, jobId);
+  const childJob = domain(s, {
+    type: "job.queue",
+    issueId: child.id,
+    roleId: "codex",
+  });
+  claimJob(s, provider);
+  domain(s, { type: "job.cancel", id: childJob });
+  assert.equal(
+    issueLifecycle(s, child).jobs.at(-1).sessions[0].status,
+    "cancelled",
+  );
+  const detached = structuredClone(s);
+  detached.chats = [];
+  const independent = issueLifecycle(detached, detached.issues.find((i) => i.id === id));
+  assert.equal(independent.origin.request.body, intent);
+  assert.equal(independent.origin.briefing.body, "Surface the estimate at review.");
+  assert.equal(independent.origin.hasThread, false);
+  assert.equal(independent.jobs[0].id, planning.id);
+  const historical = structuredClone(s);
+  const old = historical.issues.find((i) => i.id === issue.id);
+  delete old.origin;
+  delete old.history;
+  delete historical.chats.find((m) => m.id === messageId).requestId;
+  assert.equal(issueLifecycle(historical, old).origin.request.body, intent);
+  const seed = issueLifecycle(
+    s,
+    s.issues.find((i) => i.id === "plt-32"),
+  );
+  assert.equal(seed.origin.kind, "historical");
+  assert.match(
+    lifecycleView({ lifecycle: seed }),
+    /original request was not recorded/,
   );
 });

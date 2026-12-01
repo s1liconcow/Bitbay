@@ -24,15 +24,27 @@ save("device", memberKey);
 const boot = document.getElementById("bitbay-state");
 const snapshot = boot ? JSON.parse(boot.textContent) : {};
 const initialView = defaultView(snapshot.state || null, snapshot.user || null);
+export function issueRoute(params, state) {
+  const id = params.get("issue");
+  if (!id) return null;
+  const tab = params.get("tab");
+  return {
+    type: "detail",
+    id,
+    tab: ["activity", "lifecycle", "artifacts", "related"].includes(tab)
+      ? tab
+      : state?.issues.find((i) => i.id === id)?.done
+        ? "lifecycle"
+        : "activity",
+  };
+}
 export const ui = {
   ...initialView,
   projectId: initial.get("project") || stored("project", "platform"),
   page: initial.get("view") || "board",
   queueStep: initial.get("step") || "",
   mode: stored("board-mode", "board"),
-  dialog: initial.get("issue")
-    ? { type: "detail", id: initial.get("issue"), tab: "activity" }
-    : null,
+  dialog: issueRoute(initial, snapshot.state),
   menu: null,
   sidebar: false,
   search: "",
@@ -68,7 +80,10 @@ export function toast(msg, error = false) {
 export function route(replace = false) {
   const q = new URLSearchParams({ project: ui.projectId, view: ui.page });
   if (ui.page === "runs" && ui.queueStep) q.set("step", ui.queueStep);
-  if (ui.dialog?.type === "detail") q.set("issue", ui.dialog.id);
+  if (ui.dialog?.type === "detail") {
+    q.set("issue", ui.dialog.id);
+    q.set("tab", ui.dialog.tab);
+  }
   const path = location.pathname + location.search + "#" + q;
   if (location.hash !== "#" + q)
     history[replace ? "replaceState" : "pushState"](null, "", path);

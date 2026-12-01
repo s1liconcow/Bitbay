@@ -10,6 +10,7 @@ import {
   open,
   close,
   route,
+  issueRoute,
   act,
   call,
   adopt,
@@ -42,7 +43,15 @@ function preserve(node, fn) {
       : null;
   const scroll = node.querySelector("[data-scroll]")?.scrollTop;
   const board = node.querySelector(".board-scroll")?.scrollLeft;
+  const expanded = new Set(
+    Array.from(
+      node.querySelectorAll("details[data-disclosure][open]"),
+      (el) => el.dataset.disclosure,
+    ),
+  );
   fn();
+  for (const el of node.querySelectorAll("details[data-disclosure]"))
+    if (expanded.has(el.dataset.disclosure)) el.open = true;
   if (scroll !== undefined && node.querySelector("[data-scroll]"))
     node.querySelector("[data-scroll]").scrollTop = scroll;
   if (board !== undefined && node.querySelector(".board-scroll"))
@@ -78,6 +87,48 @@ function layers(preserveInputs = false) {
     });
   else overlay.innerHTML = renderDialog();
   menuRender();
+  const d = ui.dialog;
+  if (
+    d?.type === "detail" &&
+    d.tab === "lifecycle" &&
+    ui.s &&
+    !d.lifePending &&
+    d.lifeVersion !== ui.s.version
+  )
+    loadLifecycle(d);
+}
+async function loadLifecycle(d) {
+  d.lifePending = true;
+  d.lifeVersion = ui.s.version;
+  try {
+    d.lifecycle = await call(
+      "/api/issues/" + encodeURIComponent(d.id) + "/lifecycle",
+    );
+    d.lifeError = "";
+  } catch (error) {
+    d.lifeError = error.message;
+  } finally {
+    d.lifePending = false;
+    if (ui.dialog === d && d.tab === "lifecycle") layers(true);
+  }
+}
+async function loadTrace(d, id, page) {
+  const trace = { id, page, tools: d.trace?.id === id && d.trace.tools };
+  d.trace = trace;
+  layers(true);
+  try {
+    trace.data = await call(
+      "/api/issues/" +
+        encodeURIComponent(d.id) +
+        "/sessions/" +
+        encodeURIComponent(id) +
+        "/trace?page=" +
+        page,
+    );
+  } catch (error) {
+    trace.error = error.message;
+  }
+  if (ui.dialog === d && d.trace === trace) layers(true);
 }
 function render(remote = false) {
   preserve(root, () => {
@@ -132,10 +183,13 @@ function showMenu(type, element, id) {
   };
   menuRender();
 }
-function showDetail(id, tab = "activity") {
+function showDetail(id, tab) {
   if (!issue(id)) return;
   const projectChanged = ui.projectId !== issue(id).projectId;
-  open("detail", { id, tab });
+  open("detail", {
+    id,
+    tab: tab || (issue(id).done ? "lifecycle" : "activity"),
+  });
   if (projectChanged) render();
 }
 function workflow(focusId) {
@@ -240,7 +294,43 @@ async function handleAction(el) {
   }
   if (a === "detail-tab") {
     d.tab = id;
+    route(true);
     layers();
+    return;
+  }
+  if (a === "source-issue") {
+    showDetail(id, "lifecycle");
+    return;
+  }
+  if (a === "run-artifact") {
+    open("artifact", { id, issueId: el.dataset.issue, back: d });
+    return;
+  }
+  if (a === "source-brief") {
+    open("chief", { back: d });
+    requestAnimationFrame(() =>
+      overlay
+        .querySelector('[data-message-id="' + CSS.escape(id) + '"]')
+        ?.scrollIntoView({ block: "center" }),
+    );
+    return;
+  }
+  if (a === "life-retry") {
+    d.lifeVersion = null;
+    layers(true);
+    return;
+  }
+  if (a === "trace-open") {
+    await loadTrace(d, id, 0);
+    return;
+  }
+  if (a === "trace-page") {
+    await loadTrace(d, d.trace.id, Number(id));
+    return;
+  }
+  if (a === "trace-close") {
+    d.trace = null;
+    layers(true);
     return;
   }
   if (a === "edit-issue") {
@@ -264,8 +354,13 @@ async function handleAction(el) {
     const i = issue(d.id);
     await act(
       { type: "issue.done", issueId: i.id, done: !i.done },
-      { msg: i.done ? "Issue reopened" : "Issue completed" },
+      { msg: i.done ? "Issue reopened" : "Issue completed", render: false },
     );
+    if (!i.done && ui.dialog === d) {
+      d.tab = "lifecycle";
+      route(true);
+    }
+    render();
     return;
   }
   if (a === "attach") {
@@ -678,6 +773,29 @@ document.addEventListener("input", (event) => {
 document.addEventListener("change", (event) => {
   const t = event.target,
     d = ui.dialog;
+  if (t.hasAttribute("data-life-filter")) {
+    d.lifeFilter = t.value;
+    layers(true);
+    return;
+  }
+  if (t.hasAttribute("data-trace-tools") && d?.trace) {
+    d.trace.tools = t.checked;
+    const session = d.lifecycle.jobs
+      .flatMap((j) => j.sessions)
+      .find((s) => s.id === d.trace.id);
+    if (
+      t.checked &&
+      session?.toolPages?.length &&
+      !session.toolPages.includes(d.trace.page)
+    ) {
+      loadTrace(
+        d,
+        session.id,
+        session.toolPages.find((p) => p > d.trace.page) ?? session.toolPages[0],
+      );
+    } else layers(true);
+    return;
+  }
   if (t.dataset.filter) {
     ui.filters[t.dataset.filter] = t.value;
     render();
@@ -856,9 +974,7 @@ window.addEventListener("popstate", () => {
   ui.page = q.get("view") || "board";
   ui.queueStep = q.get("step") || "";
   ui.dialog =
-    q.get("issue") && issue(q.get("issue"))
-      ? { type: "detail", id: q.get("issue"), tab: "activity" }
-      : null;
+    q.get("issue") && issue(q.get("issue")) ? issueRoute(q, ui.s) : null;
   ui.menu = null;
   render();
 });

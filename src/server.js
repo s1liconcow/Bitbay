@@ -1,4 +1,5 @@
 import { createInitialState, upgradeWorkspace } from "./seed.js";
+import { issueLifecycle, issueSessions } from "./lifecycle.js";
 import {
   applyCommand,
   claimJob,
@@ -79,8 +80,15 @@ function sameOrigin(request) {
 async function bodyOf(request, max = 150000) {
   if (Number(request.headers.get("Content-Length") || 0) > max)
     throw new Problem("This request is too large.", 413);
-  const text = await request.text();
-  if (text.length > max) throw new Problem("This request is too large.", 413);
+  const decoder = new TextDecoder();
+  let size = 0,
+    text = "";
+  for await (const chunk of request.body || []) {
+    size += chunk.byteLength;
+    if (size > max) throw new Problem("This request is too large.", 413);
+    text += decoder.decode(chunk, { stream: true });
+  }
+  text += decoder.decode();
   try {
     const data = JSON.parse(text);
     if (data && typeof data === "object" && !Array.isArray(data)) return data;
@@ -94,6 +102,100 @@ async function digest(value) {
     ),
     (i) => i.toString(16).padStart(2, "0"),
   ).join("");
+}
+// The workspace holds the ordered page references. Immutable content-addressed
+// objects let a lost CAS or a retried request safely reuse an already written page.
+async function appendTrace(storage, state, provider, input, token) {
+  const job = requireRunLease(state, provider, input);
+  const session = job.sessions?.at(-1);
+  if (!session || input.sessionId !== session.id)
+    throw new Problem("This trace belongs to a different attempt.", 409);
+  if (
+    !Number.isSafeInteger(input.page) ||
+    input.page < 0 ||
+    input.page > session.chunks.length
+  )
+    throw new Problem("Trace pages must arrive in order.", 409);
+  if (
+    !Array.isArray(input.entries) ||
+    !input.entries.length ||
+    input.entries.length > 100
+  )
+    throw new Problem("A trace page requires between one and 100 entries.");
+  const hide = (text) => {
+    for (const secret of [token, input.lease])
+      if (secret) text = text.replaceAll(secret, "[redacted]");
+    return text.replace(/\b(Bearer|Basic)\s+[\w.\-+/=]+/gi, "$1 [redacted]");
+  };
+  const entries = input.entries.map((entry) => {
+    if (
+      !entry ||
+      ![
+        "request",
+        "message",
+        "tool",
+        "usage",
+        "session",
+        "error",
+        "handoff",
+      ].includes(entry.kind) ||
+      typeof entry.text !== "string" ||
+      typeof entry.title !== "string" ||
+      !Number.isSafeInteger(entry.at) ||
+      entry.at < 0 ||
+      entry.at > 8640000000000000
+    )
+      throw new Problem("Invalid trace entry.");
+    return {
+      kind: entry.kind,
+      at: entry.at,
+      title: hide(clean(entry.title, 160)),
+      text: hide(entry.text),
+    };
+  });
+  const count = (value) => {
+    if (!Number.isSafeInteger(value) || value < 0)
+      throw new Problem("Invalid session count.");
+    return value;
+  };
+  const usage = {};
+  for (const field of [
+    "input",
+    "output",
+    "cached",
+    "cacheWrite",
+    "thinking",
+    "total",
+  ])
+    if (input.usage?.[field] != null) usage[field] = count(input.usage[field]);
+  const toolCalls = input.toolCalls == null ? null : count(input.toolCalls);
+  const value = JSON.stringify({ entries });
+  const key = "traces/" + session.id + "/" + (await digest(value));
+  if (input.page < session.chunks.length) {
+    if (session.chunks[input.page] !== key)
+      throw new Problem("Trace page already recorded.", 409);
+    return true;
+  }
+  const written = await storage.put(key, value, {
+    ifNoneMatch: "*",
+    contentType: "application/json",
+  });
+  if (!written) {
+    const existing = await storage.get(key);
+    if (!existing)
+      throw new Problem("Trace storage is busy. Please retry.", 503);
+    await existing.body?.cancel?.();
+  }
+  session.chunks.push(key);
+  if (entries.some((e) => e.kind === "tool"))
+    (session.toolPages ??= []).push(input.page);
+  if (typeof input.providerSessionId === "string" && !session.providerSessionId)
+    session.providerSessionId = hide(clean(input.providerSessionId, 200));
+  if (Object.keys(usage).length) session.usage = usage;
+  if (toolCalls !== null) session.toolCalls = toolCalls;
+  job.expires = Date.now() + 120000;
+  provider.lastSeen = Date.now();
+  return true;
 }
 const safeTypes = new Set([
   "image/png",
@@ -198,6 +300,34 @@ export async function handleApi(request, { storage, user }) {
     runnerRequest = method === "POST" && path.startsWith("/api/runner/");
   if (!runnerRequest && !user) return signInResponse();
   try {
+    const historyPath =
+      /^\/api\/issues\/([\w-]+)\/(lifecycle|sessions\/([\w-]+)\/trace)$/.exec(
+        path,
+      );
+    if (historyPath && method === "GET") {
+      const { state } = await readState(storage);
+      const issue = state.issues.find((i) => i.id === historyPath[1]);
+      if (!issue) throw new Problem("Unknown issue.", 404);
+      if (!historyPath[3])
+        return jsonResponse({
+          ...issueLifecycle(state, issue),
+          version: state.version,
+        });
+      const session = issueSessions(state, issue)
+        .flatMap((j) => j.sessions || [])
+        .find((s) => s.id === historyPath[3]);
+      const page = Number(url.searchParams.get("page") || 0);
+      if (!Number.isSafeInteger(page) || page < 0 || !session?.chunks[page])
+        throw new Problem("Trace page could not be found.", 404);
+      const chunk = await storage.get(session.chunks[page]);
+      if (!chunk)
+        throw new Problem("The stored trace page is unavailable.", 503);
+      return jsonResponse({
+        ...(await new Response(chunk.body).json()),
+        page,
+        pages: session.chunks.length,
+      });
+    }
     if (path === "/api/workspace" && method === "GET") {
       const { state } = await readState(storage);
       return jsonResponse({
@@ -254,7 +384,10 @@ export async function handleApi(request, { storage, user }) {
             });
             if (!job.issueId || job.kind === "brief")
               throw new Problem("Attach files to an active issue run.");
-            return { issueId: job.issueId, actor: { id: job.roleId } };
+            return {
+              issueId: job.issueId,
+              actor: { id: job.roleId, sessionId: job.sessions?.at(-1)?.id },
+            };
           },
         );
         return jsonResponse({ result: result.result });
@@ -285,6 +418,8 @@ export async function handleApi(request, { storage, user }) {
           }
           if (path === "/api/runner/report")
             return reportJob(state, provider, input);
+          if (path === "/api/runner/trace")
+            return appendTrace(storage, state, provider, input, token);
           throw new Problem("Unknown runner action.", 404);
         },
       );

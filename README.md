@@ -63,7 +63,7 @@ If you already operate S3 Append Proxy, you can set `BITBAY_S3_ENDPOINT` to its 
 
 ### Move an existing workspace
 
-Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json` and `files/` to the target bucket before starting the new instance. Preserve the object keys, content types, and custom metadata. If the old host manages the bucket, obtain an export of these objects before cutover. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. For returning members, set the account's optional `id` to the matching `members[].id` in the workspace JSON to preserve assignments and attribution. Existing provider tokens are backed by the workspace data. Update `BITBAY_URL` on each provider machine and download the current runner script.
+Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json`, `files/`, and `traces/` to the target bucket before starting the new instance. Preserve the object keys, content types, and custom metadata. If the old host manages the bucket, obtain an export of these objects before cutover. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. For returning members, set the account's optional `id` to the matching `members[].id` in the workspace JSON to preserve assignments and attribution. Existing provider tokens are backed by the workspace data. Update `BITBAY_URL` on each provider machine and download the current runner script.
 
 ## Work with agents
 
@@ -79,9 +79,15 @@ One provider can run tasks for multiple roles. It claims the oldest compatible t
 
 Providers send updates, attach artifacts, create follow-ups, consult the Chief of Staff, and select a permitted handoff. Generated images and PDFs can be attached by repository-relative path, up to 5 MB per file. The provider keeps its access tokens out of child processes.
 
+Open an issue’s **Lifecycle** tab to read the original request, the Chief of Staff’s proposal, who approved it, and the stages and sessions that followed. Completed issues open on this tab. Enable **Display → Completed issues** to find them on the board. Follow-up issues link back to the source issue and show its originating intent.
+
+Each provider attempt keeps its own role, model, machine, outcome, and handoff. **Explore full trace** opens the recorded request, provider events, tool calls and results. Token counts come from provider-reported usage. Earlier issues show the evidence Bitbay retained. Download and restart the current provider script to capture detailed events from future runs.
+
 Existing workspaces keep their roles, assignments, prompts, model selections, and pending work. Download the current provider script to advertise capabilities. Existing role-scoped tokens retain that scope. Create a new provider token to serve the whole roster. The old runner download URL and `FOUNDRY_*` environment names are supported, with `BITBAY_*` taking precedence.
 
 For a custom adapter, set `BITBAY_AGENT_COMMAND` to its executable and optionally set `BITBAY_AGENT_ARGS` to a JSON array of arguments. Set `BITBAY_CAPABILITIES` to the combinations the adapter can run, for example `[{"harness":"agy","model":"my-model","efforts":["low","high"]}]`. The adapter receives the task on standard input and returns a JSON handoff on standard output. Its environment includes `BITBAY_HARNESS`, `BITBAY_MODEL` and `BITBAY_THINKING`.
+
+Custom handoffs can also include a `trace` array of events such as `{"type":"tool_call","id":"call-1","name":"read","input":{"path":"README.md"}}` and `{"type":"tool_result","id":"call-1","output":"…"}`, plus a `usage` object with `input_tokens` and `output_tokens`. Reuse the call ID when reporting the result.
 
 ## Verify and build
 
