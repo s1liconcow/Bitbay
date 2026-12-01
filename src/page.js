@@ -17,6 +17,7 @@ export async function renderPage(template, workspace) {
       "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"),
   );
   return template
+    .replace("<body>", () => snapshot.user?.verified ? `<body data-access="${snapshot.user.role}">` : "<body>")
     .replace("<!--bitbay-board-->", () => shell())
     .replace(
       "<!--bitbay-data-->",

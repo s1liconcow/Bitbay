@@ -13,6 +13,8 @@ npm run dev
 
 Open http://127.0.0.1:4173. Development mode uses `.bitbay/data` on disk and picks up an existing `.sites-runtime/data` directory if present. Set `BITBAY_DATA_DIR` to use a different local directory.
 
+To exercise passkeys locally, set the owner, auth secret, and SMTP settings below, then run `npm run dev -- --auth` and open `http://localhost:4173`. Use a local test mailbox and a separate `BITBAY_DATA_DIR`.
+
 ## Host bitbay
 
 Run bitbay on any Node.js or container host that can reach a private S3-compatible bucket. The bucket can be with a separate provider. Its API must support strongly consistent reads and conditional `PutObject` with both `If-None-Match: *` and `If-Match`. bitbay uses those conditions to preserve concurrent edits and retried handoffs across server instances.
@@ -22,12 +24,15 @@ Run bitbay on any Node.js or container host that can reach a private S3-compatib
 
    ```dotenv
    BITBAY_ORIGIN=https://bitbay.example.com
-   BITBAY_USERS={"ada":{"name":"Ada Torres","password":"REPLACE_WITH_A_RANDOM_PASSWORD"}}
+   BITBAY_OWNER='{"email":"ada@example.com","name":"Ada Torres","id":"user-ada"}'
+   BITBAY_AUTH_SECRET=REPLACE_WITH_AT_LEAST_32_RANDOM_BYTES
+   BITBAY_EMAIL_FROM=access@example.com
+   BITBAY_SMTP_URL=smtps://USER:PASSWORD@smtp.example.com:465
    BITBAY_S3_BUCKET=bitbay-workspace
    AWS_REGION=us-east-1
    ```
 
-   Add an entry to `BITBAY_USERS` for each teammate, with a distinct generated password. Browsers prompt for these accounts using HTTP Basic authentication over HTTPS. All configured accounts can access the shared workspace. Update the secret and restart the app to change access.
+   Generate the auth secret with `openssl rand -hex 32`. The initial owner's email must receive verification codes. The optional `id` links their account to an existing board identity. Bitbay creates the owner once and stores subsequent membership changes in the workspace bucket. Use a verified SMTP sender and percent-encode special characters in SMTP credentials.
 
    The AWS SDK can use a workload role or the standard `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` variables. Set `AWS_SESSION_TOKEN` for temporary credentials. Use these same variables for access keys from other providers.
 
@@ -49,7 +54,7 @@ Run bitbay on any Node.js or container host that can reach a private S3-compatib
      --env-file .env -p 127.0.0.1:4173:4173 bitbay
    ```
 
-4. Route HTTPS for `BITBAY_ORIGIN` to the app port. Forward the `Authorization` header for browser sign-in and provider requests. If your VM runs Caddy, point DNS at the VM and use this configuration.
+4. Route HTTPS for `BITBAY_ORIGIN` to the app port. Forward the `Authorization` header for provider requests. If your VM runs Caddy, point DNS at the VM and use this configuration.
 
    ```caddyfile
    bitbay.example.com {
@@ -57,25 +62,40 @@ Run bitbay on any Node.js or container host that can reach a private S3-compatib
    }
    ```
 
-5. Open the HTTPS URL and sign in. Create an issue and upload a file, then restart bitbay and confirm that both are still available.
+5. Open `/login`, choose **Set up a passkey or recover access**, verify the owner's email address, and create a passkey. Open **Members and access** from the board to invite teammates.
 
 If you already operate S3 Append Proxy, you can set `BITBAY_S3_ENDPOINT` to its native S3 listener. Use the gateway's client credentials and keep reads in live-validation mode with a zero cache TTL. The upstream bucket still supplies the write conditions. [S3 Append Proxy gateway setup](https://github.com/s1liconcow/s3-append-proxy/blob/main/docs/s3-api.md)
 
 ### Deploy on Cloudflare Workers and R2
 
-The `bitbay` Worker serves the UI and API and stores the workspace and artifacts in a private `bitbay-production` R2 bucket. Create that bucket in the deployment account or set the bucket name in `cloudflare.config.ts`. The deployment uses the account's `workers.dev` subdomain.
+The `bitbay` Worker serves the UI and API and stores the workspace, accounts, and artifacts in a private `bitbay-production` R2 bucket. Set the bucket, canonical HTTPS origin, and sender for your account in `cloudflare.config.ts`. The deployed origin is `https://bitbay.dchalloner.workers.dev`. The `EMAIL` binding is restricted to the configured Cloudflare Email Sending address. Enable sending for its domain and verify the required DNS records before the first deploy.
 
 ```sh
 npm ci
 npx cf build
-npx cf deploy
+npx cf deploy --secrets-file .env.cloudflare
 ```
 
-Sign in with `npx cf auth login` before deploying. For the first deploy, use `npx cf deploy --secrets-file .env.cloudflare` and put `BITBAY_USERS` in that file using the same account format shown above. Cloudflare stores it as a Worker secret. [Cloudflare CLI deployment reference](https://developers.cloudflare.com/cf/projects/)
+Sign in with `npx cf auth login` before deploying. Put `BITBAY_OWNER` and `BITBAY_AUTH_SECRET` in the private `.env.cloudflare` file using the same format shown above. Cloudflare stores them as Worker secrets. Open `/login` to enroll the first owner. [Cloudflare CLI deployment reference](https://developers.cloudflare.com/cf/projects/)
+
+### Sign in and manage access
+
+Sign in with a passkey at `/login`. Use **Your account** to add a backup passkey, remove one, or sign out. Adding and removing passkeys requires a sign-in within the last ten minutes. If you lose your passkey, verify your email and create a replacement. Passkeys are tied to the workspace hostname.
+
+In **Members and access**, owners and admins can email invitations and revoke pending links. Invitees must verify the exact recipient address and create a passkey. Invitations expire after seven days and can be accepted once. Role changes and membership removals take effect on the next request.
+
+| Role | Workspace access |
+| --- | --- |
+| Viewer | Read the board, activity, attachments and run traces |
+| Operator | Viewer access, plus edit issues, attach files, use the Chief of Staff and manage runs |
+| Admin | Operator access, plus manage providers, workflows, projects and non-owner members |
+| Owner | Admin access and ownership management |
 
 ### Move an existing workspace
 
-Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json`, `files/`, and `traces/` to the target bucket before starting the new instance. Preserve the object keys, content types, and custom metadata. If the old host manages the bucket, obtain an export of these objects before cutover. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. For returning members, set the account's optional `id` to the matching `members[].id` in the workspace JSON to preserve assignments and attribution. Existing provider tokens are backed by the workspace data. Update `BITBAY_URL` on each provider machine and download the current runner script.
+Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json`, `factory/auth-v1.json` if present, `files/`, and `traces/` to the target bucket. Preserve keys, content types, and custom metadata. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. Existing provider tokens are backed by the workspace data. Update `BITBAY_URL` on each provider machine if the URL changes.
+
+When upgrading from Basic auth, provision `BITBAY_OWNER` before deploying the new version. Set its optional `id` to the matching `members[].id` in the workspace JSON to preserve the owner's assignments and attribution. Invite returning members from **Members and access** and choose **Link previous board identity** to keep their existing IDs. Everyone enrolls a new passkey. Existing passkey users also need to enroll again if you change the workspace hostname.
 
 ## Work with agents
 

@@ -10,10 +10,12 @@
     "dev": "node src/serve.js --dev",
     "start": "node src/serve.js",
     "build": "node scripts/build.mjs",
-    "test": "node --test --test-isolation=none tests/factory.test.mjs"
+    "test": "node --test --test-isolation=none tests/*.test.mjs"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1182.0"
+    "@aws-sdk/client-s3": "^3.1182.0",
+    "@simplewebauthn/server": "14.1.0",
+    "nodemailer": "10.6.2"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.0-rc.7",

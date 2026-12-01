@@ -151,6 +151,7 @@ export async function call(path, body, form = false) {
     method: body ? "POST" : "GET",
     headers: {
       ...headers(),
+      ...(body ? { "X-Bitbay-Request": "1" } : {}),
       ...(body && !form ? { "Content-Type": "application/json" } : {}),
     },
     body: body ? (form ? body : JSON.stringify(body)) : undefined,
@@ -159,6 +160,7 @@ export async function call(path, body, form = false) {
   const data = await res
     .json()
     .catch(() => ({ error: "The workspace did not return a response." }));
+  if (res.status === 401) location.replace("/login" + location.hash);
   if (!res.ok)
     throw new Error(data.error || "The request could not be completed.");
   return data;
@@ -196,6 +198,7 @@ export async function sync(initial = false) {
       "/api/workspace" + (ui.s ? "?after=" + ui.s.version : ""),
     );
     const before = ui.s?.version,
+      previousRole = ui.user?.role,
       wasOnline = ui.online;
     adopt(data);
     if (ui.s && !ui.s.projects.some((p) => p.id === ui.projectId))
@@ -216,6 +219,7 @@ export async function sync(initial = false) {
     if (
       initial ||
       before !== ui.s?.version ||
+      previousRole !== ui.user?.role ||
       !wasOnline ||
       presence !== lastPresence
     )

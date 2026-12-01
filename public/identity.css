@@ -1,0 +1,164 @@
+[data-screen] {
+  height: auto;
+  min-height: 100vh;
+  overflow: auto;
+}
+.identity-layout {
+  width: min(100% - 36px, 800px);
+  margin: 0 auto;
+  padding: clamp(24px, 6vw, 64px) 0;
+}
+[data-screen="login"] .identity-layout,
+[data-screen="invite"] .identity-layout,
+[data-screen="account"] .identity-layout {
+  max-width: 490px;
+}
+.identity-header,
+.identity-header nav,
+.identity-copy,
+.identity-row,
+.identity-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.identity-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+.identity-header img {
+  display: block;
+  height: auto;
+}
+.identity-header nav {
+  flex-wrap: wrap;
+}
+.identity-header a,
+.identity-text-button {
+  color: var(--muted);
+}
+.identity-header a:hover,
+.identity-text-button:hover {
+  color: var(--text);
+}
+.identity-panel {
+  padding: clamp(18px, 4vw, 36px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.identity-panel h1 {
+  margin: 0 0 10px;
+  font-size: clamp(24px, 5vw, 33px);
+  letter-spacing: -0.025em;
+}
+.identity-panel h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+.identity-panel p,
+.identity-panel dd,
+.identity-row small {
+  color: var(--muted);
+  line-height: 1.5;
+}
+.identity-panel p {
+  margin: 0 0 16px;
+}
+.identity-panel .field {
+  margin: 0 0 12px;
+}
+.identity-panel [hidden],
+.identity-header [hidden] {
+  display: none !important;
+}
+.identity-text-button {
+  display: block;
+  padding: 0;
+  margin: 14px 0 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#email-form,
+#code-form,
+#enroll {
+  margin-top: 18px;
+}
+.identity-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.identity-section {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.identity-section summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.identity-list {
+  margin-bottom: 12px;
+}
+.identity-row {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+.identity-row + .identity-row {
+  border-top: 1px solid var(--line);
+}
+.identity-row strong,
+.identity-row small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.identity-row-actions {
+  flex-wrap: wrap;
+}
+.identity-copy {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.identity-copy input {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.identity-invite {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 12px;
+  justify-items: start;
+}
+.identity-invite .field {
+  width: 100%;
+}
+.identity-status {
+  min-height: 1.5em;
+  margin: 12px 0;
+  color: var(--muted);
+}
+.identity-status.error {
+  color: #ffaaaa;
+}
+.identity-roles {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 12px;
+  row-gap: 6px;
+}
+.identity-roles dd {
+  margin: 0;
+}
+@media (max-width: 520px) {
+  .identity-invite {
+    grid-template-columns: 1fr;
+  }
+  .identity-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

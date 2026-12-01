@@ -1,6 +1,8 @@
 import { createInitialState, upgradeWorkspace } from "./seed.js";
 import { issueLifecycle, issueSessions } from "./lifecycle.js";
 import { refreshRoleDefaults } from "../public/capabilities.js";
+import { commandRoles, hasRole } from "../public/permissions.js";
+import { bodyOf, jsonResponse, mutationOrigin } from "./http.js";
 import {
   applyCommand,
   claimJob,
@@ -19,23 +21,11 @@ export function publicAssetPath(path) {
 }
 
 const workspaceKey = "factory/workspace-v1.json";
-const jsonResponse = (value, status = 200, headers = {}) =>
-  new Response(JSON.stringify(value), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-      ...headers,
-    },
-  });
 
 export function signInResponse() {
-  return jsonResponse({ error: "Sign in to bitbay." }, 401, {
-    "WWW-Authenticate": 'Basic realm="bitbay", charset="UTF-8"',
-  });
+  return jsonResponse({ error: "Sign in to bitbay." }, 401);
 }
-async function readState(storage) {
+export async function readState(storage) {
   for (let i = 0; i < 5; i++) {
     const obj = await storage.get(workspaceKey);
     if (obj)
@@ -73,28 +63,8 @@ async function transact(storage, id, fn) {
   }
   throw new Problem("The board is receiving several edits. Please retry.", 409);
 }
-function sameOrigin(request) {
-  const origin = request.headers.get("Origin");
-  if (origin && origin !== new URL(request.url).origin)
-    throw new Problem("This action must come from the workspace.", 403);
-}
-async function bodyOf(request, max = 150000) {
-  if (Number(request.headers.get("Content-Length") || 0) > max)
-    throw new Problem("This request is too large.", 413);
-  const decoder = new TextDecoder();
-  let size = 0,
-    text = "";
-  for await (const chunk of request.body || []) {
-    size += chunk.byteLength;
-    if (size > max) throw new Problem("This request is too large.", 413);
-    text += decoder.decode(chunk, { stream: true });
-  }
-  text += decoder.decode();
-  try {
-    const data = JSON.parse(text);
-    if (data && typeof data === "object" && !Array.isArray(data)) return data;
-  } catch {}
-  throw new Problem("A JSON object is required.");
+function requireRole(user, role) {
+  if (!hasRole(user, role)) throw new Problem("Your workspace role cannot perform this action.", 403);
 }
 async function digest(value) {
   return Array.from(
@@ -431,9 +401,12 @@ export async function handleApi(request, { storage, user }) {
       return jsonResponse({ result: tx.result });
     }
     if (method !== "POST") throw new Problem("Unknown endpoint.", 404);
-    sameOrigin(request);
+    mutationOrigin(request);
     if (path === "/api/actions") {
       const cmd = await bodyOf(request);
+      const role = commandRoles.get(cmd.type);
+      if (!role) throw new Problem("Unknown workspace action.");
+      requireRole(user, role);
       if (!cmd.operationId)
         throw new Problem("An operation identifier is required.");
       if (cmd.type === "artifact.add" && cmd.fileKey)
@@ -444,6 +417,7 @@ export async function handleApi(request, { storage, user }) {
       return wrapState(tx, user);
     }
     if (path === "/api/upload") {
+      requireRole(user, "operator");
       const upload = await uploadedFile(request);
       const tx = await attachUpload(storage, upload, user.id, () => ({
         issueId: clean(upload.form.get("issueId"), 80),
@@ -452,6 +426,7 @@ export async function handleApi(request, { storage, user }) {
       return wrapState(tx, user);
     }
     if (path === "/api/connections") {
+      requireRole(user, "admin");
       const data = await bodyOf(request);
       if (!data.operationId)
         throw new Problem("An operation identifier is required.");

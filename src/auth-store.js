@@ -1,0 +1,199 @@
+import { createHash, randomBytes } from "node:crypto";
+import { Problem } from "./domain.js";
+import { jsonResponse } from "./http.js";
+import { hasRole } from "../public/permissions.js";
+
+const key = "factory/auth-v1.json";
+export const minute = 60_000;
+export const day = 24 * 60 * minute;
+export const randomToken = () => randomBytes(32).toString("base64url");
+export const isToken = (token) =>
+  typeof token === "string" && /^[A-Za-z0-9_-]{43}$/.test(token);
+export const tokenHash = (token) =>
+  createHash("sha256").update(token).digest("hex");
+
+export function emailAddress(value) {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (
+    email.length > 254 ||
+    !/^[^\s@<>,;:"\\]+@(?:[a-z0-9-]+\.)+[a-z0-9-]+$/.test(email)
+  )
+    throw new Problem("Enter a valid email address.");
+  return email;
+}
+
+export function memberName(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || name.length > 70 || /[\u0000-\u001f\u007f]/.test(name))
+    throw new Problem("Enter a name of up to 70 characters.");
+  return name;
+}
+
+export function memberId(value) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9._-]{1,128}$/.test(value))
+    throw new Problem("Choose a valid member ID.");
+  return value;
+}
+
+function initialState(raw) {
+  if (!raw)
+    throw new Problem("The workspace owner needs to be configured.", 503);
+  let owner;
+  try {
+    const { email, name, id } = JSON.parse(raw);
+    owner = {
+      id: id === undefined ? "user-" + crypto.randomUUID() : memberId(id),
+      name: memberName(name),
+      email: emailAddress(email),
+      role: "owner",
+      handle: randomToken(),
+    };
+  } catch {
+    throw new Problem("The workspace owner configuration is invalid.", 503);
+  }
+  return {
+    revision: 0,
+    members: [owner],
+    invites: [],
+    passkeys: [],
+    sessions: [],
+    emailChallenges: [],
+    passkeyChallenges: [],
+    enrollments: [],
+    limits: [],
+    events: [],
+  };
+}
+
+export async function readAuth({ storage }) {
+  const stored = await storage.get(key);
+  return (
+    stored && {
+      state: await new Response(stored.body).json(),
+      etag: stored.etag,
+    }
+  );
+}
+
+// The conditional write commits membership, proofs, credentials and sessions together.
+export async function editAuth(context, edit) {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const previous = await readAuth(context);
+    const state = previous?.state ?? initialState(context.owner);
+    const at = Date.now();
+    for (const field of [
+      "invites",
+      "sessions",
+      "emailChallenges",
+      "passkeyChallenges",
+      "enrollments",
+      "limits",
+    ])
+      state[field] = state[field].filter((value) => value.expires > at);
+    const result = edit(state, at);
+    state.revision++;
+    const written = await context.storage.put(key, JSON.stringify(state), {
+      ...(previous ? { ifMatch: previous.etag } : { ifNoneMatch: "*" }),
+      contentType: "application/json",
+    });
+    if (written) return result;
+  }
+  throw new Problem("Workspace access is busy. Try again.", 409);
+}
+
+export const cookies = {
+  session: "__Host-bitbay-session",
+  email: "__Host-bitbay-email",
+  passkey: "__Host-bitbay-passkey",
+  enroll: "__Host-bitbay-enroll",
+};
+
+export function cookieHash({ request }, kind) {
+  const prefix = cookies[kind] + "=";
+  const token = request.headers
+    .get("Cookie")
+    ?.split(/;\s*/)
+    .find((part) => part.startsWith(prefix))
+    ?.slice(prefix.length);
+  return isToken(token) ? tokenHash(token) : null;
+}
+
+export function authResponse(value, status = 200, set = {}) {
+  const headers = new Headers({ "Referrer-Policy": "no-referrer" });
+  for (const [kind, cookie] of Object.entries(set)) {
+    const { token, age } = cookie ?? { token: "", age: 0 };
+    headers.append(
+      "Set-Cookie",
+      `${cookies[kind]}=${token}; Path=/; Max-Age=${age / 1000}; Secure; HttpOnly; SameSite=Lax`,
+    );
+  }
+  return jsonResponse(value, status, headers);
+}
+
+export function sessionMember(state, context, at = Date.now()) {
+  const hash = cookieHash(context, "session");
+  if (!hash || !state) return null;
+  const session = state.sessions.find(
+    (item) =>
+      item.hash === hash && item.origin === context.origin && item.expires > at,
+  );
+  const member =
+    session &&
+    state.members.find((item) => item.id === session.memberId && !item.removed);
+  return member ? { member, session } : null;
+}
+
+export function requireMember(
+  state,
+  context,
+  at,
+  role = "viewer",
+  recent = false,
+) {
+  const identity = sessionMember(state, context, at);
+  if (!identity) throw new Problem("Sign in to bitbay.", 401);
+  if (!hasRole(identity.member, role))
+    throw new Problem("Your workspace role cannot perform this action.", 403);
+  if (recent && identity.session.created <= at - 10 * minute)
+    throw new Problem("Sign out and sign in again to manage passkeys.", 403);
+  return identity;
+}
+
+export async function identify(context) {
+  if (!cookieHash(context, "session")) return null;
+  const identity = sessionMember((await readAuth(context))?.state, context);
+  if (!identity) return null;
+  const { id, name, role } = identity.member;
+  return { id, name, role, verified: true };
+}
+
+export function addSession(state, context, at, memberId, passkeyId, token) {
+  const previous = cookieHash(context, "session");
+  state.sessions = state.sessions.filter((item) => item.hash !== previous);
+  state.sessions.push({
+    hash: tokenHash(token),
+    memberId,
+    passkeyId,
+    origin: context.origin,
+    created: at,
+    expires: at + 7 * day,
+  });
+}
+
+export function useBudget(state, at, entries) {
+  for (const [key, maximum, duration = 60 * minute] of entries) {
+    const bucket = state.limits.find((item) => item.key === key);
+    if (bucket) {
+      if (bucket.count >= maximum)
+        throw new Problem("Too many requests. Try again later.", 429);
+      bucket.count++;
+    } else {
+      state.limits.push({ key, count: 1, expires: at + duration });
+    }
+  }
+}
+
+export function auditAccess(state, at, action, actor, subject) {
+  state.events.unshift({ at, action, actor, subject });
+  state.events.length = Math.min(state.events.length, 60);
+}

@@ -6,6 +6,7 @@ import {
   providerOnline,
 } from "./capabilities.js";
 import { button, ib, option, runActive } from "./model.js";
+import { hasRole, roleLabels } from "./permissions.js";
 import {
   esc,
   icon,
@@ -99,11 +100,12 @@ export function createWorkspaceViews({
       icon("chief", 18) +
       '<span>Chief of Staff</span></button><button class="nav-item" data-a="settings">' +
       icon("settings", 18) +
-      '<span>Workspace settings</span></button><div class="side-account"><button data-a="members">' +
+      '<span>Workspace settings</span></button><div class="side-account"><button data-a="' +
+      (ui.user?.verified ? "account" : "members") + '">' +
       avatar(ui.user || { name: "Workspace member", avatar: "lavender" }, 31) +
       "<span><strong>" +
       esc(ui.user?.name || "My account") +
-      "</strong><small>Workspace member</small></span>" +
+      "</strong><small>" + esc(roleLabels[ui.user?.role] || "Workspace member") + "</small></span>" +
       icon("chevron", 15) +
       "</button></div></div></aside>"
     );
@@ -215,7 +217,7 @@ export function createWorkspaceViews({
     return (
       '<article class="issue-card ' +
       (i.done ? "is-done" : "") +
-      '" tabindex="0" role="button" draggable="true" aria-label="' +
+      '" tabindex="0" role="button" draggable="' + (ui.user?.verified ? hasRole(ui.user, "operator") : true) + '" aria-label="' +
       esc(i.key + " " + i.title) +
       '" data-a="detail" data-id="' +
       esc(i.id) +

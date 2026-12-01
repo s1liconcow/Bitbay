@@ -47,6 +47,20 @@ body {
   margin: 0;
   font-size: 1rem;
 }
+:is([data-access="viewer"], [data-access="operator"]) :is(
+  [data-a="new-project"], [data-a="workflow"], [data-a="settings"],
+  [data-a="role"], [data-a="connect"], [data-a="revoke"],
+  [data-form="settings"], [data-form="new-project"], [data-form="role"], [data-form="connect"]
+),
+[data-access="viewer"] :is(
+  [data-a="new-issue"], [data-a="new-at-step"], [data-a="edit-issue"],
+  [data-a="move-menu"], [data-a="move"], [data-a="complete"], [data-a="followup"],
+  [data-a="attach"], [data-a="run"], [data-a="cancel-job"], [data-a="approve"],
+  [data-a="edit-draft"], .quick-prompts, [data-form="note"], [data-form="chat"],
+  [data-form="issue"], [data-form="run"], [data-form="attach"]
+) {
+  display: none;
+}
 button,
 input,
 select,

@@ -6,7 +6,6 @@ import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createInitialState, upgradeWorkspace } from "../src/seed.js";
-import { workspaceAuth } from "../src/auth.js";
 import {
   applyCommand,
   claimJob,
@@ -45,15 +44,13 @@ class TestStorage {
 const user = { id: "test-engineer", name: "Engineer" };
 const domain = (s, cmd) => applyCommand(s, cmd, user);
 const base = "https://bitbay.test";
-const authenticate = workspaceAuth(JSON.stringify({
-  u1: { password: "factory-test", name: "Test Engineer" },
-  u2: { password: "factory-test", name: "Second Engineer" },
-  alice: { password: "factory-test", name: "Alice", id: "user-returning-member" },
-}));
-const basic = (login, password = "factory-test") =>
-  "Basic " + Buffer.from(login + ":" + password).toString("base64");
+const testMembers = new Map([
+  ["u1", { id: "user-u1", name: "Test Engineer", role: "owner", verified: true }],
+  ["u2", { id: "user-u2", name: "Second Engineer", role: "admin", verified: true }],
+  ["alice", { id: "user-returning-member", name: "Alice", role: "operator", verified: true }],
+]);
 const api = (request, storage) =>
-  handleApi(request, { storage, user: authenticate(request) });
+  handleApi(request, { storage, user: testMembers.get(request.headers.get("X-Test-Member")) });
 const catalog = [
   { harness: "codex", model: "engineering", efforts: ["low", "high"] },
   { harness: "claude", model: "sonnet", efforts: ["medium", "high"] },
@@ -83,8 +80,8 @@ function client(storage, login = "u1") {
     const req = new Request(base + path, {
       method: data ? "POST" : "GET",
       headers: {
-        Authorization: basic(login),
-        ...(data ? { Origin: base, "content-type": "application/json" } : {}),
+        "X-Test-Member": login,
+        ...(data ? { Origin: base, "X-Bitbay-Request": "1", "content-type": "application/json" } : {}),
         ...extra,
       },
       body: data ? JSON.stringify(data) : undefined,
@@ -160,7 +157,7 @@ test("the first HTML response includes the current board and a private hydration
   );
   const html = await renderPage(template, {
     storage,
-    user: authenticate(new Request(base, { headers: { Authorization: basic("alice") } })),
+    user: testMembers.get("alice"),
   });
   assert.match(html, /Review R&amp;D &lt;layout&gt;/);
   assert.match(html, /class="brief-banner"/);
@@ -432,7 +429,7 @@ test("file artifacts round trip and workspace routes enforce origin and identity
   const res = await api(
     new Request(base + "/api/upload", {
       method: "POST",
-      headers: { Origin: base, Authorization: basic("u1") },
+      headers: { Origin: base, "X-Bitbay-Request": "1", "X-Test-Member": "u1" },
       body: form,
     }),
     storage,
@@ -442,7 +439,7 @@ test("file artifacts round trip and workspace routes enforce origin and identity
     file = body.state.issues.find((i) => i.id === "plt-32").artifacts.at(-1);
   const fileUrl = base + "/api/artifacts/" + file.fileKey;
   const fileRes = await api(
-    new Request(fileUrl, { headers: { Authorization: basic("u1") } }),
+    new Request(fileUrl, { headers: { "X-Test-Member": "u1" } }),
     storage,
   );
   assert.equal(await fileRes.text(), "Design feedback");
@@ -470,9 +467,9 @@ test("file artifacts round trip and workspace routes enforce origin and identity
   );
   const denied = await api(new Request(fileUrl), storage);
   assert.equal(denied.status, 401);
-  assert.match(denied.headers.get("WWW-Authenticate"), /^Basic /);
+  assert.equal(denied.headers.get("WWW-Authenticate"), null);
   const spoofed = await request("/api/workspace", undefined, {
-    Authorization: basic("u1", "incorrect"),
+    "X-Test-Member": "",
     "x-bitbay-member": "u1",
     "oai-authenticated-user-id": "u1",
   });
@@ -1073,7 +1070,7 @@ test("upgrading pre-harness roles preserves selections and holds ambiguous work 
   assert.deepEqual(upgradeWorkspace(structuredClone(s)), s);
 });
 
-test("workspace members receive a one-time setup command with only the provider token", async () => {
+test("workspace administrators receive a one-time setup command with only the provider token", async () => {
   const storage = new TestStorage();
   const request = client(storage);
   const body = { kind: "local", operationId: crypto.randomUUID() };
@@ -1103,9 +1100,9 @@ test("workspace members receive a one-time setup command with only the provider 
       { ...body, operationId: crypto.randomUUID() },
       header,
     );
-  const otherMember = await pair({ Authorization: basic("u2") });
+  const otherMember = await pair({ "X-Test-Member": "u2" });
   assert.ok(otherMember.token && otherMember.setupCommand.includes(otherMember.token));
-  assert.equal((await pair({ Authorization: "" })).status, 401);
+  assert.equal((await pair({ "X-Test-Member": "" })).status, 401);
   assert.equal(
     (await pair({ Origin: "https://elsewhere.test" })).status,
     403,

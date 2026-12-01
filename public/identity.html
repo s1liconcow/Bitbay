@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Workspace access · bitbay</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/identity.css" />
+    <script type="module" src="/identity.js"></script>
+  </head>
+  <body data-screen="">
+    <main class="identity-layout">
+      <header class="identity-header">
+        <a href="/" aria-label="bitbay home"
+          ><img src="/brand/bitbay.svg" width="120" alt="bitbay"
+        /></a>
+        <nav id="identity-nav" aria-label="Workspace" hidden>
+          <a href="/">Issue board</a><a href="/settings/access">Members</a
+          ><a href="/account">Your account</a>
+        </nav>
+      </header>
+      <section id="sign-in" class="identity-panel" hidden>
+        <h1 id="sign-in-title">Sign in to bitbay</h1>
+        <p id="sign-in-intro">
+          Use a passkey saved on this device or in your password manager.
+        </p>
+        <button id="sign-in-passkey" class="btn primary" type="button">
+          Sign in with a passkey
+        </button>
+        <button id="show-email" class="identity-text-button" type="button">
+          Set up a passkey or recover access
+        </button>
+        <form id="email-form" hidden>
+          <label class="field" for="email"
+            ><span>Email address</span>
+            <input
+              class="control"
+              type="email"
+              id="email"
+              name="email"
+              autocomplete="email"
+              maxlength="254"
+              required
+            />
+          </label>
+          <button class="btn" type="submit">Send verification code</button>
+        </form>
+        <form id="code-form" hidden>
+          <label class="field" for="code"
+            ><span>Verification code</span>
+            <input
+              class="control"
+              id="code"
+              name="code"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              pattern="[0-9]{8}"
+              maxlength="8"
+              required
+            />
+          </label>
+          <button class="btn" type="submit">Verify email</button>
+          <button id="change-email" class="identity-text-button" type="button">
+            Use another email or request a new code
+          </button>
+        </form>
+        <div id="enroll" hidden>
+          <p>Your email is verified. Create a passkey to open the workspace.</p>
+          <label id="replace-option" class="identity-checkbox" hidden
+            ><input id="replace-key" type="checkbox" /> Replace your oldest
+            passkey</label
+          >
+          <button id="enroll-passkey" class="btn primary" type="button">
+            Create a passkey
+          </button>
+        </div>
+      </section>
+      <section id="account" class="identity-panel" hidden>
+        <h1>Your account</h1>
+        <p id="account-email"></p>
+        <section class="identity-section" aria-labelledby="passkeys-heading">
+          <h2 id="passkeys-heading">Passkeys</h2>
+          <p id="passkey-note"></p>
+          <div id="passkeys" class="identity-list"></div>
+          <button id="add-passkey" type="button" class="btn primary">
+            Add a passkey
+          </button>
+        </section>
+        <button id="sign-out" type="button" class="btn">Sign out</button>
+      </section>
+      <section id="workspace-access" class="identity-panel" hidden>
+        <h1>Members and access</h1>
+        <p id="your-role"></p>
+        <section
+          id="invitation-section"
+          class="identity-section"
+          aria-labelledby="invite-heading"
+          hidden
+        >
+          <h2 id="invite-heading">Invite a teammate</h2>
+          <p>
+            Invitations expire after seven days and require the recipient to
+            verify their email.
+          </p>
+          <form id="invite-form" class="identity-invite">
+            <label class="field"
+              ><span>Name</span
+              ><input class="control" name="name" maxlength="70" required
+            /></label>
+            <label class="field"
+              ><span>Email address</span
+              ><input
+                class="control"
+                name="email"
+                type="email"
+                maxlength="254"
+                required
+            /></label>
+            <label class="field"
+              ><span>Role</span
+              ><select class="control" name="role">
+                <option value="viewer">Viewer</option>
+                <option value="operator">Operator</option>
+                <option value="admin">Admin</option>
+              </select></label
+            >
+            <label id="prior-member-field" class="field" hidden
+              ><span>Link previous board identity (optional)</span
+              ><select class="control" name="memberId"></select
+            ></label>
+            <button class="btn primary" type="submit">Email invitation</button>
+          </form>
+          <div id="invitation-result" class="identity-copy" hidden>
+            <input
+              id="invitation-link"
+              class="control"
+              type="url"
+              aria-label="Invitation link"
+              readonly
+            />
+            <button id="copy-invite" class="btn" type="button">
+              Copy invitation link
+            </button>
+          </div>
+        </section>
+        <section class="identity-section" aria-labelledby="members-heading">
+          <h2 id="members-heading">Workspace members</h2>
+          <div id="workspace-members" class="identity-list"></div>
+        </section>
+        <section
+          id="pending-section"
+          class="identity-section"
+          aria-labelledby="pending-heading"
+          hidden
+        >
+          <h2 id="pending-heading">Pending invitations</h2>
+          <div id="pending-invites" class="identity-list"></div>
+        </section>
+        <details class="identity-section">
+          <summary>Roles and permissions</summary>
+          <dl class="identity-roles">
+            <dt>Viewer</dt>
+            <dd>Read issues, activity, attachments and run traces.</dd>
+            <dt>Operator</dt>
+            <dd>Edit issues, upload files and manage runs.</dd>
+            <dt>Admin</dt>
+            <dd>
+              Manage projects, workflows, providers, invitations and non-owner
+              members.
+            </dd>
+            <dt>Owner</dt>
+            <dd>Manage workspace ownership and all other access.</dd>
+          </dl>
+        </details>
+        <details id="access-history" class="identity-section" hidden>
+          <summary>Recent access changes</summary>
+          <div id="access-events" class="identity-list"></div>
+        </details>
+      </section>
+      <p
+        id="identity-status"
+        role="status"
+        aria-live="polite"
+        class="identity-status"
+      ></p>
+      <noscript>Enable JavaScript to sign in with a passkey.</noscript>
+    </main>
+  </body>
+</html>

@@ -983,8 +983,10 @@ function shareDialog() {
       esc(link) +
       '">' +
       button("Copy", "copy-share", "copy", "btn") +
-      '</div><hr class="section-rule"><h3 class="section-title">Workspace members</h3>' +
-      peopleList(),
+      '</div><hr class="section-rule">' +
+      (ui.user?.verified
+        ? '<a class="btn" href="/settings/access">Members and invitations</a>'
+        : '<h3 class="section-title">Workspace members</h3>' + peopleList()),
     { glyph: "userPlus" },
   );
 }
@@ -1003,9 +1005,11 @@ function settingsDialog(d) {
         ),
       ) +
         '<div class="section-label"><h3>Members</h3>' +
-        button("Share board", "share", "userPlus", "btn small") +
+        (ui.user?.verified
+          ? '<a class="btn small" href="/settings/access">Manage access</a>'
+          : button("Share board", "share", "userPlus", "btn small")) +
         "</div><div>" +
-        peopleList() +
+        (ui.user?.verified ? "" : peopleList()) +
         "</div>" +
         controls("Save changes"),
     ),

@@ -1,5 +1,7 @@
 import { bindings, defineConfig } from "cf/config";
 
+const sender = "access@notify.bitbay.challoner.dev";
+
 export default defineConfig({
   worker: {
     name: "bitbay",
@@ -12,7 +14,11 @@ export default defineConfig({
     env: {
       ASSETS: bindings.assets(),
       BITBAY_BUCKET: bindings.r2({ name: "bitbay-production" }),
-      BITBAY_USERS: bindings.secret(),
+      BITBAY_ORIGIN: bindings.text("https://bitbay.dchalloner.workers.dev"),
+      BITBAY_OWNER: bindings.secret(),
+      BITBAY_AUTH_SECRET: bindings.secret(),
+      BITBAY_EMAIL_FROM: bindings.text(sender),
+      EMAIL: bindings.sendEmail({ allowedSenderAddresses: [sender] }),
     },
     observability: {
       enabled: true,

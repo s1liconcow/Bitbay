@@ -22,6 +22,7 @@ import {
 
 import { defaultSelection, isPlanner, modelChoices } from "./capabilities.js";
 import { renderDialog, renderMenu, searchResults } from "./dialogs.js";
+import { hasRole } from "./permissions.js";
 
 const root = document.getElementById("app"),
   overlay = document.getElementById("overlay"),
@@ -131,6 +132,7 @@ async function loadTrace(d, id, page) {
   if (ui.dialog === d && d.trace === trace) layers(true);
 }
 function render(remote = false) {
+  if (ui.user?.verified) document.body.dataset.access = ui.user.role;
   preserve(root, () => {
     root.innerHTML = shell();
   });
@@ -234,6 +236,7 @@ async function clipboard(value) {
   toast("Copied to clipboard");
 }
 function newIssue(step, parentId = null, back = null) {
+  if (ui.user?.verified && !hasRole(ui.user, "operator")) return;
   const dest =
     project().steps.find((st) => st.id === step) || project().steps[0];
   open("issue", {
@@ -247,6 +250,10 @@ async function handleAction(el) {
   const a = el.dataset.a,
     id = el.dataset.id,
     d = ui.dialog;
+  if (ui.user?.verified && ["members", "account"].includes(a)) {
+    location.assign(a === "members" ? "/settings/access" : "/account");
+    return;
+  }
   if (
     [
       "filter",
@@ -879,7 +886,7 @@ document.addEventListener("change", (event) => {
 let dragged = null;
 document.addEventListener("dragstart", (e) => {
   const el = e.target.closest(".issue-card");
-  if (!el) return;
+  if (!el || !el.draggable) return;
   dragged = { id: el.dataset.id, from: issue(el.dataset.id).stepId };
   el.classList.add("dragging");
   e.dataTransfer.effectAllowed = "move";
