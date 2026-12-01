@@ -3,10 +3,14 @@ import { devUser, handleAuth, isAuthPath } from "./auth.js";
 import { identify } from "./auth-store.js";
 import { Problem } from "./domain.js";
 import { jsonResponse } from "./http.js";
-import { renderPage } from "./page.js";
+import { renderLandingPage, renderPage } from "./page.js";
 import { handleApi, publicAssetPath } from "./server.js";
 
 const publicAssets = new Set([
+  "/landing.css",
+  "/landing.js",
+  "/brand/handoff-640.webp",
+  "/brand/handoff-1120.webp",
   "/identity.js",
   "/identity.css",
   "/permissions.js",
@@ -68,9 +72,16 @@ export async function serveApplication(request, options) {
         policy: identityPolicy,
       });
     }
-    if (!user) return redirect("/login");
     const assetPath = publicAssetPath(path);
-    if (assetPath === "/identity.html")
+    if (!user) {
+      if (assetPath === "/index.html")
+        return await serveAsset(request, publicFile, "/landing.html", {
+          transform: renderLandingPage,
+          policy: identityPolicy,
+        });
+      return redirect("/login");
+    }
+    if (assetPath === "/identity.html" || assetPath === "/landing.html")
       return new Response("Not found", { status: 404 });
     return await serveAsset(
       request,

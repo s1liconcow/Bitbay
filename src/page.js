@@ -1,6 +1,17 @@
 import { workspaceSnapshot } from "./server.js";
+import { harnessLabels, localHarnesses } from "../public/capabilities.js";
+import { harnessLogo } from "../public/icons.js";
 import { boardModel, defaultView } from "../public/model.js";
 import { createWorkspaceViews } from "../public/views.js";
+
+export function renderLandingPage(template) {
+  return template.replace("<!--bitbay-harnesses-->", () =>
+    localHarnesses.map((id) => {
+      const name = id === "agy" ? "Antigravity" : harnessLabels[id];
+      return `<li>${harnessLogo(id, 26)}${name}</li>`;
+    }).join(""),
+  );
+}
 
 export async function renderPage(template, workspace) {
   let snapshot;

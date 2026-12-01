@@ -230,10 +230,16 @@ test("email setup requires a passkey, consumes proofs once and revokes sessions 
   });
   assert.equal(anonymous.status, 401);
   assert.equal(anonymous.response.headers.get("WWW-Authenticate"), null);
-  assert.equal(
-    (await client.send("/")).response.headers.get("Location"),
-    "/login",
-  );
+  for (const path of ["/", "/index.html"]) {
+    const landing = await client.send(path);
+    assert.equal(landing.status, 200);
+    assert.equal(landing.response.headers.get("Cache-Control"), "private, no-store");
+    const html = await landing.response.text();
+    assert.match(html, /href="\/login"/);
+    assert.match(html, /id="example-plan"/);
+    assert.doesNotMatch(html, /bitbay-state|src="\/app\.js"/);
+  }
+  assert.equal((await client.send("/account")).response.headers.get("Location"), "/login");
   assert.equal((await client.send("/login")).status, 200);
   assert.equal(
     (
@@ -268,6 +274,8 @@ test("email setup requires a passkey, consumes proofs once and revokes sessions 
   ]);
   assert.deepEqual(attempts.map(({ status }) => status).sort(), [201, 401]);
   const firstSession = attempts[0].status === 201 ? enrolled : otherTab;
+  const board = await firstSession.send("/");
+  assert.match(await board.response.text(), /id="bitbay-state"/);
   assert.equal(
     (await firstSession.send("/api/workspace")).data.user.id,
     "user-returning",

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#101312" />
+    <meta name="description" content="A shared workflow for your team and coding agents. Keep the brief, agent runs, and review together on every issue." />
+    <title>bitbay · A shared workflow for people and coding agents</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/landing.css" />
+    <script type="module" src="/landing.js"></script>
+  </head>
+  <body id="top">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="masthead">
+      <div class="frame header-inner">
+        <a class="brand" href="/" aria-label="bitbay home">
+          <img src="/brand/bitbay.svg" width="126" height="29" alt="bitbay" />
+        </a>
+        <nav aria-label="Main navigation">
+          <a class="nav-workflow" href="#workflow">How it works</a>
+          <a class="sign-in" href="/login">Sign in <span class="arrow" aria-hidden="true"></span></a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <section class="hero frame" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">One issue.<br /><em>Every handoff.</em></h1>
+          <p>Pick up where your coding agents left off. Bitbay keeps the original brief, run history, and your team’s review on the same issue.</p>
+          <div class="hero-actions">
+            <a class="primary-action" href="#workflow">Follow an issue <span class="arrow" aria-hidden="true"></span></a>
+            <a class="text-action" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self-host Bitbay <span class="arrow" aria-hidden="true"></span></a>
+          </div>
+        </div>
+        <div class="assembly" aria-hidden="true">
+          <img class="assembly-image" src="/brand/handoff-640.webp"
+            srcset="/brand/handoff-640.webp 640w, /brand/handoff-1120.webp 1120w"
+            sizes="(max-width: 719px) 88vw, (max-width: 1280px) 45vw, 560px"
+            width="1120" height="1120" fetchpriority="high" alt="" />
+          <span class="callout callout-brief">Brief</span>
+          <span class="callout callout-build">Agent run</span>
+          <span class="callout callout-review">Review</span>
+        </div>
+      </section>
+      <div class="tools">
+        <div class="frame tools-inner">
+          <p>Runs in your repo with</p>
+          <ul aria-label="Supported coding agents"><!--bitbay-harnesses--></ul>
+        </div>
+      </div>
+      <section id="workflow" class="workflow" aria-labelledby="workflow-title">
+        <div class="frame workflow-inner">
+          <div class="workflow-copy">
+            <h2 id="workflow-title">From brief to review.</h2>
+            <fieldset class="steps">
+              <legend class="visually-hidden">Explore the stages of an example issue</legend>
+              <label class="step">
+                <input type="radio" name="stage" value="plan" aria-controls="example-plan" checked />
+                <span class="stage-icon plan-icon" aria-hidden="true"></span>
+                <span><strong>Plan the change</strong><span class="step-detail">The Chief of Staff turns your brief into issues you can edit and approve.</span></span>
+              </label>
+              <label class="step">
+                <input type="radio" name="stage" value="build" aria-controls="example-build" />
+                <span class="stage-icon build-icon" aria-hidden="true"></span>
+                <span><strong>Build in your repo</strong><span class="step-detail">Route an issue to a coding agent. Its run notes and files stay with the work.</span></span>
+              </label>
+              <label class="step">
+                <input type="radio" name="stage" value="review" aria-controls="example-review" />
+                <span class="stage-icon review-icon" aria-hidden="true"></span>
+                <span><strong>Review the handoff</strong><span class="step-detail">Trace a change back to the request before you approve it or send it back.</span></span>
+              </label>
+            </fieldset>
+          </div>
+          <article class="issue" aria-labelledby="example-title">
+            <header class="issue-bar">
+              <span class="issue-label"><span class="issue-mark" aria-hidden="true"></span> Example issue</span>
+              <span class="issue-id">BIL-024</span>
+            </header>
+            <div class="issue-body">
+              <h3 id="example-title">Download an invoice as a PDF</h3>
+              <div aria-live="polite" aria-atomic="true">
+                <div class="entry" id="example-plan">
+                  <span class="issue-status proposed">Proposed</span>
+                  <dl>
+                    <dt>Original brief</dt>
+                    <dd>“Our finance team needs a copy of each paid invoice for its records.”</dd>
+                    <dt>Chief of Staff · Proposed scope</dt>
+                    <dd>Add a PDF download to paid invoices in billing history. Match the total to the billing record.</dd>
+                  </dl>
+                </div>
+                <div class="entry" id="example-build">
+                  <span class="issue-status building">In build</span>
+                  <dl>
+                    <dt>Codex · Run note</dt>
+                    <dd>Added the download to paid invoices. The PDF uses the total from the billing record.</dd>
+                    <dt>Attached for review</dt>
+                    <dd class="filename">sample-invoice.pdf</dd>
+                  </dl>
+                </div>
+                <div class="entry" id="example-review">
+                  <span class="issue-status approved">Approved</span>
+                  <dl>
+                    <dt>Agent handoff</dt>
+                    <dd>The download is ready. Check the sample PDF against the paid invoice.</dd>
+                    <dt>Reviewer · Decision</dt>
+                    <dd>“The totals match, including tax. Ready to ship.”</dd>
+                  </dl>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="frame footer-inner">
+        <a class="brand" href="#top" aria-label="bitbay, back to top"><img src="/brand/bitbay.svg" width="94" height="22" alt="bitbay" /></a>
+        <a class="footer-link" href="/login">Workspace sign in <span class="arrow" aria-hidden="true"></span></a>
+      </div>
+    </footer>
+  </body>
+</html>

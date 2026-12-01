@@ -207,7 +207,7 @@ async function loadAccount() {
   const signOut = $("sign-out");
   signOut.onclick = action(signOut, async () => {
     await call("/auth/logout", {});
-    location.replace("/login");
+    location.replace("/");
   });
   $("passkeys").replaceChildren(
     ...info.passkeys.map((key) => {
