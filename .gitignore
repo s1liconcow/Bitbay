@@ -2,6 +2,7 @@ node_modules/
 .bitbay/
 .sites-runtime/
 dist/
+.cloudflare/
 outputs/
 .env
 .env.*
