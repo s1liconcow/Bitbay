@@ -1984,6 +1984,13 @@ select.control {
   border-top: 1px solid var(--line);
   margin: 17px 0;
 }
+.setup-command {
+  margin-top: 12px;
+}
+.setup-command summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+}
 .hidden {
   display: none !important;
 }

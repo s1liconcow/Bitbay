@@ -19,7 +19,7 @@ import {
   COLORS,
 } from "./store.js";
 
-import { isPlanner, modelChoices } from "./capabilities.js";
+import { defaultSelection, isPlanner, modelChoices } from "./capabilities.js";
 import { renderDialog, renderMenu, searchResults } from "./dialogs.js";
 
 const root = document.getElementById("app"),
@@ -337,6 +337,10 @@ async function handleAction(el) {
     await clipboard(d.token);
     return;
   }
+  if (a === "copy-setup") {
+    await clipboard(d.setupCommand);
+    return;
+  }
   if (a === "revoke") {
     if (!d.confirmRevoke || d.confirmRevoke !== id) {
       d.confirmRevoke = id;
@@ -353,7 +357,10 @@ async function handleAction(el) {
     });
     adopt(data);
     d.confirmRevoke = null;
-    d.token = null;
+    if (d.providerId === id) {
+      d.token = null;
+      d.setupCommand = null;
+    }
     render();
     toast("Provider token revoked");
     return;
@@ -583,7 +590,9 @@ async function submit(form) {
         operationId: crypto.randomUUID(),
       });
       adopt(response);
+      d.providerId = response.id;
       d.token = response.token;
+      d.setupCommand = response.setupCommand;
       render();
       break;
     }
@@ -710,12 +719,19 @@ document.addEventListener("change", (event) => {
       project().steps.find((s) => s.id === t.value)?.agents[0] || "";
     layers(true);
   }
+  if (d?.type === "role" && t.name === "harness") {
+    Object.assign(d.form, defaultSelection(t.value, ui.s.providers, d.id));
+    layers(true);
+  }
   if (d?.type === "role" && t.name === "model") {
-    const efforts = modelChoices(ui.s.providers, d.id).get(t.value);
-    const previous = d.form.thinking ?? person(d.id).thinking;
+    const harness = t.form.elements.harness.value;
+    const efforts = modelChoices(ui.s.providers, d.id, harness).get(t.value);
+    const previous = t.form.elements.thinking.value;
     d.form.thinking = efforts?.has(previous)
       ? previous
-      : [...(efforts || [])][0] || "";
+      : efforts?.has("medium")
+        ? "medium"
+        : [...(efforts || [])][0] || "";
     layers(true);
   }
   if (d?.type === "role" && t.name === "thinking") layers(true);

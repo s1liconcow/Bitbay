@@ -211,6 +211,29 @@ async function signedRunner(s, token) {
     throw new Problem("This runner token is invalid or has been revoked.", 401);
   return entry;
 }
+function providerSetupCommand(request, env, user, token) {
+  if (!token) return null;
+  const settings = [
+    ["BITBAY_URL", new URL(request.url).origin],
+    ["BITBAY_RUNNER_TOKEN", token],
+  ];
+  if (!env.LOCAL_PREVIEW) {
+    const owner = env.BITBAY_PAIRING_OWNER_EMAIL?.trim().toLowerCase();
+    const visitor = request.headers
+      .get("oai-authenticated-user-email")
+      ?.trim()
+      .toLowerCase();
+    if (!user.verified || !owner || owner !== visitor || !env.BITBAY_SITE_TOKEN)
+      return null;
+    settings.push(["BITBAY_SITE_TOKEN", env.BITBAY_SITE_TOKEN]);
+  }
+  // Quote each value as a single shell word, including tokens containing quotes.
+  const lines = settings.map(
+    ([key, value]) =>
+      "export " + key + "='" + value.replaceAll("'", "'\\''") + "'",
+  );
+  return [...lines, "node bitbay-runner.mjs"].join("\n");
+}
 function wrapState(result, user) {
   return jsonResponse({
     state: publicState(result.state),
@@ -386,9 +409,11 @@ export async function handleApi(request, env) {
           return id;
         },
       );
+      const issuedToken = tx.result === id ? token : null;
       return jsonResponse({
         state: publicState(tx.state),
-        token: tx.result === id ? token : null,
+        token: issuedToken,
+        setupCommand: providerSetupCommand(request, env, user, issuedToken),
         id: tx.result,
       });
     }

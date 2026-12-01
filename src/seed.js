@@ -1,4 +1,8 @@
-import { PLANNER_MODEL } from "../public/capabilities.js";
+import {
+  PLANNER_MODEL,
+  defaultSelection,
+  inferHarness,
+} from "../public/capabilities.js";
 export const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
 export const LABELS = [
   "Feature",
@@ -82,6 +86,7 @@ export function createInitialState(now = Date.now()) {
     {
       id: "chief",
       name: "Chief of Staff",
+      harness: "builtin",
       model: PLANNER_MODEL,
       thinking: "default",
       prompt:
@@ -91,8 +96,7 @@ export function createInitialState(now = Date.now()) {
     {
       id: "codex",
       name: "Software engineer",
-      model: "",
-      thinking: "",
+      ...defaultSelection("codex"),
       prompt:
         "Implement focused changes in the connected repository. Read the issue and its artifacts, verify your work, and leave a clear handoff for the next step.",
       description: "Software engineering",
@@ -100,8 +104,7 @@ export function createInitialState(now = Date.now()) {
     {
       id: "claude",
       name: "Design reviewer",
-      model: "",
-      thinking: "",
+      ...defaultSelection("claude"),
       prompt:
         "Turn product intent into thoughtful designs and well-reviewed code. Record design decisions and identify follow-up issues for the Chief of Staff.",
       description: "Design & code review",
@@ -109,8 +112,7 @@ export function createInitialState(now = Date.now()) {
     {
       id: "antigravity",
       name: "Prototyper",
-      model: "",
-      thinking: "",
+      ...defaultSelection("agy"),
       prompt:
         "Develop and validate interaction prototypes. Attach findings and coordinate with the team before handing work to the next step.",
       description: "Prototyping & validation",
@@ -363,7 +365,23 @@ export function createInitialState(now = Date.now()) {
 
 // Keep role IDs stable so assignments, workflow slots and historical authors survive.
 export function upgradeWorkspace(state) {
-  if (state.roles) return state;
+  if (state.roles) {
+    for (const role of state.roles) {
+      if (role.harness !== undefined) continue;
+      const seedHarness = {
+        codex: "codex",
+        claude: "claude",
+        antigravity: "agy",
+      }[role.id];
+      if (seedHarness && !role.model && !role.thinking)
+        Object.assign(
+          role,
+          defaultSelection(seedHarness, state.credentials, role.id),
+        );
+      else role.harness = inferHarness(state.credentials, role);
+    }
+    return state;
+  }
   const seedNames = {
     codex: "Software engineer",
     claude: "Design reviewer",
@@ -378,6 +396,10 @@ export function upgradeWorkspace(state) {
           ? seedNames[profile.id]
           : profile.name,
       description: role,
+      harness: builtin
+        ? "builtin"
+        : { Codex: "codex", Claude: "claude", Antigravity: "agy" }[provider] ||
+          "",
       model: builtin ? PLANNER_MODEL : profile.model,
       thinking: builtin
         ? "default"

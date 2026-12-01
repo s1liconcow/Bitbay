@@ -16,20 +16,15 @@ Open the address on port 4173. Local workspace data is stored under the ignored 
 
 Open **Workflow** to assign roles to each step and choose its handoff routes. Under **Start runs**, select **When an issue enters** to queue work when someone creates, moves, or reopens an issue there. Approved Chief of Staff proposals and agent handoffs use the same setting. **On agent handoff** keeps the previous workflow behavior. **Manually** waits for someone to queue a run. Steps with no roles are human-only. Changing this setting applies to future arrivals.
 
-The **Agent roster** holds roles. Each role has a system prompt, model, and thinking effort. The Chief of Staff starts with the built-in workspace planner. To use a local model for planning, select one in its role editor.
+In **Agent roster**, create or edit a role. Choose **Codex**, **Claude Code**, or **Antigravity (agy)**, select a model and its thinking effort, and enter the system prompt. You can save a role before pairing a provider. The Chief of Staff also offers the built-in workspace planner.
 
-Use **Connect local provider** in the roster or **Run queue**. Name your machine, create a provider token, and download the Node script. Run it from the repository where you want tasks to execute, with one or more signed-in local CLIs on your PATH.
+In **Connect local provider**, name your machine and choose **Create provider token**. Download the script into the repository where you want tasks to run. Use **Copy setup command** and paste it into a shell in that directory. The command includes the Site URL and your new provider token. For the private Site owner it also includes the existing Site service token. The command is available in the pairing dialog until you close it. Local development needs only the URL and provider token.
 
-```sh
-export BITBAY_URL="https://your-site.example"
-export BITBAY_RUNNER_TOKEN="<provider token>"
-export BITBAY_SITE_TOKEN="<private Site service token>"
-node bitbay-runner.mjs
-```
+For a private deployment, configure the hosted runtime secrets `BITBAY_SITE_TOKEN` and `BITBAY_PAIRING_OWNER_EMAIL` with the Site's service token and the owner's verified sign-in email. A one-time pairing response supplies the populated command to that owner.
 
-The Site service token is required for private hosted access. A local development server only needs the URL and provider token. The provider discovers models and per-model effort levels through Codex’s app server, Claude Code’s model list, and `agy models`. It refreshes its catalog every minute. Once it has reported, choose a model and effort for each role in the roster. A fixed-effort model uses **default**.
+The picker starts with the published model and effort combinations for each CLI. Signed-in local CLIs report what your account can use through Codex’s app server, Claude Code’s model picker, and `agy models`. Their reports add account-specific models and refine the efforts for models they offer. Online providers take precedence over older reports. A fixed-effort model uses **default**. Sources are the [Codex model catalog](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json), [Claude Code model configuration](https://code.claude.com/docs/en/model-config), and [Antigravity CLI model list](https://antigravity.google/docs/cli/headless/).
 
-One provider can run tasks for multiple roles. It claims the oldest compatible task with a free workflow slot and invokes the matching CLI in the current repository. Work waits in the queue when its configured model or effort is unavailable. Open **Run queue** to see pending work, active runs, and the models each machine offers. A step’s **Run queue and providers** menu item filters the view to that step.
+One provider can run tasks for multiple roles. It claims the oldest compatible task with a free workflow slot and invokes the matching CLI in the current repository. Work waits in the queue until a provider reports the exact harness, model, and effort. Open **Run queue** to see pending work, active runs, and the models each machine offers. A step’s **Run queue and providers** menu item filters the view to that step.
 
 Providers send updates, attach artifacts, create follow-ups, consult the Chief of Staff, and select a permitted handoff. Generated images and PDFs can be attached by repository-relative path, up to 5 MB per file. The provider keeps its access tokens out of child processes.
 

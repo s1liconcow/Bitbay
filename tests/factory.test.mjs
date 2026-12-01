@@ -13,6 +13,7 @@ import {
   reportJob,
 } from "../src/domain.js";
 import { handleApi } from "../src/server.js";
+import { modelChoices } from "../public/capabilities.js";
 import { renderPage } from "../src/page.js";
 import { boardModel, defaultView } from "../public/model.js";
 import { createWorkspaceViews } from "../public/views.js";
@@ -386,6 +387,7 @@ test("a model-backed Chief of Staff can coordinate with the swarm and propose wo
   domain(s, {
     ...p,
     type: "role.save",
+    harness: "claude",
     thinking: "medium",
     model: "sonnet",
   });
@@ -680,7 +682,7 @@ test("only a matching provider can take a role's work, in arrival order within s
   ])
     assert.throws(
       () => domain(s, { ...edit, ...invalid }),
-      /offered by a provider/,
+      /supported by the selected harness/,
     );
   const queue = (issueId, roleId) =>
     domain(s, { type: "job.queue", issueId, roleId });
@@ -700,6 +702,169 @@ test("only a matching provider can take a role's work, in arrival order within s
   assert.doesNotMatch(html, /Design the onboarding flow/);
   assert.match(html, /Laptop/);
   assert.match(html, /Busy/);
+});
+
+test("roles can be saved from public catalogs offline and require an exact harness at pickup", () => {
+  const s = createInitialState();
+  const save = (harness, model, thinking) =>
+    domain(s, {
+      type: "role.save",
+      name: "Reviewer",
+      prompt: "Review the issue.",
+      harness,
+      model,
+      thinking,
+    });
+  for (const selection of [
+    ["codex", "gpt-6.2-sol", "ultra"],
+    ["claude", "claude-sonnet-4-6", "max"],
+    ["agy", "gemini-pro-orchestrator", "default"],
+  ]) {
+    const id = save(...selection);
+    const role = s.roles.find((r) => r.id === id);
+    assert.deepEqual([role.harness, role.model, role.thinking], selection);
+  }
+  for (const selection of [
+    ["codex", "gpt-6-luna", "ultra"],
+    ["claude", "claude-sonnet-4-6", "xhigh"],
+    ["agy", "gemini-4-carbon", "xhigh"],
+    ["agy", "gemini-pro-orchestrator", "high"],
+    ["codex", "sonnet", "low"],
+    ["builtin", "Workspace planner", "default"],
+  ])
+    assert.throws(() => save(...selection), /selected harness/);
+
+  const role = s.roles.find((r) => r.id === "codex");
+  domain(s, {
+    ...role,
+    type: "role.save",
+    harness: "claude",
+    model: "sonnet",
+    thinking: "max",
+  });
+  const jobId = domain(s, {
+    type: "job.queue",
+    roleId: role.id,
+    issueId: "plt-33",
+  });
+  const provider = (harness, efforts, props = {}) => ({
+    id: crypto.randomUUID(),
+    lastSeen: Date.now(),
+    capabilities: [{ harness, model: "sonnet", efforts }],
+    ...props,
+  });
+  const wrongHarness = provider("codex", ["max"]);
+  const wrongEffort = provider("claude", ["low"]);
+  const scoped = provider("claude", ["high"], { roleId: "other-role" });
+  const offline = provider("claude", ["xhigh"], { lastSeen: 1 });
+  s.credentials.push(wrongHarness, wrongEffort, scoped, offline);
+  const choices = modelChoices(s.credentials, role.id, "claude");
+  assert.deepEqual([...choices.get("sonnet")], ["low"]);
+  assert.ok(!choices.has("gpt-6.2-sol"));
+  for (const p of [wrongHarness, wrongEffort, scoped])
+    assert.equal(claimJob(s, p), null);
+  const compatible = provider("claude", ["max"]);
+  s.credentials.push(compatible);
+  assert.deepEqual(
+    [...modelChoices(s.credentials, role.id, "claude").get("sonnet")],
+    ["low", "max"],
+  );
+  const job = claimJob(s, compatible);
+  assert.deepEqual(
+    [job.id, job.harness, job.role.model, job.role.thinking],
+    [jobId, "claude", "sonnet", "max"],
+  );
+});
+
+test("upgrading pre-harness roles preserves selections and holds ambiguous work until a harness is chosen", () => {
+  const s = connectedWorkspace();
+  const [chief, engineer, designer, prototyper] = s.roles;
+  for (const role of s.roles) delete role.harness;
+  engineer.model = "custom-shared";
+  designer.model = "custom-unique";
+  prototyper.model = prototyper.thinking = "";
+  s.credentials[0].capabilities = [
+    { harness: "codex", model: engineer.model, efforts: [engineer.thinking] },
+    { harness: "agy", model: engineer.model, efforts: [engineer.thinking] },
+    { harness: "claude", model: designer.model, efforts: [designer.thinking] },
+  ];
+  const jobId = domain(s, {
+    type: "job.queue",
+    roleId: engineer.id,
+    issueId: "plt-33",
+  });
+  upgradeWorkspace(s);
+  assert.equal(chief.harness, "builtin");
+  assert.equal(designer.harness, "claude");
+  assert.equal(prototyper.harness, "agy");
+  assert.ok(prototyper.model && prototyper.thinking);
+  assert.deepEqual([engineer.harness, engineer.model], ["", "custom-shared"]);
+  assert.equal(claimJob(s, s.credentials[0]), null);
+  domain(s, { ...engineer, type: "role.save", harness: "agy" });
+  assert.equal(claimJob(s, s.credentials[0]).id, jobId);
+  assert.deepEqual(upgradeWorkspace(structuredClone(s)), s);
+});
+
+test("owner pairing populates both shell values once and keeps them out of shared state", async () => {
+  const env = {
+    BUCKET: new TestBucket(),
+    BITBAY_SITE_TOKEN: "test'quote $HOME",
+    BITBAY_PAIRING_OWNER_EMAIL: "owner@example.test",
+  };
+  const request = client(env);
+  const headers = { "oai-authenticated-user-email": "Owner@Example.Test" };
+  const body = { kind: "local", operationId: crypto.randomUUID() };
+  const pairing = await request("/api/connections", body, headers);
+  assert.equal(pairing.status, 200);
+  assert.ok(pairing.token);
+  const { stdout } = await promisify(execFile)("/bin/sh", [
+    "-c",
+    [
+      'node() { printf "%s\\n" "$BITBAY_URL" "$BITBAY_RUNNER_TOKEN" "$BITBAY_SITE_TOKEN" "$1"; }',
+      pairing.setupCommand,
+    ].join("\n"),
+  ]);
+  assert.deepEqual(stdout.trimEnd().split("\n"), [
+    base,
+    pairing.token,
+    env.BITBAY_SITE_TOKEN,
+    "bitbay-runner.mjs",
+  ]);
+  const replay = await request("/api/connections", body, headers);
+  assert.equal(replay.id, pairing.id);
+  assert.equal(replay.token, null);
+  assert.equal(replay.setupCommand, null);
+  const pair = (header) =>
+    request(
+      "/api/connections",
+      { ...body, operationId: crypto.randomUUID() },
+      header,
+    );
+  assert.equal(
+    (await pair({ "oai-authenticated-user-email": "member@example.test" }))
+      .setupCommand,
+    null,
+  );
+  assert.equal(
+    (await pair({ ...headers, "oai-authenticated-user-id": "" })).status,
+    401,
+  );
+  assert.equal(
+    (await pair({ ...headers, Origin: "https://elsewhere.test" })).status,
+    403,
+  );
+  for (const value of [
+    JSON.stringify(await request("/api/workspace")),
+    ...[...env.BUCKET.objects.values()].map((x) => x.bytes.toString()),
+  ]) {
+    assert.ok(
+      !value.includes(env.BITBAY_SITE_TOKEN) && !value.includes(pairing.token),
+    );
+  }
+  env.LOCAL_PREVIEW = true;
+  const dev = await pair({});
+  assert.ok(dev.setupCommand.includes(dev.token));
+  assert.ok(!dev.setupCommand.includes("BITBAY_SITE_TOKEN"));
 });
 
 test("arrival policy queues creations, moves, approved drafts and repeats exactly once", async () => {
@@ -864,7 +1029,7 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
     }
     if (req.type === "control_request") emit({type: "control_response", response: {
       request_id: req.request_id, response: {models: [
-        {value: "reviewer", supportedEffortLevels: ["max"]}, {value: "fixed", supportsEffort: false}
+        {value: "reviewer", resolvedModel: "reviewer-v2", supportedEffortLevels: ["max"]}, {value: "fixed", supportsEffort: false}
       ]}
     }});
   }
@@ -875,6 +1040,7 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
 } else {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
+  if (harness === "claude" && process.env.CLAUDE_CODE_EFFORT_LEVEL) throw Error("Inherited effort overrides the selected role");
   writeFileSync("invocation.json", JSON.stringify({harness, args, input}));
   const output = JSON.stringify({summary: "Done"});
   if (harness === "codex") writeFileSync(args[args.indexOf("--output-last-message")+1], output);
@@ -903,6 +1069,7 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
     for (const [harness, model, thinking, cliModel] of [
       ["codex", "compiler", "xhigh", "compiler"],
       ["claude", "reviewer", "max", "reviewer"],
+      ["claude", "reviewer-v2", "max", "reviewer-v2"],
       ["claude", "fixed", "default", "fixed"],
       ["agy", "design", "low", "design-low"],
       ["agy", "auto-router", "default", "auto-router"],
@@ -920,6 +1087,7 @@ if (args[0] === "app-server" || (harness === "claude" && args.includes("--input-
             BITBAY_URL: base,
             BITBAY_RUNNER_TOKEN: "test-local-provider",
             BITBAY_ONCE: "1",
+            CLAUDE_CODE_EFFORT_LEVEL: "low",
             TEST_HARNESS: harness,
             TEST_MODEL: model,
             TEST_EFFORT: thinking,
@@ -1000,7 +1168,12 @@ test("switching back to the built-in planner answers pending briefings and recov
   const s = connectedWorkspace(),
     chief = s.roles.find((r) => r.id === "chief");
   const builtIn = { ...chief, type: "role.save" };
-  domain(s, { ...builtIn, model: "sonnet", thinking: "high" });
+  domain(s, {
+    ...builtIn,
+    harness: "claude",
+    model: "sonnet",
+    thinking: "high",
+  });
   for (const body of ["Summarize the board", "Add a settings panel"])
     domain(s, { type: "chief.chat", projectId: "platform", body });
   const claimed = claimJob(s, s.credentials[0]);

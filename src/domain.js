@@ -2,6 +2,7 @@ import { COLORS, LABELS, PRIORITIES, defaultSteps } from "./seed.js";
 
 import {
   PLANNER_MODEL,
+  inferHarness,
   isPlanner,
   localHarnesses,
   matchingCapability,
@@ -252,14 +253,19 @@ function saveRole(s, cmd, actor) {
       409,
     );
   const { model, thinking } = cmd;
+  const harness =
+    cmd.harness === undefined
+      ? inferHarness(s.credentials, { id: old?.id, model, thinking })
+      : cmd.harness;
   requireValue(
-    modelChoices(s.credentials, old?.id).get(model)?.has(thinking),
-    "Choose a model and thinking effort offered by a provider.",
+    modelChoices(s.credentials, old?.id, harness).get(model)?.has(thinking),
+    "Choose a model and thinking effort supported by the selected harness.",
   );
   const role = {
     id: old?.id || uid(),
     name: mustText(cmd.name, "Role name", 50),
     description: clean(cmd.description, 80),
+    harness,
     model,
     thinking,
     prompt: mustText(cmd.prompt, "System prompt", 10000),

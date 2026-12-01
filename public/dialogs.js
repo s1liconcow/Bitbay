@@ -25,7 +25,10 @@ import {
   relativeTime,
 } from "./icons.js";
 import {
+  defaultSelection,
+  harnessLabels,
   isPlanner,
+  localHarnesses,
   matchingCapability,
   modelChoices,
   providerOnline,
@@ -583,18 +586,21 @@ function workflow(d) {
 }
 function roleDialog(d) {
   const old = ui.s.roles.find((r) => r.id === d.id);
-  const models = modelChoices(ui.s.providers, d.id);
   const role = {
     name: "",
-    model: "",
-    thinking: "",
     description: "",
     prompt: "",
-    ...old,
+    ...(old || defaultSelection("codex", ui.s.providers)),
     ...d.form,
   };
+  const harnesses =
+    d.id === "chief" ? ["builtin", ...localHarnesses] : localHarnesses;
+  const models = modelChoices(ui.s.providers, d.id, role.harness);
   const efforts = [...(models.get(role.model) || [])];
   const valid = efforts.includes(role.thinking);
+  const available = ui.s.providers.filter(
+    (p) => providerOnline(p) && matchingCapability(p, role),
+  );
   const unavailable = role.model && !models.has(role.model);
   const modelOptions =
     option("", "Choose a model", role.model) +
@@ -626,8 +632,26 @@ function roleDialog(d) {
             'maxlength="80"',
           ),
         ) +
+        field(
+          "Harness",
+          select(
+            "harness",
+            (!role.harness ? option("", "Choose a harness", "") : "") +
+              harnesses
+                .map((h) => option(h, harnessLabels[h], role.harness))
+                .join(""),
+            "required",
+          ),
+        ) +
         '<div class="field-row">' +
-        field("Model", select("model", modelOptions, "required")) +
+        field(
+          "Model",
+          select(
+            "model",
+            modelOptions,
+            "required" + (!models.size ? " disabled" : ""),
+          ),
+        ) +
         field(
           "Thinking effort",
           select(
@@ -645,9 +669,14 @@ function roleDialog(d) {
           ),
         ) +
         "</div>" +
-        (!models.size || unavailable
-          ? '<p class="help-text">Connect a provider that offers the model and effort this role needs.</p>' +
-            button("Connect local provider", "connect", "terminal", "btn small")
+        (valid && role.harness !== "builtin"
+          ? '<p class="help-text">' +
+            (available.length
+              ? "Available on " +
+                esc(available.map((p) => p.label).join(", ")) +
+                "."
+              : "You can save this role now. Its tasks will wait for a provider that offers this selection.") +
+            "</p>"
           : "") +
         field(
           "System prompt",
@@ -833,14 +862,6 @@ function editDraft(d) {
 function connect(d) {
   const linked = ui.s.providers,
     token = d.token;
-  const code =
-    'export BITBAY_URL="' +
-    location.origin +
-    '"\nexport BITBAY_RUNNER_TOKEN="<provider token>"' +
-    (["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
-      ? ""
-      : '\nexport BITBAY_SITE_TOKEN="<private Site service token>"') +
-    "\nnode bitbay-runner.mjs";
   const body =
     '<p class="dialog-intro">Start a provider in your repository to run queued tasks with your local Codex, Claude or agy CLI. It reports the models and thinking efforts it can run.</p>' +
     (linked.length
@@ -858,32 +879,37 @@ function connect(d) {
           )
           .join("")
       : "") +
-    (token
-      ? '<div class="inline-info">' +
-        icon("lock", 15) +
-        'Copy this token now. It is shown once.</div><div class="share-field"><input class="control secret-token" readonly value="' +
-        esc(token) +
-        '" aria-label="Provider token">' +
-        ib("Copy provider token", "copy-token", "copy") +
-        "</div>"
-      : frm(
-          "connect",
-          field(
-            "Provider name",
-            input(
-              "label",
-              d.form?.label || "",
-              "e.g. Development laptop",
-              'required maxlength="70"',
-            ),
-          ) +
-            '<button class="btn primary" type="submit">' +
-            icon("link", 15) +
-            "Create provider token</button>",
-        )) +
-    '<hr class="section-rule"><h3 class="section-title">Start the local provider</h3><p class="help-text">Download the provider, sign in to your local CLI, and run these commands from the repository root.</p><pre class="code-block">' +
-    esc(code) +
-    '</pre><a class="btn small" href="/bitbay-runner.mjs" download="bitbay-runner.mjs">' +
+    (d.setupCommand
+      ? '<hr class="section-rule"><h3 class="section-title">Start the local provider</h3>' +
+        '<p class="help-text">Download the provider into your repository. Copy the command before closing this dialog, then run it in that directory.</p>' +
+        button("Copy setup command", "copy-setup", "copy", "btn primary") +
+        '<details class="setup-command"><summary>Show command and credentials</summary><pre class="code-block">' +
+        esc(d.setupCommand) +
+        "</pre></details>"
+      : token
+        ? '<div class="inline-info">' +
+          icon("lock", 15) +
+          'Copy this provider token before closing. Ask the Site owner for private Site access to run it locally.</div><div class="share-field"><input class="control secret-token" readonly value="' +
+          esc(token) +
+          '" aria-label="Provider token">' +
+          ib("Copy provider token", "copy-token", "copy") +
+          "</div>"
+        : frm(
+            "connect",
+            field(
+              "Provider name",
+              input(
+                "label",
+                d.form?.label || "",
+                "e.g. Development laptop",
+                'required maxlength="70"',
+              ),
+            ) +
+              '<button class="btn primary" type="submit">' +
+              icon("link", 15) +
+              "Create provider token</button>",
+          )) +
+    '<hr class="section-rule"><a class="btn small" href="/bitbay-runner.mjs" download="bitbay-runner.mjs">' +
     icon("download", 14) +
     "Download local provider</a>";
   return frame("Connect local provider", body, {

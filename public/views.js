@@ -1,4 +1,5 @@
 import {
+  harnessLabels,
   isPlanner,
   matchingCapability,
   providerOnline,
@@ -373,8 +374,9 @@ export function createWorkspaceViews({
           const matches = ui.s.providers.filter((p) =>
             matchingCapability(p, role),
           );
-          const availability = !role.model
-            ? "Choose a model"
+          const configured = role.harness && role.model;
+          const availability = !configured
+            ? "Configure role"
             : matches.some(providerOnline)
               ? "Provider online"
               : "Waiting for a matching provider";
@@ -387,7 +389,9 @@ export function createWorkspaceViews({
             esc(role.name) +
             "</h2><p>" +
             esc(role.description) +
-            "</p><dl><dt>Model</dt><dd>" +
+            "</p><dl><dt>Harness</dt><dd>" +
+            esc(harnessLabels[role.harness] || "Choose a harness") +
+            "</dd><dt>Model</dt><dd>" +
             esc(role.model || "Unconfigured") +
             "</dd><dt>Thinking effort</dt><dd>" +
             esc(role.thinking || "—") +
@@ -398,10 +402,10 @@ export function createWorkspaceViews({
               ? button("Open briefing", "chief", "message", "btn small")
               : button(
                   availability,
-                  role.model ? "queue" : "role",
-                  role.model ? "list" : "pencil",
+                  configured ? "queue" : "role",
+                  configured ? "list" : "pencil",
                   "btn small",
-                  role.model ? "" : attr("id", role.id),
+                  configured ? "" : attr("id", role.id),
                 )) +
             "</div></article>"
           );
@@ -435,8 +439,8 @@ export function createWorkspaceViews({
         ? [provider?.label || "Local provider", j.harness]
             .filter(Boolean)
             .join(" · ")
-        : !role.model
-          ? "Role needs a model"
+        : !role.harness || !role.model
+          ? "Role needs configuration"
           : ready
             ? "Awaiting pickup"
             : "Waiting for a matching provider";

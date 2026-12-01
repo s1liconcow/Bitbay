@@ -183,15 +183,22 @@ async function claudeCatalog() {
       const models = message.response.response?.models;
       if (!Array.isArray(models))
         throw Error("Claude did not report its available models");
-      return models
-        .map((m) => ({
-          harness: "claude",
-          model: m.value === "default" ? m.resolvedModel : m.value,
-          efforts: m.supportedEffortLevels?.length
-            ? m.supportedEffortLevels
-            : ["default"],
-        }))
-        .filter((m) => m.model);
+      const catalog = new Map();
+      for (const m of models) {
+        const efforts = m.supportedEffortLevels?.length
+          ? m.supportedEffortLevels
+          : ["default"];
+        for (const model of [m.value, m.resolvedModel]) {
+          if (!model || model === "default") continue;
+          if (!catalog.has(model)) catalog.set(model, new Set());
+          for (const effort of efforts) catalog.get(model).add(effort);
+        }
+      }
+      return [...catalog].map(([model, efforts]) => ({
+        harness: "claude",
+        model,
+        efforts: [...efforts],
+      }));
     },
   );
 }
@@ -410,6 +417,9 @@ async function execute(job) {
   try {
     const [cmd, args, useFile] = commandFor(job, lastFile);
     const env = childEnv();
+    // In Claude Code this environment setting takes precedence over --effort.
+    if (!config.command && job.harness === "claude")
+      delete env.CLAUDE_CODE_EFFORT_LEVEL;
     for (const prefix of ["BITBAY_", "FOUNDRY_"]) {
       env[prefix + "MODEL"] = job.role.model;
       env[prefix + "THINKING"] = job.role.thinking;
