@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { filenameMetadata, storedFilename } from "./object-metadata.js";
 
 export async function fileStorage(directory) {
   const defaultDir = ".bitbay/data";
@@ -93,18 +94,11 @@ export function s3Storage({ bucket, region, endpoint, pathStyle, prefix = "" }) 
         object.Body?.destroy();
         throw new Error("Object storage returned an object without an ETag.");
       }
-      const encoded = object.Metadata?.["bitbay-filename"];
-      let filename = object.Metadata?.name;
-      if (encoded) {
-        try {
-          filename = decodeURIComponent(encoded);
-        } catch {}
-      }
       return {
         body: object.Body.transformToWebStream(),
         etag: object.ETag,
         contentType: object.ContentType,
-        filename,
+        filename: storedFilename(object.Metadata),
       };
     },
     async put(key, value, { ifMatch, ifNoneMatch, contentType, filename }) {
@@ -116,7 +110,7 @@ export function s3Storage({ bucket, region, endpoint, pathStyle, prefix = "" }) 
           IfMatch: ifMatch,
           IfNoneMatch: ifNoneMatch,
           ContentType: contentType,
-          Metadata: filename ? { "bitbay-filename": encodeURIComponent(filename) } : undefined,
+          Metadata: filenameMetadata(filename),
         }));
       } catch (error) {
         if ([409, 412].includes(error.$metadata?.httpStatusCode)) return null;

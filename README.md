@@ -61,6 +61,18 @@ Run bitbay on any Node.js or container host that can reach a private S3-compatib
 
 If you already operate S3 Append Proxy, you can set `BITBAY_S3_ENDPOINT` to its native S3 listener. Use the gateway's client credentials and keep reads in live-validation mode with a zero cache TTL. The upstream bucket still supplies the write conditions. [S3 Append Proxy gateway setup](https://github.com/s1liconcow/s3-append-proxy/blob/main/docs/s3-api.md)
 
+### Deploy on Cloudflare Workers and R2
+
+The `bitbay` Worker serves the UI and API and stores the workspace and artifacts in a private `bitbay-production` R2 bucket. Create that bucket in the deployment account or set the bucket name in `cloudflare.config.ts`. The deployment uses the account's `workers.dev` subdomain.
+
+```sh
+npm ci
+npx cf build
+npx cf deploy
+```
+
+Sign in with `npx cf auth login` before deploying. For the first deploy, use `npx cf deploy --secrets-file .env.cloudflare` and put `BITBAY_USERS` in that file using the same account format shown above. Cloudflare stores it as a Worker secret. [Cloudflare CLI deployment reference](https://developers.cloudflare.com/cf/projects/)
+
 ### Move an existing workspace
 
 Reuse the existing bucket, or stop writes and copy `factory/workspace-v1.json`, `files/`, and `traces/` to the target bucket before starting the new instance. Preserve the object keys, content types, and custom metadata. If the old host manages the bucket, obtain an export of these objects before cutover. Point `BITBAY_S3_PREFIX` to the copied namespace if you used a prefix. For returning members, set the account's optional `id` to the matching `members[].id` in the workspace JSON to preserve assignments and attribution. Existing provider tokens are backed by the workspace data. Update `BITBAY_URL` on each provider machine and download the current runner script.
