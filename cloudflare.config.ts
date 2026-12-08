@@ -1,28 +1,72 @@
-import { bindings, defineConfig } from "cf/config";
-
-const sender = "access@notify.bitbay.challoner.dev";
-
+import { bindings, defineConfig, exports, triggers } from "cf/config";
+const workerName = process.env.BITBAY_WORKER || "bitbay";
+const origin =
+  process.env.BITBAY_ORIGIN || "https://bitbay.dchalloner.workers.dev";
+const bucket = process.env.BITBAY_BUCKET || "bitbay-production";
+const queue = process.env.BITBAY_QUEUE || workerName + "-channel-work";
+const sender =
+  process.env.BITBAY_EMAIL_FROM || "access@notify.bitbay.challoner.dev";
 export default defineConfig({
   worker: {
-    name: "bitbay",
-    entrypoint: "./src/worker.js",
-    compatibilityDate: "2026-11-30",
+    name: workerName,
+    entrypoint: "./server/cloud-worker.js",
+    compatibilityDate: "2026-12-07",
     compatibilityFlags: ["nodejs_compat"],
     workersDev: true,
     previewUrls: false,
     assets: { htmlHandling: "none", runWorkerFirst: true },
+    exports: { WorkspaceLive: exports.durableObject({ storage: "sqlite" }) },
+    triggers: [
+      triggers.queue({
+        name: queue,
+        maxBatchSize: 1,
+        maxBatchTimeout: 1,
+        maxRetries: 20,
+        retryDelay: 3,
+      }),
+    ],
     env: {
+      AI: bindings.ai(),
+      BROWSER: bindings.browser(),
+      WORK: bindings.queue({ name: queue }),
+      LIVE: bindings.durableObject({
+        worker: workerName,
+        exportName: "WorkspaceLive",
+      }),
+      CHIEF_LIMIT: bindings.rateLimit({
+        namespace: "2488791",
+        simple: { limit: 12, period: 60 },
+      }),
       ASSETS: bindings.assets(),
-      BITBAY_BUCKET: bindings.r2({ name: "bitbay-production" }),
-      BITBAY_ORIGIN: bindings.text("https://bitbay.dchalloner.workers.dev"),
-      BITBAY_OWNER: bindings.secret(),
-      BITBAY_AUTH_SECRET: bindings.secret(),
-      BITBAY_EMAIL_FROM: bindings.text(sender),
+      GIT: bindings.r2({ name: bucket }),
+      ORIGIN: bindings.text(origin),
+      SENDER: bindings.text(sender),
+      ...(process.env.BITBAY_ALIAS_ORIGIN
+        ? { ALIAS_ORIGIN: bindings.text(process.env.BITBAY_ALIAS_ORIGIN) }
+        : {}),
+      ...(workerName === "relaydeck"
+        ? { AUTH_SECRET: bindings.secret() }
+        : { BITBAY_AUTH_SECRET: bindings.secret() }),
+      ...(process.env.BITBAY_TRACE_URL
+        ? {
+            TRACE_URL: bindings.text(process.env.BITBAY_TRACE_URL),
+            TRACE_TOKEN: bindings.secret(),
+            ...(process.env.BITBAY_TRACE_WORKSPACE
+              ? {
+                  TRACE_WORKSPACE: bindings.text(
+                    process.env.BITBAY_TRACE_WORKSPACE,
+                  ),
+                }
+              : {}),
+          }
+        : {}),
       EMAIL: bindings.sendEmail({ allowedSenderAddresses: [sender] }),
     },
     observability: {
       enabled: true,
-      logs: { enabled: true },
+      headSamplingRate: 0.01,
+      redactQueryString: true,
+      logs: { enabled: true, headSamplingRate: 0.01, invocationLogs: false },
       traces: { enabled: true, headSamplingRate: 0.01 },
     },
   },

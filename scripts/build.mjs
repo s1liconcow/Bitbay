@@ -1,9 +1,30 @@
-import { cp, mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
-
-await rm("dist", { recursive: true, force: true });
-await mkdir("dist");
-for (const path of ["src", "public", "package.json", "package-lock.json"])
-  await cp(path, join("dist", path), { recursive: true });
-
-console.log("Built the bitbay Node application in dist/.");
+import { build } from "esbuild";
+import { mkdir, cp, rm } from "node:fs/promises";
+await mkdir("dist", { recursive: true });
+await rm("dist/assets", { force: true, recursive: true });
+await cp("public", "dist/assets", { recursive: true });
+await build({
+  entryPoints: ["web/app.jsx"],
+  outfile: "dist/assets/app.js",
+  bundle: true,
+  minify: true,
+  format: "esm",
+  target: "es2022",
+  jsxFactory: "h",
+  jsxFragment: "Fragment",
+  jsx: "automatic",
+  jsxImportSource: "preact",
+  legalComments: "none",
+});
+await build({
+  entryPoints: ["server/cloud-worker.js"],
+  outfile: "dist/worker.mjs",
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  conditions: ["worker", "browser"],
+  external: ["node:*", "cloudflare:workers"],
+  target: "es2022",
+  minify: true,
+  legalComments: "none",
+});

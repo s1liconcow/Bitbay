@@ -1,28 +1,29 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="atelier" data-brand-name="Bitbay">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <title>Workspace access · bitbay</title>
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css" />
+    <meta name="theme-color" content="#f8f6ef" />
+    <title>Workspace access · Bitbay</title>
+    <link rel="icon" href="/atelier-mark.png" />
+    <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/identity.css" />
+    <link rel="stylesheet" href="/themes.css" />
     <script type="module" src="/identity.js"></script>
   </head>
   <body data-screen="">
     <main class="identity-layout">
       <header class="identity-header">
-        <a href="/" aria-label="bitbay home"
-          ><img src="/brand/bitbay.svg" width="120" alt="bitbay"
-        /></a>
+        <a class="identity-brand" href="/" aria-label="Bitbay home">
+          <img src="/atelier-mark.png" width="34" height="34" alt="" /><strong>Bitbay</strong>
+        </a>
         <nav id="identity-nav" aria-label="Workspace" hidden>
-          <a href="/">Issue board</a><a href="/settings/access">Members</a
+          <a href="/app">Mission control</a><a href="/settings/access">Members</a
           ><a href="/account">Your account</a>
         </nav>
       </header>
       <section id="sign-in" class="identity-panel" hidden>
-        <h1 id="sign-in-title">Sign in to bitbay</h1>
+        <h1 id="sign-in-title">Sign in to Bitbay</h1>
         <p id="sign-in-intro">
           Use a passkey saved on this device or in your password manager.
         </p>
@@ -168,12 +169,12 @@
           <summary>Roles and permissions</summary>
           <dl class="identity-roles">
             <dt>Viewer</dt>
-            <dd>Read issues, activity, attachments and run traces.</dd>
+            <dd>Read channels, issues, repositories and run traces.</dd>
             <dt>Operator</dt>
-            <dd>Edit issues, upload files and manage runs.</dd>
+            <dd>Post messages, edit issues, commit changes and manage runs.</dd>
             <dt>Admin</dt>
             <dd>
-              Manage projects, workflows, providers, invitations and non-owner
+              Manage repositories, providers, invitations and non-owner
               members.
             </dd>
             <dt>Owner</dt>

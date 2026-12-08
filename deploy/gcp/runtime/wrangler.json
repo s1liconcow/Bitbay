@@ -1,0 +1,15 @@
+{
+  "name": "bitbay-live",
+  "main": "live.mjs",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-07",
+  "durable_objects": {
+    "bindings": [
+      { "name": "LIVE", "class_name": "WorkspaceLive" },
+      { "name": "LIMIT", "class_name": "ChiefLimit" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["WorkspaceLive", "ChiefLimit"] }
+  ]
+}

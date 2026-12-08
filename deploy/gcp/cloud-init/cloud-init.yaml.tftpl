@@ -1,0 +1,53 @@
+#cloud-config
+package_update: true
+packages: [ca-certificates, docker.io, e2fsprogs, python3, util-linux]
+write_files:
+  - path: /etc/bitbay/guest.json
+    permissions: '0644'
+    encoding: b64
+    content: ${guest_config}
+  - path: /usr/local/sbin/bitbay-disk
+    permissions: '0755'
+    encoding: b64
+    content: ${disk_script}
+  - path: /usr/local/sbin/bitbay-guest
+    permissions: '0755'
+    encoding: b64
+    content: ${guest_script}
+  - path: /etc/systemd/system/bitbay-disk.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Mount the Bitbay journal disk
+      After=local-fs.target
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/bitbay-disk
+  - path: /etc/systemd/system/bitbay@.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Bitbay %i
+      Requires=docker.service bitbay-disk.service
+      After=network-online.target docker.service bitbay-disk.service
+      Wants=network-online.target
+      StartLimitIntervalSec=0
+      [Service]
+      Type=simple
+      UMask=0077
+      ExecStartPre=-/usr/bin/docker rm -f bitbay-%i
+      ExecStart=/usr/local/sbin/bitbay-guest %i
+      ExecStop=/usr/bin/docker stop -t 45 bitbay-%i
+      TimeoutStopSec=60
+      Restart=always
+      RestartSec=10
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, docker.service]
+  - [systemctl, enable, --now, bitbay@append.service]
+%{ if full ~}
+  - [systemctl, enable, --now, bitbay@live.service]
+%{ endif ~}

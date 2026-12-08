@@ -1,34 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="atelier" data-brand-name="Bitbay">
   <head>
-    <meta charset="utf-8" />
-    <meta
-      name="viewport"
-      content="width=device-width,initial-scale=1,viewport-fit=cover"
-    />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#171917" />
-    <meta
-      name="description"
-      content="Route issues between people and coding agents with bitbay, a shared software factory."
-    />
-    <title>Issue board · bitbay</title>
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link
-      rel="preload"
-      href="/fonts/inter.woff2"
-      as="font"
-      type="font/woff2"
-      crossorigin
-    />
-    <link rel="stylesheet" href="/style.css" />
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#f8f6ef">
+    <meta name="description" content="An engineering workspace for team channels, issues, coding agents and Git repositories.">
+    <title>Issue board · Bitbay</title>
+    <link rel="icon" href="/atelier-mark.png">
+    <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/app.css">
+    <link rel="stylesheet" href="/collaboration.css">
+    <link rel="stylesheet" href="/themes.css">
+    <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <div id="app"><!--bitbay-board--></div>
-    <!--bitbay-data-->
-    <div id="overlay"></div>
-    <div id="popover"></div>
-    <div id="notifications" role="status" aria-live="polite"></div>
-    <script type="module" src="/app.js"></script>
+    <div id="app"><div class="boot"><img src="/atelier-mark.png" width="32" height="32" alt="">Opening workspace…</div></div>
   </body>
 </html>

@@ -1,0 +1,17 @@
+**
+!package.json
+!package-lock.json
+!public
+!public/**
+!server
+!server/**
+!web
+!web/**
+!scripts
+!scripts/build.mjs
+!deploy
+!deploy/gcp
+!deploy/gcp/runtime
+!deploy/gcp/runtime/**
+**/node_modules
+**/.celld

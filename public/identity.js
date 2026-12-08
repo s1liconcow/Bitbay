@@ -1,7 +1,9 @@
 import { hasRole, roleLabels, roles, workspacePath } from "./permissions.js";
+import { applyDocumentBrand } from "./branding.js";
 
 const $ = (id) => document.getElementById(id);
 const screen = document.body.dataset.screen;
+const brandName = document.documentElement.dataset.brandName;
 const status = $("identity-status");
 const canUsePasskeys =
   window.isSecureContext &&
@@ -13,7 +15,8 @@ const canUsePasskeys =
 const unsupported = "Open this page in a browser that supports passkeys.";
 let busy = false;
 const workspaceId = new URLSearchParams(location.search).get("workspace");
-const boardUrl = () => workspacePath("/", workspaceId) + location.hash;
+const boardUrl = () => workspacePath("/app", workspaceId) + location.hash;
+document.querySelector(".identity-brand").href = workspacePath("/app", workspaceId);
 for (const link of $("identity-nav").querySelectorAll("a"))
   link.href = workspacePath(link.getAttribute("href"), workspaceId);
 
@@ -40,7 +43,7 @@ async function call(path, body) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401 && ["account", "access"].includes(screen))
-      location.replace("/login");
+      location.replace(workspacePath("/login", workspaceId));
     throw new Error(data.error ?? "The request could not be completed.");
   }
   return data;
@@ -102,9 +105,9 @@ function launchSignIn() {
   const validInvite = !joining || /^[A-Za-z0-9_-]{43}$/.test(invite ?? "");
   document.title =
     (joining ? "Accept invitation" : signup ? "Create account" : "Sign in") +
-    " · bitbay";
+    " · " + brandName;
   if (joining) {
-    $("sign-in-title").textContent = "Join the bitbay workspace";
+    $("sign-in-title").textContent = "Join the workspace";
     $("sign-in-intro").textContent = validInvite
       ? "Enter the email address that received this invitation."
       : "This invitation link is incomplete. Ask a workspace admin for a new one.";
@@ -115,6 +118,14 @@ function launchSignIn() {
   const codeForm = $("code-form");
   const enroll = $("enroll-passkey");
   if (joining && validInvite) {
+    call("/auth/invite/branding", { invite }).then(({ brand }) => {
+      applyDocumentBrand(brand);
+      const wordmark = document.querySelector(".identity-brand");
+      wordmark.querySelector("strong").textContent = brand.name;
+      wordmark.querySelector("img").src = brand.mark;
+      wordmark.setAttribute("aria-label", brand.name + " home");
+      document.title = "Accept invitation · " + brand.name;
+    }).catch(() => {});
     call("/api/passkeys")
       .then((account) => {
         const join = $("join-account");
@@ -124,7 +135,7 @@ function launchSignIn() {
           const data = await call("/api/workspace/invitations/accept", {
             invite,
           });
-          location.replace(workspacePath("/", data.workspaceId));
+          location.replace(workspacePath("/app", data.workspaceId));
         });
       })
       .catch(() => {});
@@ -183,7 +194,7 @@ function launchSignIn() {
     await webauthn("/auth/enroll", "create", {
       replace: $("replace-key").checked,
     });
-    location.replace(joining || signup ? "/" : boardUrl());
+    location.replace(joining || signup ? "/app" : boardUrl());
   });
 }
 
@@ -222,7 +233,7 @@ function listRow(title, description, actions = []) {
 }
 
 async function loadAccount() {
-  document.title = "Your account · bitbay";
+  document.title = "Your account · " + brandName;
   const info = await call("/api/passkeys");
   $("account-email").textContent = `${info.email} · ${roleLabels[info.role]}`;
   $("passkey-note").textContent = !canUsePasskeys
@@ -326,7 +337,7 @@ function memberRow(member, access) {
 }
 
 async function loadAccess() {
-  document.title = "Members and access · bitbay";
+  document.title = "Members and access · " + brandName;
   const access = await call("/api/workspace/access");
   const admin = hasRole(access, "admin");
   $("your-role").textContent =

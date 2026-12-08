@@ -1,0 +1,4 @@
+# Set project_id, region, zone, name and mode through TF_VAR_* (see README).
+r2_account_id  = "0123456789abcdef0123456789abcdef"
+trace_bucket   = "my-bitbay-traces"
+archive_prefix = "bitbay-run-logs-v1"

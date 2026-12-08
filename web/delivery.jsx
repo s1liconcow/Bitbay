@@ -1,0 +1,625 @@
+import { h } from "preact";
+import { useState, useEffect } from "preact/hooks";
+import { I, Button, Pill, ago } from "./ui.jsx";
+import { Form, Field, Diff } from "./pages.jsx";
+import { agentName, phaseNames, reviewers, team } from "../public/team.js";
+function link(path, user, q) {
+  const url = new URL(path, location.origin);
+  if (!user.demo) url.searchParams.set("workspace", user.workspaceId);
+  if (q) for (const [k, v] of Object.entries(q)) url.searchParams.set(k, v);
+  return url.pathname + url.search;
+}
+const label = (r) =>
+  !r.role
+    ? r.harness
+    : r.role === "monitor"
+      ? "Impact monitor"
+      : r.role === "deploy"
+        ? "Deployment agent"
+        : agentName(r.role);
+export function Artifacts({ files, user }) {
+  if (!files?.length) return null;
+  return (
+    <div class="evidence-grid">
+      {files.map((f) => (
+        <a
+          key={f.id}
+          class="evidence-card"
+          href={link("/api/artifacts/" + f.id, user)}
+          download
+        >
+          <div>
+            {f.mime.startsWith("image/") ? (
+              <img
+                loading="lazy"
+                alt={f.name}
+                src={link("/api/artifacts/" + f.id, user, { preview: "1" })}
+              />
+            ) : (
+              <I n={f.kind === "report" ? "text" : "file"} size={22} />
+            )}
+          </div>
+          <span>
+            <strong>{f.name}</strong>
+            <small>
+              {f.kind} ·{" "}
+              {f.size >= 1048576
+                ? (f.size / 1048576).toFixed(1) + " MB"
+                : Math.ceil(f.size / 1024) + " KB"}
+            </small>
+          </span>
+          <I n="arrowdown" size={13} />
+        </a>
+      ))}
+    </div>
+  );
+}
+export function ReleaseLink({ release, user }) {
+  if (!release) return null;
+  return (
+    <div class="release-link">
+      <I n="cloud" />
+      <div>
+        <strong>
+          {release.repo} · {release.head.slice(0, 9)}
+        </strong>
+        <small>
+          {release.files} source {release.files === 1 ? "file" : "files"} ·{" "}
+          {release.artifacts} build{" "}
+          {release.artifacts === 1 ? "artifact" : "artifacts"} ·{" "}
+          {release.downloads}{" "}
+          {release.downloads === 1 ? "download" : "downloads"}
+        </small>
+      </div>
+      <a
+        class="btn small"
+        href={link("/api/releases/" + release.id, user)}
+        download
+      >
+        <I n="arrowdown" size={13} />
+        Release ZIP
+      </a>
+      {release.url && (
+        <a
+          class="btn small"
+          href={release.url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Deployment <I n="up" size={12} />
+        </a>
+      )}
+    </div>
+  );
+}
+export function Delivery({
+  issue: i,
+  data,
+  user,
+  mutate,
+  open,
+  go,
+  notify,
+  initialRevise = false,
+}) {
+  const [revise, showRevise] = useState(initialRevise),
+    [busy, B] = useState(false),
+    [err, E] = useState("");
+  const f = i.flow,
+    editable = user.role !== "viewer";
+  async function act(type, b, success) {
+    B(true);
+    E("");
+    try {
+      await mutate(type, b);
+      notify(success);
+    } catch (e) {
+      E(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  if (!f)
+    return editable ? (
+      <details class="delivery-start">
+        <summary>
+          <I n="play" size={14} />
+          Start agent delivery
+        </summary>
+        <Form
+          label="Start delivery"
+          submit={(b) =>
+            mutate("delivery.start", { id: i.id, ...b }).then(() =>
+              notify("Delivery started."),
+            )
+          }
+        >
+          <Field label="Repository">
+            <select name="repo">
+              <option value="">Channel default</option>
+              {data.repos.map((r) => (
+                <option value={r.id}>{r.name}</option>
+              ))}
+            </select>
+          </Field>
+        </Form>
+      </details>
+    ) : null;
+  const list = data.runs
+    .filter((r) => r.issue === i.id && r.cycle === f.cycle)
+    .sort((a, b) => a.created - b.created);
+  const release = data.releases.find((r) => r.id === f.published);
+  const steps = ["Build", "Review", "Approve", "Ship", "Monitor"];
+  const rank =
+    {
+      waiting: 0,
+      building: 0,
+      reviewing: 1,
+      changes: 1,
+      approval: 2,
+      shipping: 3,
+      monitoring: 4,
+      shipped: 5,
+      blocked: f.release ? 3 : f.candidate ? 1 : 0,
+      cancelled: 0,
+    }[f.phase] || 0;
+  return (
+    <section class="delivery-panel">
+      <header>
+        <h4>Delivery</h4>
+        <span class="mono subtle">Revision {f.cycle}</span>
+      </header>
+      <div class="delivery-phase">
+        <i class={"phase-dot " + f.phase} />
+        <strong>{phaseNames[f.phase] || f.phase}</strong>
+        {f.repo && (
+          <button onClick={() => go("repo", f.repo)}>
+            {f.repo}
+            <I n="up" size={11} />
+          </button>
+        )}
+      </div>
+      <div class="progress-steps">
+        {steps.map((t, n) => (
+          <span class={n < rank ? "past" : n === rank ? "current" : ""}>
+            {n < rank ? <I n="check" size={12} /> : <i />}
+            {t}
+          </span>
+        ))}
+      </div>
+      {f.error && <p class="form-error">{f.error}</p>}
+      {f.phase === "waiting" && (
+        <p class="note">
+          Implementation starts when a repository is available.
+        </p>
+      )}
+      <div class="session-links">
+        {list.map((r) => (
+          <button onClick={() => open("run", r.id)}>
+            <I
+              n={team.find((t) => t.id === r.role)?.icon || "activity"}
+              size={15}
+            />
+            <span>{label(r)}</span>
+            <small
+              class={
+                r.verdict === "changes_requested"
+                  ? "amber"
+                  : r.verdict === "pass"
+                    ? "mint"
+                    : ""
+              }
+            >
+              {r.verdict === "changes_requested"
+                ? "Changes requested"
+                : r.verdict === "pass"
+                  ? "Passed"
+                  : r.status}
+            </small>
+            <I n="next" size={12} />
+          </button>
+        ))}
+      </div>
+      {f.approval && (
+        <p class="approval-by">
+          <I n="checks" size={13} />
+          Approved by {f.approval.name} · {f.approval.head.slice(0, 9)}
+        </p>
+      )}
+      <ReleaseLink release={release} user={user} />
+      <div class="inline-actions">
+        {editable && f.phase === "approval" && (
+          <Button
+            primary
+            icon="checks"
+            disabled={busy}
+            onClick={() =>
+              act(
+                "delivery.approve",
+                {
+                  id: i.id,
+                  cycle: f.cycle,
+                  head: f.candidate.head,
+                  reviewToken: f.reviewToken,
+                },
+                "Release approved.",
+              )
+            }
+          >
+            LGTM and ship
+          </Button>
+        )}
+        {editable && !["waiting", "shipping"].includes(f.phase) && (
+          <Button icon="reply" onClick={() => showRevise(!revise)}>
+            Request revision
+          </Button>
+        )}
+        {f.thread && (
+          <Button
+            icon="thread"
+            onClick={() => go("channel", f.channel, f.thread)}
+          >
+            Delivery thread
+          </Button>
+        )}
+      </div>
+      {revise && (
+        <Form
+          label="Send revision"
+          submit={async (b) => {
+            await mutate("delivery.revise", { id: i.id, cycle: f.cycle, ...b });
+            showRevise(false);
+            notify("Revision queued.");
+          }}
+        >
+          <Field label="What should change?">
+            <textarea
+              name="text"
+              autoFocus
+              required
+              maxLength={4000}
+              rows={3}
+            />
+          </Field>
+        </Form>
+      )}
+      {err && (
+        <p class="form-error" role="alert">
+          {err}
+        </p>
+      )}
+    </section>
+  );
+}
+function useRunTrace(run, user) {
+  const [log, setLog] = useState(null);
+  const scope = user.workspaceId + "/" + run.id;
+  const active = ["Running", "Queued", "Paused"].includes(run.status);
+  useEffect(() => {
+    if (!run.streamed) return;
+    const abort = new AbortController();
+    let offset = 0, entries = [], timer;
+    async function read() {
+      let again = active, delay = 2500;
+      try {
+        const url = link("/api/runs/" + encodeURIComponent(run.id) + "/trace", user, {offset});
+        const response = await fetch(url, {signal: abort.signal});
+        if (!response.ok) throw Error("Could not load streamed activity.");
+        const page = await response.json();
+        entries = entries.concat(page.entries);
+        offset = page.next;
+        if (!abort.signal.aborted) setLog({scope, entries, error: ""});
+        if (page.more) { again = true; delay = 0; }
+      } catch (e) {
+        if (abort.signal.aborted) return;
+        setLog({scope, entries, error: e.message});
+        again = true; delay = 5000;
+      }
+      if (again && !abort.signal.aborted) timer = setTimeout(read, delay);
+    }
+    read();
+    return () => {abort.abort(); clearTimeout(timer);};
+  }, [scope, active, run.streamed]);
+  return run.streamed && log?.scope === scope ? log : {entries: [], error: ""};
+}
+export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
+  const [tab, T] = useState("Activity"),
+    [text, S] = useState(""),
+    [err, E] = useState(""),
+    [busy, B] = useState(false);
+  const i = data.issues.find((i) => i.id === r.issue),
+    editable = user.role !== "viewer",
+    active = ["Running", "Queued", "Paused"].includes(r.status),
+    chief = r.role === "chief";
+  async function action(type, b, msg) {
+    E("");
+    B(true);
+    try {
+      await mutate(type, { id: r.id, ...b });
+      if (type === "session.steer") S("");
+      notify(msg);
+    } catch (e) {
+      E(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  const artifacts = r.artifacts || [],
+    release = data.releases?.find(
+      (x) =>
+        x.id === r.releaseId ||
+        (x.issue === r.issue && x.cycle === r.cycle && x.head === r.head),
+    ),
+    branch =
+      !r.role || r.role === "developer"
+        ? r.branch
+        : data.runs.find((x) => x.id === r.build)?.branch;
+  const streamed = useRunTrace(r, user);
+  const activity = streamed.entries.length ? [...(r.log || []), ...streamed.entries].sort((a, b) => a.at - b.at) : r.log || [];
+  const counts = {
+    Activity: activity.length,
+    Artifacts: artifacts.length,
+    Steering: r.steers?.length,
+  };
+  return (
+    <div class="dialog-body session-inspector">
+      <header class="session-top">
+        <div class="session-symbol">
+          <I
+            n={team.find((t) => t.id === r.role)?.icon || "activity"}
+            size={22}
+          />
+        </div>
+        <div>
+          <span class="mono subtle">{r.harness}</span>
+          <h3>{label(r)}</h3>
+        </div>
+        <Pill tone={r.status === "Failed" ? "amber" : "mint"}>{r.status}</Pill>
+      </header>
+      <p class="session-task">
+        {i?.title ||
+          data.messages.find((m) => m.id === r.message)?.body ||
+          "Channel request"}
+      </p>
+      <div class="session-refs">
+        {i && (
+          <button onClick={() => open("issue", i.id)}>
+            <I n="issue" size={13} />
+            {i.id}
+          </button>
+        )}
+        {r.repo && (
+          <button onClick={() => go("repo", r.repo)}>
+            <I n="git" size={13} />
+            {r.repo}
+          </button>
+        )}
+        {(r.thread || i?.flow?.thread) && (
+          <button
+            onClick={() =>
+              go(
+                "channel",
+                r.channel || i.flow.channel,
+                r.thread || i.flow.thread,
+              )
+            }
+          >
+            <I n="thread" size={13} />
+            Thread
+          </button>
+        )}
+        {!!r.cycle && <small>Revision {r.cycle}</small>}
+      </div>
+      {r.executor === "local" && r.status === "Queued" && (
+        <p class="note">
+          Waiting for{" "}
+          {data.providers.find((p) => p.id === r.targetProvider)?.name ||
+            "a linked " + r.harness + " provider"}
+          {r.nextCheck
+            ? " · next check " + new Date(r.nextCheck).toLocaleTimeString()
+            : ""}
+          .
+        </p>
+      )}
+      {r.summary && <p class="session-summary">{r.summary}</p>}
+      {!r.role && r.status === "Review" && editable && (
+        <Button primary icon="merge" disabled={busy}
+          onClick={() => action("run.merge", {}, "Changes merged to main.")}>
+          Merge to main
+        </Button>
+      )}
+      {r.findings?.length > 0 && (
+        <ul class="finding-list">
+          {r.findings.map((v) => (
+            <li>{v}</li>
+          ))}
+        </ul>
+      )}
+      <nav class="session-tabs">
+        {[
+          "Activity",
+          "Artifacts",
+          "Steering",
+          ...(branch && r.head ? ["Diff"] : []),
+        ].map((t) => (
+          <button
+            aria-current={tab === t ? "page" : undefined}
+            onClick={() => T(t)}
+          >
+            {t}
+            {counts[t] > 0 && <small>{counts[t]}</small>}
+          </button>
+        ))}
+      </nav>
+      {tab === "Activity" && (
+        <>
+          <div class="session-timeline">
+            {streamed.error && <p class="form-error" role="status">{streamed.error}</p>}
+            {activity.map((l) => (
+              <div>
+                <i />
+                <time>
+                  {new Date(l.at).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </time>
+                <span>
+                  {l.actor && <b>{l.actor} </b>}
+                  {l.text}
+                </span>
+              </div>
+            ))}
+          </div>
+          {r.samples?.length > 0 && (
+            <div class="impact-table">
+              <h4>Impact observations</h4>
+              {r.samples.map((s) => (
+                <div>
+                  <time>{new Date(s.at).toLocaleTimeString()}</time>
+                  <b>
+                    {s.available && !s.alerts?.length ? "Healthy" : "Alert"}
+                  </b>
+                  <span>
+                    {s.metrics
+                      ? Object.entries(s.metrics)
+                          .map(([k, v]) => k + " " + v)
+                          .join(" · ")
+                      : s.latencyMs +
+                        " ms · " +
+                        s.downloads +
+                        " downloads · " +
+                        s.errors +
+                        " errors"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {tab === "Artifacts" && (
+        <>
+          <Artifacts files={artifacts} user={user} />
+          {r.head && (
+            <p class="git-evidence">
+              <I n="commit" size={15} />
+              Git commit <code>{r.head}</code>
+            </p>
+          )}
+          {["monitor", "deploy", "release"].includes(r.role) && (
+            <ReleaseLink release={release} user={user} />
+          )}
+          {!artifacts.length && !r.head && (
+            <p class="note">
+              Artifacts will appear here when the session produces them.
+            </p>
+          )}
+        </>
+      )}
+      {tab === "Diff" && (
+        <Diff api={api} repo={r.repo} branch={branch} session={r.id} />
+      )}
+      {tab === "Steering" && (
+        <div class="steering-log">
+          {r.steers?.length ? (
+            r.steers.map((s) => (
+              <div>
+                <strong>{s.by}</strong>
+                <small>{s.applied ? "Applied" : "Queued for next turn"}</small>
+                <p>{s.text}</p>
+              </div>
+            ))
+          ) : (
+            <p class="note">No steering instructions yet.</p>
+          )}
+        </div>
+      )}
+      {editable && (active || chief) && (
+        <div class="session-controls">
+          {active &&
+            !(
+              ["release", "deploy"].includes(r.role) && r.status === "Running"
+            ) && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (text.trim())
+                    action("session.steer", { text }, "Instructions queued.");
+                }}
+              >
+                <label>
+                  Steer session
+                  <textarea
+                    aria-label="Steering instructions"
+                    placeholder={
+                      r.role === "monitor"
+                        ? "Take 5 samples, or alert if latencyMs > 250"
+                        : r.role === "release"
+                          ? "Add a note to the release manifest…"
+                          : "Give the agent a new instruction…"
+                    }
+                    value={text}
+                    onInput={(e) => S(e.target.value)}
+                    maxLength={4000}
+                    rows={2}
+                  />
+                </label>
+                <Button
+                  type="submit"
+                  icon="send"
+                  disabled={!text.trim() || busy}
+                >
+                  Send instruction
+                </Button>
+              </form>
+            )}
+          {active && !chief && (
+            <div class="inline-actions">
+              {r.role && !(r.role === "deploy" && r.status === "Running") && (
+                <Button
+                  disabled={busy}
+                  icon={r.status === "Paused" ? "play" : "pause"}
+                  onClick={() =>
+                    action(
+                      r.status === "Paused"
+                        ? "session.resume"
+                        : "session.pause",
+                      {},
+                      r.status === "Paused"
+                        ? "Session resumed."
+                        : "Session paused.",
+                    )
+                  }
+                >
+                  {r.status === "Paused" ? "Resume session" : "Pause session"}
+                </Button>
+              )}
+              {!(r.role === "deploy" && r.status === "Running") && (
+                <Button
+                  disabled={busy}
+                  onClick={() => action("run.cancel", {}, "Session cancelled.")}
+                >
+                  Cancel session
+                </Button>
+              )}
+            </div>
+          )}
+          {chief && !active && (
+            <Button
+              icon="thread"
+              onClick={() => go("channel", r.channel, r.thread)}
+            >
+              Continue in thread
+            </Button>
+          )}
+        </div>
+      )}
+      {err && (
+        <p class="form-error" role="alert">
+          {err}
+        </p>
+      )}
+    </div>
+  );
+}

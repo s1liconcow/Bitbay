@@ -1,0 +1,9 @@
+r2_account_id   = "0123456789abcdef0123456789abcdef"
+trace_bucket    = "my-bitbay-traces"
+archive_prefix  = "bitbay-run-logs-v1"
+git_bucket      = "my-bitbay-staging"
+mail_from       = "access@your-verified-domain.example"
+vertex_location = "global"
+vertex_model    = "gemini-2.5-flash"
+# Set this only when the hostname actually forwards to the web service.
+# public_origin = "https://bitbay.example.com"

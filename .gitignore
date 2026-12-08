@@ -1,9 +1,21 @@
 node_modules/
+dist/
+.cf/
+.wrangler/
+.local/
 .bitbay/
 .sites-runtime/
-dist/
-.cloudflare/
 outputs/
-.env
-.env.*
 *.log
+.env*
+.cloudflare/
+
+# Local Terraform credentials, state and generated plans
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+**/.celld/

@@ -1,0 +1,6 @@
+**
+!deploy
+!deploy/gcp
+!deploy/gcp/runtime
+!deploy/gcp/runtime/gateway.mjs
+!deploy/gcp/runtime/start-gateway.mjs

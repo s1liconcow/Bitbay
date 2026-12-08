@@ -1,0 +1,2066 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createHmac, createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import worker from "../server/worker.js";
+import { r2Storage, tenantStorage } from "../server/tenants.js";
+import { editAuth, randomToken, tokenHash } from "../server/auth-store.js";
+import { command, providerWork, credentials } from "../server/operations.js";
+import { transact, publicState, readState } from "../server/state.js";
+import { repoView } from "../server/git.js";
+
+function bucket() {
+  const objects = new Map();
+  return {
+    async get(key) {
+      const obj = objects.get(key);
+      return obj && { ...obj };
+    },
+    async put(key, value, { onlyIf }) {
+      const old = objects.get(key);
+      if (
+        (onlyIf.has("If-None-Match") && old) ||
+        (onlyIf.has("If-Match") && old?.httpEtag !== onlyIf.get("If-Match"))
+      )
+        return null;
+      const body = Buffer.from(value),
+        httpEtag = '"' + createHash("sha256").update(body).digest("hex") + '"';
+      objects.set(key, { body, httpEtag, size: body.length });
+      return { httpEtag };
+    },
+  };
+}
+async function server(handler) {
+  const instance = http.createServer(handler);
+  instance.listen(0, "127.0.0.1");
+  await once(instance, "listening");
+  return {
+    origin: "http://127.0.0.1:" + instance.address().port,
+    close: () => {
+      instance.closeAllConnections();
+      instance.close();
+    },
+  };
+}
+async function fixture(bindings = {}) {
+  const git = bucket(),
+    root = r2Storage(git);
+  const app = await server(async (req, res) => {
+    try {
+      const url = "http://" + req.headers.host + req.url;
+      const request = new Request(url, {
+        method: req.method,
+        headers: req.headers,
+        ...(["GET", "HEAD"].includes(req.method)
+          ? {}
+          : { body: req, duplex: "half" }),
+      });
+      const out = await worker.fetch(request, {
+        GIT: git,
+        ORIGIN: app.origin,
+        AUTH_SECRET: "x".repeat(64),
+        ...bindings,
+      });
+      res.writeHead(out.status, Object.fromEntries(out.headers));
+      res.end(Buffer.from(await out.arrayBuffer()));
+    } catch (e) {
+      res.writeHead(500);
+      res.end("Test adapter error");
+    }
+  });
+  const tenant = crypto.randomUUID(),
+    session = randomToken();
+  await editAuth({ storage: root }, (auth, at) => {
+    auth.members.push({
+      id: "qa",
+      name: "QA engineer",
+      email: "qa@example.test",
+      handle: randomToken(),
+    });
+    auth.memberships.push({
+      workspaceId: tenant,
+      accountId: "qa",
+      id: "qa",
+      role: "owner",
+    });
+    auth.sessions.push({
+      hash: tokenHash(session),
+      origin: app.origin,
+      memberId: "qa",
+      workspaceId: tenant,
+      created: at,
+      expires: at + 3600000,
+    });
+  });
+  const storage = tenantStorage(root, tenant);
+  const request = (path, body, headers = {}) =>
+    fetch(app.origin + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        Cookie: "__Host-relaydeck-session=" + session,
+        Origin: app.origin,
+        "Content-Type": "application/json",
+        "X-Relaydeck-Request": "1",
+        ...headers,
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  const api = async (path, body, headers) => {
+    const res = await request(path, body, headers);
+    return { status: res.status, value: await res.json() };
+  };
+  const doCommand = async (type, values = {}) => {
+    const res = await api("/api/command", {
+      type,
+      requestId: crypto.randomUUID(),
+      ...values,
+    });
+    assert.equal(res.status, 200, res.value.error);
+    return res.value.result;
+  };
+  return { ...app, tenant, root, storage, request, api, doCommand };
+}
+test("workspace branding persists, merges independent edits and keeps logos tenant-scoped", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const scoped = (path, id = f.tenant) => path + "?workspace=" + id;
+  const state = async (id) => (await f.api(scoped("/api/state", id))).value.state.branding;
+  const save = (patch, requestId = crypto.randomUUID()) =>
+    f.api(scoped("/api/command"), { type: "workspace.branding", requestId, ...patch });
+  const defaults = { theme: "atelier", name: "", accent: "", logo: "" };
+  assert.deepEqual(await state(), defaults);
+  const { value: second } = await f.api("/api/workspaces", { operationId: crypto.randomUUID() });
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jr0kAAAAASUVORK5CYII=";
+  const id = crypto.randomUUID();
+  const changes = { theme: "relaydeck", logo: "data:image/png;base64," + png };
+  const writes = await Promise.all([save(changes, id), save({ name: "Studio & Press", accent: "#AA4422" })]);
+  assert.ok(writes.every((w) => w.status === 200));
+  const current = await state(), logo = "/api/branding/logo/" + current.logo;
+  assert.equal(current.theme, "relaydeck");
+  assert.equal(current.name, "Studio & Press");
+  assert.equal(current.accent, "#aa4422");
+  assert.equal(current.logo, createHash("sha256").update(Buffer.from(png, "base64")).digest("hex"));
+  const image = await f.request(scoped(logo));
+  assert.equal(image.headers.get("Content-Type"), "image/png");
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(png, "base64"));
+  assert.deepEqual(await state(second.workspaceId), defaults);
+  assert.equal((await f.request(scoped(logo, second.workspaceId))).status, 404);
+  assert.equal((await f.request(scoped(logo), undefined, { Cookie: "" })).status, 401);
+  assert.equal((await save({ theme: "unknown" })).status, 400);
+  assert.equal((await save({ accent: "paper" })).status, 400);
+  assert.equal((await save({ logo: "photo.jpg" })).status, 400);
+  assert.deepEqual(await state(), current);
+  await save({ theme: "atelier", name: "", accent: "", logo: "" });
+  await save(changes, id);
+  assert.deepEqual(await state(), defaults);
+  assert.equal((await f.request(scoped(logo))).status, 404);
+  for (const role of ["viewer", "operator", "admin"]) {
+    await editAuth({ storage: f.root }, (s) => {
+      s.memberships.find((m) => m.workspaceId === f.tenant).role = role;
+    });
+    assert.equal((await save({ name: "Shared branding" })).status, role === "admin" ? 200 : 403);
+  }
+});
+test("workspace branding reaches the initial HTML, account, access and valid invitation", async (t) => {
+  let mail;
+  const f = await fixture({
+    EMAIL: { send: async (msg) => { mail = msg; } },
+    ASSETS: { fetch: async (req) => new Response(await readFile(
+      new URL("../public" + new URL(req.url).pathname, import.meta.url),
+    )) },
+  });
+  t.after(f.close);
+  await f.doCommand("workspace.rename", { name: "Workshop" });
+  await f.doCommand("workspace.branding", { theme: "relaydeck", name: "Press & Type", accent: "#185e82" });
+  for (const path of ["/", "/account", "/settings/access"]) {
+    const page = await f.request(path + "?workspace=" + f.tenant);
+    const html = await page.text();
+    assert.equal(page.headers.get("Cache-Control"), "private, no-store");
+    assert.match(html, /data-theme="relaydeck"/);
+    assert.match(html, /data-brand-name="Press &amp; Type"/);
+    assert.match(html, /--accent:#185e82/);
+  }
+  const anonymous = await f.request("/?workspace=" + f.tenant, undefined, { Cookie: "" });
+  assert.match(await anonymous.text(), /data-brand-name="Bitbay"/);
+  const invite = await f.api("/api/workspace/invitations", {
+    name: "Guest", email: "guest@example.test", role: "viewer",
+  });
+  assert.equal(invite.status, 201);
+  assert.match(mail.text, /Workshop on Press & Type/);
+  const token = new URLSearchParams(new URL(invite.value.acceptUrl).hash.slice(1)).get("invite");
+  const view = () => f.api("/auth/invite/branding", { invite: token }, { Cookie: "" });
+  const { value } = await view();
+  assert.equal(value.brand.theme, "relaydeck");
+  assert.equal(value.brand.name, "Press & Type");
+  assert.equal(value.brand.accent, "#185e82");
+  await f.api("/api/workspace/invitations/revoke", { id: invite.value.id });
+  assert.equal((await view()).status, 404);
+});
+test("Bitbay Terminal is an opt-in preset with its own initial HTML and workspace overrides", async (t) => {
+  const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  const f = await fixture({ ASSETS: { fetch: async () => new Response(html) } });
+  t.after(f.close);
+  const initial = await f.request("/app");
+  assert.match(await initial.text(), /data-theme="atelier"/);
+
+  await f.doCommand("workspace.branding", { theme: "bitbay" });
+  const selected = await f.request("/app");
+  const page = await selected.text();
+  assert.match(page, /data-theme="bitbay"/);
+  assert.match(page, /<title>Issue board · Bitbay<\/title>/);
+  assert.match(page, /rel="icon" href="\/bitbay-mark.png"/);
+  const { value } = await f.api("/api/state");
+  assert.equal(value.state.branding.theme, "bitbay");
+
+  await f.doCommand("workspace.branding", { name: "Patch Room", accent: "#86ddfa" });
+  const customized = await (await f.request("/app")).text();
+  assert.match(customized, /data-theme="bitbay" data-custom-accent/);
+  assert.match(customized, /data-brand-name="Patch Room"/);
+  assert.match(customized, /--accent:#86ddfa/);
+});
+test("R2 compare-and-swap keeps concurrent mutations and applies retries once", async () => {
+  const s = tenantStorage(r2Storage(bucket()), crypto.randomUUID()),
+    user = { id: "owner", name: "Owner", role: "owner" };
+  const action = {
+    type: "issue.create",
+    requestId: crypto.randomUUID(),
+    title: "Handle duplicate requests",
+    priority: "High",
+  };
+  await Promise.all([
+    command(s, user, action),
+    command(s, user, action),
+    command(s, user, {
+      ...action,
+      requestId: crypto.randomUUID(),
+      title: "Concurrent edit",
+    }),
+  ]);
+  const { state } = await readState(s);
+  assert.equal(state.issues.length, 2);
+  assert.equal(new Set(state.issues.map((i) => i.id)).size, 2);
+});
+test("membership gates reads and writes, including explicit workspace selection", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  assert.equal(
+    (await f.api("/api/state?workspace=" + crypto.randomUUID())).status,
+    403,
+  );
+  const denied = await f.api(
+    "/api/command",
+    {
+      type: "issue.create",
+      requestId: crypto.randomUUID(),
+      title: "Forbidden",
+    },
+    { Origin: "https://another.invalid" },
+  );
+  assert.equal(denied.status, 403);
+  await editAuth({ storage: f.root }, (s) => {
+    s.memberships[0].role = "viewer";
+  });
+  assert.equal((await f.api("/api/state")).status, 200);
+  assert.equal(
+    (
+      await f.api("/api/command", {
+        type: "repo.create",
+        name: "no-write",
+        requestId: crypto.randomUUID(),
+      })
+    ).status,
+    403,
+  );
+});
+test("a sample review has real Git objects and merges the reviewed commit", async () => {
+  const storage = tenantStorage(r2Storage(bucket()), "demo-" + "1".repeat(64)),
+    user = { id: "demo", name: "Demo", role: "operator" };
+  const review = await repoView(
+    storage,
+    "vector-api",
+    "runs/demo-events-review",
+    null,
+    true,
+  );
+  assert.equal(review.changes.length, 2);
+  const before = review.refs.main;
+  await command(storage, user, {
+    type: "run.merge",
+    id: "run-82",
+    requestId: crypto.randomUUID(),
+  });
+  const result = await repoView(storage, "vector-api", "main", "src/events.js");
+  assert.notEqual(result.head, before);
+  assert.equal(result.head, review.head);
+  assert.match(result.content, /text\/event-stream/);
+});
+test(
+  "downloadable provider claims an issue, clones Git, obtains a local response and publishes a mergeable review",
+  { timeout: 90000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(f.close);
+    let prompt;
+    let localTurns = 0;
+    const model = await server(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const request = JSON.parse(raw);
+      prompt = request.prompt;
+      localTurns++;
+      assert.equal(request.format.properties.files.type, "array");
+      assert.equal(request.stream, true);
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      const generated = JSON.stringify({
+        summary: "Added the requested status file.",
+        files:
+          localTurns === 1
+            ? [{ path: "README.md", content: "An incomplete proposal." }]
+            : [
+                { path: "status.txt", content: "ready\n" },
+                {
+                  path: ".relaydeck/artifacts/readiness.txt",
+                  content: "ready\n",
+                },
+              ],
+      });
+      res.write(
+        JSON.stringify({ response: generated.slice(0, 19), done: false }) +
+          "\n",
+      );
+      res.end(
+        JSON.stringify({ response: generated.slice(19), done: true }) + "\n",
+      );
+    });
+    t.after(model.close);
+    await f.doCommand("repo.create", { name: "edge-api" });
+    const message = await f.doCommand("message.post", {
+      channel: "engineering",
+      body: "Add a readiness file.",
+    });
+    const issue = await f.doCommand("issue.create", {
+      source: message.id,
+      title: "Add a readiness file",
+      description: "Use the contents ready plus a newline.",
+      requiredFiles: ["status.txt"],
+    });
+    const run = await f.doCommand("run.queue", {
+      issue: issue.id,
+      repo: "edge-api",
+      harness: "Ollama",
+    });
+    const provider = await f.doCommand("provider.create", {
+      name: "Test workstation",
+      harness: "Ollama",
+    });
+    const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+      env: {
+        ...process.env,
+        BITBAY_URL: f.origin,
+        BITBAY_TOKEN: provider.token,
+        OLLAMA_HOST: model.origin,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    t.after(() => child.kill());
+    let log = "";
+    child.stdout.on("data", (s) => (log += s));
+    child.stderr.on("data", (s) => (log += s));
+    let job;
+    for (let i = 0; i < 170; i++) {
+      job = (await readState(f.storage)).state.runs.find(
+        (r) => r.id === run.id,
+      );
+      if (["Review", "Failed", "Completed"].includes(job.status)) break;
+      await delay(220);
+    }
+    assert.equal(job.status, "Review", job.summary || log);
+    assert.match(prompt, /Add a readiness file/);
+    assert.match(prompt, /FILE README.md/);
+    assert.equal(localTurns, 2);
+    assert.match(prompt, /omitted these new files: status.txt/);
+    assert.ok(job.artifacts.some((a) => a.name === "readiness.txt"));
+    const diff = await repoView(
+      f.storage,
+      "edge-api",
+      job.branch,
+      "status.txt",
+      true,
+    );
+    assert.equal(diff.diff.after, "ready\n");
+    assert.equal(diff.diff.before, "");
+    assert.equal(diff.changes[0].status, "Added");
+    const state = (await f.api("/api/state")).value.state;
+    assert.equal(state.providers[0].hash, undefined);
+    assert.equal(state.runs[0].finishedLease, undefined);
+    await f.doCommand("run.merge", { id: run.id });
+    assert.equal(
+      (await repoView(f.storage, "edge-api", "main", "status.txt")).content,
+      "ready\n",
+    );
+    assert.equal((await readState(f.storage)).state.issues[0].stage, "Done");
+  },
+);
+test("a stale run lease cannot finish a reassigned attempt or mutate main", async () => {
+  const s = tenantStorage(r2Storage(bucket()), crypto.randomUUID()),
+    user = { id: "owner", name: "Owner", role: "owner" };
+  const act = async (type, b) =>
+    (await command(s, user, { type, ...b, requestId: crypto.randomUUID() }))
+      .result;
+  const i = await act("issue.create", { title: "Lease check" });
+  await act("repo.create", { name: "repo" });
+  const r = await act("run.queue", {
+    issue: i.id,
+    repo: "repo",
+    harness: "Codex CLI",
+  });
+  const p = await act("provider.create", {
+      name: "Provider",
+      harness: "Codex CLI",
+    }),
+    cred = credentials(p.token, "rdp"),
+    first = (await providerWork(s, cred, "claim", {})).job;
+  await transact(s, null, (state) => {
+    state.runs[0].expires = Date.now() - 1;
+    return {};
+  });
+  const second = (await providerWork(s, cred, "claim", {})).job;
+  assert.notEqual(first.branch, second.branch);
+  await assert.rejects(
+    () =>
+      providerWork(s, cred, "finish", {
+        run: r.id,
+        lease: first.lease,
+        summary: "Stale",
+      }),
+    (e) => e.status === 409,
+  );
+  await act("provider.revoke", { id: p.id });
+  await assert.rejects(
+    () => providerWork(s, cred, "claim", {}),
+    (e) => e.status === 401,
+  );
+  assert.equal(
+    publicState((await readState(s)).state).runs[0].status,
+    "Queued",
+  );
+});
+test("signed Slack and Linear deliveries are scoped, idempotent, and gated by the configured secret", async (t) => {
+  const { createHmac } = await import("node:crypto");
+  const f = await fixture();
+  t.after(f.close);
+  const secret = randomToken();
+  const slack = await f.doCommand("integration.connect", {
+    kind: "slack",
+    secret,
+    team: "TTEST",
+    remoteChannel: "CTEST",
+    channel: "engineering",
+  });
+  const linear = await f.doCommand("integration.connect", {
+    kind: "linear",
+    secret,
+  });
+  const deliver = async (kind, id, payload, signing = secret) => {
+    const raw = JSON.stringify(payload),
+      stamp = String(Math.floor(Date.now() / 1000)),
+      mac = createHmac("sha256", signing);
+    const headers =
+      kind === "slack"
+        ? {
+            "X-Slack-Request-Timestamp": stamp,
+            "X-Slack-Signature":
+              "v0=" + mac.update("v0:" + stamp + ":" + raw).digest("hex"),
+          }
+        : { "Linear-Signature": mac.update(raw).digest("hex") };
+    return fetch(f.origin + "/hooks/" + kind + "/" + f.tenant + "/" + id, {
+      method: "POST",
+      body: raw,
+      headers,
+    });
+  };
+  const time = Date.now(),
+    message = {
+      team_id: "TTEST",
+      event_id: "EvExample",
+      type: "event_callback",
+      event: {
+        type: "message",
+        channel: "CTEST",
+        user: "U123",
+        ts: Math.floor(time / 1000) + ".000001",
+        text: "Please investigate the build.",
+      },
+    };
+  assert.equal(
+    (await deliver("slack", slack.id, message, "wrong")).status,
+    401,
+  );
+  assert.equal(
+    (
+      await deliver("slack", slack.id, {
+        type: "url_verification",
+        challenge: "example",
+      })
+    ).status,
+    200,
+  );
+  await deliver("slack", slack.id, message);
+  await deliver("slack", slack.id, message);
+  const payload = {
+    action: "create",
+    type: "Issue",
+    webhookTimestamp: Date.now(),
+    organizationId: "workspace",
+    url: "https://linear.app/vector/issue/TST-5",
+    data: {
+      id: "source-5",
+      identifier: "TST-5",
+      title: "Sync status changes",
+      priority: 2,
+      state: { type: "started" },
+    },
+  };
+  assert.equal((await deliver("linear", linear.id, payload)).status, 200);
+  await deliver("linear", linear.id, payload);
+  const view = (await f.api("/api/state")).value.state;
+  assert.equal(view.messages.length, 1);
+  assert.equal(view.issues.length, 1);
+  assert.equal(view.issues[0].stage, "In progress");
+  assert.equal(view.issues[0].priority, "High");
+  assert.equal(view.integrations[0].secret, undefined);
+  assert.ok(
+    !JSON.stringify((await readState(f.storage)).state).includes(secret),
+  );
+  await f.doCommand("integration.disconnect", { id: linear.id });
+  assert.equal((await deliver("linear", linear.id, payload)).status, 404);
+});
+
+test("a channel chief executes a dependent issue and run plan once and records the requesting thread", async (t) => {
+  const calls = [];
+  const f = await fixture({
+    AI: {
+      async run(model, input) {
+        const request = JSON.parse(input.messages[1].content);
+        calls.push(request);
+        return {
+          response: {
+            reply: "",
+            actions: [
+              {
+                type: "issue.create",
+                args: {
+                  title: "Improve relay tests",
+                  priority: "High",
+                  lane: "design",
+                  label: "Feature",
+                },
+              },
+              {
+                type: "run.queue",
+                args: { issue: "$issue", repo: "app", harness: "Codex CLI" },
+              },
+            ],
+          },
+        };
+      },
+    },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  await f.doCommand("channel.create", { name: "shipping" });
+  const message = {
+    type: "message.post",
+    requestId: crypto.randomUUID(),
+    channel: "shipping",
+    body: "@chief Create an issue and dispatch the coding agent.",
+  };
+  const first = await f.api("/api/command", message),
+    again = await f.api("/api/command", message);
+  assert.equal(first.status, 200);
+  assert.equal(first.value.result.id, again.value.result.id);
+  const { state } = await readState(f.storage),
+    root = first.value.result.id;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].channel, "shipping");
+  assert.equal(state.issues.length, 1);
+  assert.equal(state.issues[0].source, root);
+  assert.equal(state.runs.length, 1);
+  assert.equal(state.runs[0].issue, state.issues[0].id);
+  const reply = state.messages.find((m) => m.parent === root);
+  assert.equal(reply.authorId, "chief:shipping");
+  assert.deepEqual(
+    reply.actions.map((a) => a.type),
+    ["issue.create", "run.queue"],
+  );
+  const data = (await f.api("/api/state")).value.state;
+  assert.notEqual(data.channels[0].chief.id, data.channels[1].chief.id);
+});
+test("queued chiefs recheck membership before mutating and hide private conversations from tools", async (t) => {
+  let work = [];
+  const f = await fixture({
+    WORK: {
+      async sendBatch(msg) {
+        work.push(...msg.map((x) => x.body));
+      },
+    },
+  });
+  t.after(f.close);
+  const operator = { id: "qa", name: "QA engineer", role: "owner" },
+    other = { id: "other", name: "Other", role: "operator" };
+  const dm = (
+    await command(
+      f.storage,
+      operator,
+      { type: "dm.open", person: "qa", requestId: crypto.randomUUID() },
+      [operator],
+    )
+  ).result.id;
+  const secret = (
+    await command(f.storage, operator, {
+      type: "message.post",
+      channel: dm,
+      body: "private content",
+      requestId: crypto.randomUUID(),
+    })
+  ).result.id;
+  const { state } = await readState(f.storage);
+  assert.ok(!publicState(state, other).channels.find((c) => c.id === dm));
+  assert.ok(!publicState(state, other).messages.find((m) => m.id === secret));
+  assert.equal(state.work?.length || 0, 0);
+  await assert.rejects(
+    () =>
+      command(f.storage, other, {
+        type: "message.post",
+        channel: dm,
+        body: "blocked",
+        requestId: crypto.randomUUID(),
+      }),
+    /not found/,
+  );
+  const msg = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Only authorized work",
+  });
+  assert.equal(work.length, 1);
+  await editAuth({ storage: f.root }, (auth) => {
+    auth.memberships[0].role = "viewer";
+  });
+  const { performWork } = await import("../server/background.js");
+  await performWork({}, f.storage, work[0].key, {
+    storage: f.root,
+    origin: f.origin,
+  });
+  const after = (await readState(f.storage)).state;
+  assert.equal(after.issues.length, 0);
+  assert.equal(after.work[0].status, "failed");
+  assert.ok(after.messages.find((m) => m.parent === msg.id && m.chief));
+});
+test("two-way Slack preserves thread timestamps, attribution, edits, pins, reactions, and webhook idempotence", async (t) => {
+  const calls = [];
+  const f = await fixture({
+    slackFetch: async (url, options) => {
+      if (new URL(url).hostname === "files.slack.com") {
+        calls.push({
+          method: "uploadBytes",
+          bytes: Buffer.from(options.body).toString(),
+        });
+        assert.equal(options.headers.Authorization, undefined);
+        return new Response("OK");
+      }
+      const method = new URL(url).pathname.split("/").at(-1),
+        params = options.body
+          ? JSON.parse(options.body)
+          : Object.fromEntries(new URL(url).searchParams);
+      assert.equal(options.headers.Authorization, "Bearer xoxb-fixture");
+      calls.push({ method, params });
+      const result =
+        method === "auth.test"
+          ? { user_id: "UAPP", team_id: "TEAM1", bot_id: "BAPP" }
+          : method === "users.info"
+            ? {
+                user: {
+                  id: params.user,
+                  team_id: "TEAM1",
+                  real_name: "QA engineer",
+                  profile: {
+                    email: "qa@example.test",
+                    display_name: "QA engineer",
+                  },
+                },
+              }
+            : method === "files.getUploadURLExternal"
+              ? {
+                  upload_url: "https://files.slack.com/upload/v1/fixture",
+                  file_id: "FUPLOAD01",
+                }
+              : method === "files.info"
+                ? {
+                    file: {
+                      shares: {
+                        public: { C001: [{ ts: "1800000099.000001" }] },
+                      },
+                    },
+                  }
+                : method === "users.conversations"
+                  ? {
+                      channels: [
+                        { id: "C001", name: "engineering" },
+                        {
+                          id: "C002",
+                          name: "releases",
+                          topic: { value: "Release train" },
+                        },
+                      ],
+                    }
+                  : method === "chat.postMessage"
+                    ? {
+                        ts:
+                          "1800000000." + String(calls.length).padStart(6, "0"),
+                      }
+                    : {};
+      return Response.json({ ok: true, ...result });
+    },
+  });
+  t.after(f.close);
+  const secret = "a signing secret for the fixture",
+    id = crypto.randomUUID(),
+    path = "/hooks/slack/" + f.tenant + "/" + id;
+  await f.doCommand("integration.connect", {
+    kind: "slack",
+    integrationId: id,
+    team: "TEAM1",
+    remoteChannel: "C001",
+    channel: "engineering",
+    secret,
+    botToken: "xoxb-fixture",
+    autoJoin: true,
+  });
+  async function deliver(event, event_id = crypto.randomUUID()) {
+    const payload = {
+        type: "event_callback",
+        team_id: "TEAM1",
+        event_id,
+        event,
+      },
+      stamp = Math.floor(Date.now() / 1000),
+      raw = JSON.stringify(payload),
+      signature =
+        "v0=" +
+        createHmac("sha256", secret)
+          .update("v0:" + stamp + ":" + raw)
+          .digest("hex");
+    const r = await f.api(path, payload, {
+      "X-Slack-Request-Timestamp": stamp,
+      "X-Slack-Signature": signature,
+    });
+    assert.equal(r.status, 200, r.value.error);
+  }
+  const root = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "Handoff from Relaydeck",
+  });
+  let post = calls.find((c) => c.method === "chat.postMessage");
+  assert.equal(post.params.channel, "C001");
+  assert.match(post.params.text, /QA engineer/);
+  let state = (await readState(f.storage)).state;
+  const parentTs = state.messages.find((m) => m.id === root.id).slack.ts;
+  await deliver({
+    type: "message",
+    channel: "C001",
+    ts: parentTs,
+    user: "UAPP",
+    bot_id: "BAPP",
+    text: post.params.text,
+    metadata: post.params.metadata,
+  });
+  const inbound = {
+    type: "message",
+    channel: "C001",
+    ts: "1800000001.002000",
+    thread_ts: parentTs,
+    user: "UUSER",
+    text: "<@UAPP> /issue Trace channel handoff",
+  };
+  await deliver(inbound, "event-dupe");
+  await deliver(inbound, "event-dupe");
+  state = (await readState(f.storage)).state;
+  assert.equal(
+    state.issues.length,
+    1,
+    JSON.stringify(
+      state.work.map((j) => ({
+        op: j.op,
+        kind: j.kind,
+        status: j.status,
+        error: j.error,
+      })),
+    ),
+  );
+  assert.equal(state.issues[0].title, "Trace channel handoff");
+  assert.equal(state.messages.length, 3);
+  const reply = state.messages.find((m) => m.source);
+  assert.equal(reply.author, "QA engineer");
+  assert.equal(reply.parent, root.id);
+  post = calls.filter((c) => c.method === "chat.postMessage").at(-1);
+  assert.equal(post.params.thread_ts, parentTs);
+  assert.equal(post.params.channel, "C001");
+  await f.doCommand("message.edit", { id: root.id, body: "Edited handoff" });
+  await f.doCommand("message.pin", { id: root.id, on: true });
+  await f.doCommand("message.react", {
+    id: root.id,
+    on: true,
+    emoji: "rocket",
+  });
+  assert.equal(
+    calls.find((x) => x.method === "chat.update").params.ts,
+    parentTs,
+  );
+  assert.equal(
+    calls.find((x) => x.method === "pins.add").params.timestamp,
+    parentTs,
+  );
+  assert.equal(
+    calls.find((x) => x.method === "reactions.add").params.name,
+    "rocket",
+  );
+  await deliver({
+    type: "reaction_added",
+    item: { type: "message", channel: "C001", ts: parentTs },
+    user: "UUSER",
+    reaction: "eyes",
+  });
+  await deliver({
+    type: "message",
+    subtype: "message_changed",
+    channel: "C001",
+    event_ts: "1800000003.001100",
+    message: {
+      text: "Edited from Slack",
+      ts: inbound.ts,
+      user: "UUSER",
+      thread_ts: parentTs,
+    },
+  });
+  await deliver({
+    type: "message",
+    subtype: "message_deleted",
+    channel: "C001",
+    deleted_ts: inbound.ts,
+    event_ts: "1800000004.001100",
+  });
+  await f.doCommand("message.delete", { id: root.id });
+  assert.equal(
+    calls.find((x) => x.method === "chat.delete").params.ts,
+    parentTs,
+  );
+  state = (await readState(f.storage)).state;
+  assert.equal(state.messages.find((m) => m.id === reply.id).deleted, true);
+  const file = await f.api(
+    "/api/files?channel=engineering",
+    { content: "file body" },
+    { "X-Filename": "notes.txt" },
+  );
+  assert.equal(file.status, 201);
+  const shared = await f.doCommand("message.post", {
+    channel: "engineering",
+    files: [file.value.id],
+    body: "Release notes",
+  });
+  assert.match(
+    calls.find((c) => c.method === "uploadBytes").bytes,
+    /file body/,
+  );
+  const complete = calls.find(
+    (c) => c.method === "files.completeUploadExternal",
+  );
+  assert.equal(complete.params.channel_id, "C001");
+  assert.deepEqual(complete.params.files, [
+    { id: "FUPLOAD01", title: "notes.txt" },
+  ]);
+  assert.equal(
+    (await readState(f.storage)).state.messages.find((m) => m.id === shared.id)
+      .slack.ts,
+    "1800000099.000001",
+  );
+  const visible = (await f.api("/api/state")).value.state;
+  assert.equal(
+    visible.channels.find((c) => c.name === "releases").chief.id,
+    "chief:slack-c002",
+  );
+  assert.equal(visible.integrations[0].twoWay, true);
+  assert.equal(visible.integrations[0].bot, undefined);
+  assert.equal(visible.integrations[0].historyAuth, undefined);
+});
+
+test("workflow changes preserve legacy cards, explicit steps and completed issues", async () => {
+  const { defaultLanes, laneFor } = await import("../public/workflow.js");
+  const storage = tenantStorage(r2Storage(bucket()), crypto.randomUUID()),
+    admin = { id: "test", role: "owner", name: "Owner" };
+  const rows = [
+    { id: "ENG-001", title: "Legacy card", stage: "In progress" },
+    {
+      id: "ENG-002",
+      title: "Design card",
+      stage: "In progress",
+      lane: "design",
+    },
+    { id: "ENG-003", title: "Completed card", stage: "Done", lane: "design" },
+  ];
+  await transact(storage, null, (s) => {
+    s.issues.push(...rows);
+    return {};
+  });
+  const lanes = defaultLanes.map((l) =>
+    l.id === "design" ? { ...l, name: "Design check", stage: "In review" } : l,
+  );
+  await command(storage, admin, {
+    type: "board.workflow",
+    requestId: crypto.randomUUID(),
+    lanes,
+  });
+  const { state } = await readState(storage);
+  assert.deepEqual(
+    state.issues.map((i) => [laneFor(i, state.lanes).id, i.stage]),
+    [
+      ["build", "In progress"],
+      ["design", "In review"],
+      ["design", "Done"],
+    ],
+  );
+});
+
+test("chief-issued credentials can only be opened by their human requester", async (t) => {
+  const f = await fixture({
+    AI: {
+      async run() {
+        return {
+          response: {
+            actions: [{ type: "repo.key", args: { repo: "app" } }],
+            reply: "",
+          },
+        };
+      },
+    },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  const trigger = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@chief Generate a Git credential for app.",
+  });
+  const view = (await f.api("/api/state")).value.state,
+    reply = view.messages.find((m) => m.parent === trigger.id);
+  assert.equal(reply.privateFor, "qa");
+  assert.equal(reply.actions[0].private, true);
+  assert.ok(!JSON.stringify(view).includes("rdg."));
+  const receipt = await f.api("/api/chief/private/" + reply.jobKey);
+  assert.equal(receipt.status, 200);
+  assert.match(receipt.value.results[0].value, /^rdg\./);
+  const { privateReceipt } = await import("../server/chief.js");
+  await assert.rejects(
+    () =>
+      privateReceipt(
+        { storage: f.root, emailSecret: "x".repeat(64) },
+        f.storage,
+        { id: "another-member" },
+        reply.jobKey,
+      ),
+    /private to the requester/,
+  );
+});
+
+test("a direct-message attachment cannot be posted to a public channel or fetched by a third party", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const dm = await f.doCommand("dm.open", { person: "qa" }),
+    file = await f.api(
+      "/api/files?channel=" + dm.id,
+      { content: "private" },
+      { "X-Filename": "notes.txt" },
+    );
+  assert.equal(file.status, 201);
+  const wrong = await f.api("/api/command", {
+    type: "message.post",
+    requestId: crypto.randomUUID(),
+    channel: "engineering",
+    body: "",
+    files: [file.value.id],
+  });
+  assert.equal(wrong.status, 403);
+  await f.doCommand("message.post", {
+    channel: dm.id,
+    files: [file.value.id],
+    body: "",
+  });
+  const { downloadFile } = await import("../server/files.js");
+  await assert.rejects(
+    () =>
+      downloadFile(f.storage, { id: "outsider", role: "owner" }, file.value.id),
+    /Channel not found/,
+  );
+  const data = await downloadFile(
+    f.storage,
+    { id: "qa", role: "owner" },
+    file.value.id,
+  );
+  assert.match(await data.text(), /private/);
+});
+
+function deliveryModel() {
+  let generation = 0;
+  return {
+    async run(model, input) {
+      const schema = input.response_format?.json_schema.properties;
+      if (schema?.files)
+        return {
+          response: {
+            summary: "Wrote the requested readiness marker.",
+            files: [
+              { path: "ready.txt", content: "ready " + ++generation + "\n" },
+            ],
+          },
+        };
+      if (schema?.verdict)
+        return {
+          response: {
+            summary: "Inspected the proposed marker and its requirement.",
+            verdict: "pass",
+            findings: [],
+          },
+        };
+      throw Error("Unexpected model call");
+    },
+  };
+}
+
+test("a channel ticket builds, receives independent reviews, invalidates stale approval and publishes the reviewed release", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  const state = async () => (await readState(f.storage)).state;
+  await f.doCommand("repo.create", { name: "delivery" });
+  const source = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  const first = await state(),
+    issue = first.issues[0],
+    flow = issue.flow;
+  assert.equal(
+    flow.phase,
+    "approval",
+    JSON.stringify(first.work.map((j) => [j.kind, j.status, j.error])),
+  );
+  assert.equal(flow.thread, source.id);
+  assert.deepEqual(Object.keys(flow.reviews).sort(), [
+    "design",
+    "qa",
+    "security",
+  ]);
+  for (const id of Object.values(flow.reviews)) {
+    const r = first.runs.find((x) => x.id === id);
+    assert.equal(r.verdict, "pass");
+    assert.equal(r.head, flow.candidate.head);
+    assert.equal(r.artifacts.length, 1);
+  }
+  assert.notEqual(first.repos[0].refs.main, flow.candidate.head);
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    parent: source.id,
+    body: "Request revisions: change the readiness marker.",
+  });
+  let s = await state(),
+    current = s.issues[0].flow;
+  assert.equal(current.cycle, 2);
+  assert.equal(current.phase, "approval");
+  assert.notEqual(current.reviewToken, flow.reviewToken);
+  await f.doCommand("message.react", {
+    id: flow.approvalMessage,
+    emoji: "lgtm",
+    on: true,
+  });
+  s = await state();
+  assert.equal(s.issues[0].flow.phase, "approval");
+  assert.equal(s.releases?.length || 0, 0);
+  await f.doCommand("message.react", {
+    id: current.approvalMessage,
+    emoji: "lgtm",
+    on: true,
+  });
+  s = await state();
+  assert.equal(
+    s.issues[0].flow.phase,
+    "monitoring",
+    JSON.stringify(s.work.map((j) => [j.kind, j.status, j.error])),
+  );
+  assert.equal(s.releases.length, 1);
+  assert.equal(s.repos[0].refs.main, current.candidate.head);
+  const history = await f.api(
+    "/api/repository?id=delivery&branch=main&compare=1&session=" +
+      flow.reviews.qa,
+  );
+  assert.equal(history.status, 200);
+  assert.equal(history.value.diff.after, "ready 1\n");
+  const { releaseDownload, artifactResponse } =
+    await import("../server/evidence.js");
+  const zip = Buffer.from(
+    await (await releaseDownload(f.storage, s.releases[0].id)).arrayBuffer(),
+  );
+  assert.equal(zip.readUInt32LE(), 0x04034b50);
+  assert.ok(zip.includes(Buffer.from("source/ready.txt")));
+  assert.ok(zip.includes(Buffer.from("artifacts/build-notes.md")));
+  assert.ok(zip.includes(Buffer.from("ready 2\n")));
+  const evidence = s.runs.find((x) => x.id === current.reviews.qa).artifacts[0];
+  assert.match(
+    await (await artifactResponse(f.storage, evidence.id)).text(),
+    /Inspected/,
+  );
+  assert.equal((await state()).releases[0].downloads, 1);
+  const { performWork } = await import("../server/background.js");
+  for (let n = 0; n < 2; n++) {
+    const { result: key } = await transact(f.storage, null, (s) => {
+      const j = s.work.find(
+        (w) => w.kind === "session" && w.status === "queued" && w.notBefore,
+      );
+      j.notBefore = 0;
+      return j.key;
+    });
+    await performWork({}, f.storage, key, {
+      storage: f.root,
+      origin: f.origin,
+    });
+  }
+  s = await state();
+  assert.equal(s.issues[0].flow.phase, "shipped");
+  const monitor = s.runs.find((x) => x.id === s.issues[0].flow.monitor);
+  assert.equal(monitor.samples.length, 3);
+  assert.equal(monitor.samples.at(-1).downloads, 1);
+  assert.ok(monitor.samples.every((m) => m.available && m.integrity));
+});
+
+test("retrying an interrupted revision keeps its previous candidate tree", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  const message = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  const prior = (await readState(f.storage)).state.issues[0].flow.candidate;
+  const p = await f.doCommand("provider.create", {
+      name: "Local developer",
+      harness: "Ollama",
+    }),
+    cred = credentials(p.token, "rdp");
+  await providerWork(f.storage, cred, "claim", { protocol: 2 });
+  const revise = () =>
+    f.doCommand("message.post", {
+      channel: "engineering",
+      parent: message.id,
+      body: "Request revision: polish the existing marker.",
+    });
+  await revise();
+  const { job } = await providerWork(f.storage, cred, "claim", { protocol: 2 });
+  assert.equal(job.start, prior.head);
+  await f.api(
+    "/api/provider/finish",
+    {
+      run: job.id,
+      lease: job.lease,
+      failed: true,
+      summary: "Generation interrupted.",
+    },
+    { Authorization: "Bearer " + p.token },
+  );
+  await revise();
+  const retry = (await providerWork(f.storage, cred, "claim", { protocol: 2 }))
+    .job;
+  assert.equal(retry.start, prior.head);
+  assert.notEqual(retry.start, retry.base);
+});
+
+test("a linked build accepts live steering, denies expired uploads and retains binary evidence", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "work" });
+  const p = await f.doCommand("provider.create", {
+    name: "Local builder",
+    harness: "Ollama",
+  });
+  const cred = credentials(p.token, "rdp");
+  await providerWork(f.storage, cred, "claim", { protocol: 2 });
+  const i = await f.doCommand("issue.create", {
+    title: "Produce a binary",
+    automate: true,
+    repo: "work",
+  });
+  const flow = (await readState(f.storage)).state.issues[0].flow;
+  assert.ok(flow);
+  let job = (await providerWork(f.storage, cred, "claim", { protocol: 2 })).job;
+  assert.equal(job.role, "developer");
+  await f.doCommand("session.pause", { id: job.id });
+  await f.doCommand("session.steer", {
+    id: job.id,
+    text: "Include original bytes.",
+  });
+  await f.doCommand("session.resume", { id: job.id });
+  const old = job;
+  job = (await providerWork(f.storage, cred, "claim", { protocol: 2 })).job;
+  assert.notEqual(job.lease, old.lease);
+  const endpoint =
+      f.origin + "/api/provider/artifact?run=" + job.id + "&name=build.bin",
+    bytes = Buffer.from([0, 1, 253, 254, 255]);
+  const push = (lease) =>
+    fetch(endpoint, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + p.token, "X-Run-Lease": lease },
+      body: bytes,
+    });
+  assert.equal((await push(old.lease)).status, 409);
+  const sent = await push(job.lease);
+  assert.equal(sent.status, 201, await sent.clone().text());
+  const before = await providerWork(f.storage, cred, "finish", {
+    run: job.id,
+    lease: job.lease,
+  });
+  assert.equal(before.status, "Running");
+  assert.equal(before.instructions[0].text, "Include original bytes.");
+  const ids = before.instructions.map((s) => s.id);
+  await providerWork(f.storage, cred, "heartbeat", {
+    run: job.id,
+    lease: job.lease,
+    applied: ids,
+  });
+  await f.api(
+    "/api/provider/finish",
+    {
+      run: job.id,
+      lease: job.lease,
+      applied: ids,
+      summary: "Generated original binary.",
+      check: {
+        head: job.start,
+        passed: true,
+        summary: "Read back the generated binary.",
+      },
+    },
+    { Authorization: "Bearer " + p.token },
+  );
+  const s = (await readState(f.storage)).state,
+    r = s.runs.find((r) => r.id === job.id);
+  assert.ok(r.steers[0].applied);
+  assert.equal(r.check.passed, true);
+  assert.equal(s.issues[0].flow.phase, "approval");
+  const { artifactResponse } = await import("../server/evidence.js");
+  assert.deepEqual(
+    Buffer.from(
+      await (
+        await artifactResponse(f.storage, r.artifacts[0].id)
+      ).arrayBuffer(),
+    ),
+    bytes,
+  );
+  await assert.rejects(
+    () =>
+      artifactResponse(
+        tenantStorage(f.root, crypto.randomUUID()),
+        r.artifacts[0].id,
+      ),
+    /not found/,
+  );
+});
+
+test("an approved release can deploy through a bound provider and poll its measured target health", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "target" });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  const flow = (await readState(f.storage)).state.issues[0].flow;
+  const p = await f.doCommand("provider.create", {
+    name: "Deploy runner",
+    harness: "Ollama",
+  });
+  const cred = credentials(p.token, "rdp"),
+    claim = async () =>
+      (
+        await providerWork(f.storage, cred, "claim", {
+          protocol: 2,
+          deployCapable: true,
+        })
+      ).job;
+  await claim();
+  await f.doCommand("repo.delivery", { repo: "target", provider: p.id });
+  await f.doCommand("message.react", {
+    id: flow.approvalMessage,
+    emoji: "lgtm",
+    on: true,
+  });
+  const deploy = await claim();
+  assert.equal(deploy.role, "deploy");
+  assert.equal(deploy.start, flow.candidate.head);
+  const fin = (r, data) =>
+    providerWork(f.storage, cred, "finish", {
+      run: r.id,
+      lease: r.lease,
+      ...data,
+    });
+  await fin(deploy, {
+    deploymentId: "fixture-release-1",
+    url: "https://service.example.test",
+    summary: "Deployed accepted SHA.",
+  });
+  for (let n = 0; n < 3; n++) {
+    await transact(f.storage, null, (s) => {
+      const m = s.runs.find((r) => r.role === "monitor");
+      m.notBefore = 0;
+      return {};
+    });
+    const m = await claim();
+    assert.equal(m.role, "monitor");
+    await fin(m, {
+      healthy: true,
+      metrics: { p95Ms: 20 + n },
+      summary: "Health probe returned OK.",
+    });
+  }
+  const s = (await readState(f.storage)).state;
+  assert.equal(s.issues[0].flow.phase, "shipped");
+  assert.equal(s.releases[0].deploymentId, "fixture-release-1");
+  assert.equal(s.releases[0].lastSample.metrics.p95Ms, 22);
+});
+
+test("Slack delivers native people and agent mentions, and only a matched workspace operator can approve", async (t) => {
+  const calls = [],
+    model = deliveryModel();
+  let sequence = 0;
+  const f = await fixture({
+    AI: {
+      run: (modelName, input) =>
+        input.response_format
+          ? model.run(modelName, input)
+          : { response: "I inspected the candidate." },
+    },
+    slackFetch: async (url, options) => {
+      const method = new URL(url).pathname.split("/").at(-1),
+        params = options.body
+          ? JSON.parse(options.body)
+          : Object.fromEntries(new URL(url).searchParams);
+      calls.push({ method, params });
+      const result =
+        method === "auth.test"
+          ? { team_id: "TLOCAL", user_id: "UBOT01", bot_id: "BLOCAL" }
+          : method === "users.info"
+            ? {
+                user: {
+                  id: params.user,
+                  team_id: "TLOCAL",
+                  real_name: params.user,
+                  profile: {
+                    email:
+                      params.user === "UOWNER"
+                        ? "qa@example.test"
+                        : "other@example.test",
+                  },
+                },
+              }
+            : method === "users.lookupByEmail"
+              ? { user: { id: "UOWNER", team_id: "TLOCAL" } }
+              : method === "chat.postMessage"
+                ? { ts: "1800000000." + String(++sequence).padStart(6, "0") }
+                : {};
+      return Response.json({ ok: true, ...result });
+    },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  const c = await f.doCommand("integration.connect", {
+    kind: "slack",
+    secret: "fixture integration secret",
+    team: "TLOCAL",
+    remoteChannel: "CLOCAL",
+    channel: "engineering",
+    botToken: "xoxb-test",
+  });
+  await f.doCommand("integration.slackAgents", {
+    id: c.id,
+    agentIds: { qa: "SQA01", developer: "UDEV01" },
+  });
+  const post = async (event) => {
+    const envelope = {
+        type: "event_callback",
+        team_id: "TLOCAL",
+        event_id: crypto.randomUUID(),
+        event,
+      },
+      raw = JSON.stringify(envelope),
+      stamp = Math.floor(Date.now() / 1000),
+      sig = createHmac("sha256", "fixture integration secret")
+        .update("v0:" + stamp + ":" + raw)
+        .digest("hex");
+    const res = await f.api("/hooks/slack/" + f.tenant + "/" + c.id, envelope, {
+      "X-Slack-Request-Timestamp": stamp,
+      "X-Slack-Signature": "v0=" + sig,
+    });
+    assert.equal(res.status, 200, res.value.error);
+  };
+  const msg = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@QA engineer can you check in?",
+    mentions: ["qa"],
+  });
+  let state = (await readState(f.storage)).state;
+  assert.ok(
+    calls.some(
+      (x) =>
+        x.method === "chat.postMessage" && x.params.text.includes("<@UOWNER>"),
+    ),
+  );
+  assert.ok(
+    !state.work.some((w) => w.kind === "address" && w.message === msg.id),
+  );
+  await post({
+    type: "message",
+    user: "UOWNER",
+    channel: "CLOCAL",
+    ts: "1800000001.700001",
+    text: "Hello <@UOWNER> from Slack",
+  });
+  state = (await readState(f.storage)).state;
+  const mentioned = state.messages.find(
+    (m) => m.body === "Hello <@UOWNER> from Slack",
+  );
+  assert.deepEqual(mentioned.mentions, ["qa"]);
+  assert.equal(mentioned.slackMentionNames.UOWNER, "QA engineer");
+  await post({
+    type: "message",
+    user: "UOWNER",
+    channel: "CLOCAL",
+    ts: "1800000001.700002",
+    text: "<!subteam^SQA01|qa> what would you review?",
+  });
+  state = (await readState(f.storage)).state;
+  assert.ok(
+    state.messages.some(
+      (m) => m.agent === "qa" && m.body === "I inspected the candidate.",
+    ),
+  );
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@qa what was reviewed?",
+  });
+  assert.ok(
+    calls.some(
+      (x) =>
+        x.method === "chat.postMessage" &&
+        x.params.text.includes("<!subteam^SQA01>"),
+    ),
+  );
+  await post({
+    type: "app_mention",
+    user: "UOWNER",
+    channel: "CLOCAL",
+    ts: "1800000001.700003",
+    text: "<@UBOT01> /issue Add a readiness marker",
+  });
+  state = (await readState(f.storage)).state;
+  const flow = state.issues[0].flow;
+  assert.equal(flow.phase, "approval");
+  const reviewed = state.messages.find((m) => m.id === flow.approvalMessage);
+  assert.ok(reviewed.slack?.ts);
+  const react = (user) =>
+    post({
+      type: "reaction_added",
+      user,
+      item: { type: "message", channel: "CLOCAL", ts: reviewed.slack.ts },
+      reaction: "lgtm",
+    });
+  await react("UGUEST");
+  assert.equal(
+    (await readState(f.storage)).state.issues[0].flow.phase,
+    "approval",
+  );
+  await react("UOWNER");
+  state = (await readState(f.storage)).state;
+  assert.equal(state.issues[0].flow.approval.by, "qa");
+  assert.equal(state.issues[0].flow.phase, "monitoring");
+  assert.equal(state.releases.length, 1);
+});
+
+test("a blocking reviewer and a viewer cannot release a candidate", async (t) => {
+  const base = deliveryModel();
+  const f = await fixture({
+    AI: {
+      async run(model, input) {
+        if (input.messages[0].content.startsWith("Review correctness"))
+          return {
+            response: {
+              verdict: "changes_requested",
+              summary: "The marker fails the QA acceptance criteria.",
+              findings: ["Include the required second line."],
+            },
+          };
+        return base.run(model, input);
+      },
+    },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  const s = (await readState(f.storage)).state,
+    i = s.issues[0],
+    f1 = i.flow;
+  assert.equal(f1.phase, "changes");
+  const approval = {
+    type: "delivery.approve",
+    id: i.id,
+    cycle: f1.cycle,
+    head: f1.candidate.head,
+    reviewToken: f1.reviewToken,
+  };
+  assert.equal(
+    (
+      await f.api("/api/command", {
+        ...approval,
+        requestId: crypto.randomUUID(),
+      })
+    ).status,
+    409,
+  );
+  await editAuth({ storage: f.root }, (auth) => {
+    auth.memberships[0].role = "viewer";
+  });
+  assert.equal(
+    (
+      await f.api("/api/command", {
+        ...approval,
+        requestId: crypto.randomUUID(),
+      })
+    ).status,
+    403,
+  );
+  assert.equal((await readState(f.storage)).state.releases?.length || 0, 0);
+});
+
+test("steering arriving during a hosted build discards its superseded output", async (t) => {
+  const base = deliveryModel();
+  let release,
+    enter,
+    turns = [];
+  const gate = new Promise((r) => (release = r)),
+    started = new Promise((r) => (enter = r));
+  const f = await fixture({
+    AI: {
+      async run(model, input) {
+        if (input.response_format.json_schema.properties.files) {
+          turns.push(JSON.parse(input.messages[1].content).steering);
+          if (turns.length === 1) {
+            enter();
+            await gate;
+          }
+        }
+        return base.run(model, input);
+      },
+    },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  const work = f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  await started;
+  const builder = (await readState(f.storage)).state.runs[0].id;
+  try {
+    await command(
+      f.storage,
+      { id: "qa", name: "QA engineer", role: "owner" },
+      {
+        type: "session.steer",
+        id: builder,
+        text: "Use the updated candidate.",
+        requestId: crypto.randomUUID(),
+      },
+    );
+  } finally {
+    release();
+  }
+  await work;
+  const s = (await readState(f.storage)).state;
+  assert.deepEqual(turns, [[], ["Use the updated candidate."]]);
+  assert.equal(s.issues[0].flow.phase, "approval");
+  assert.equal(s.runs.filter((r) => r.role === "qa").length, 1);
+  assert.equal(
+    (
+      await repoView(
+        f.storage,
+        "app",
+        s.issues[0].flow.candidate.branch,
+        "ready.txt",
+      )
+    ).content,
+    "ready 2\n",
+  );
+});
+
+test("a static web candidate attaches a scoped PNG, exposes its visual evidence to design, and archives review reports", async (t) => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/PFsAAAAASUVORK5CYII=",
+    "base64",
+  );
+  let reviewInput;
+  const f = await fixture({
+    BROWSER: {
+      async quickAction(action, options) {
+        assert.equal(action, "screenshot");
+        assert.equal(options.setJavaScriptEnabled, false);
+        assert.ok(options.rejectRequestPattern.length);
+        assert.match(options.html, /<style>body\{background:navy\}/);
+        return new Response(png, { headers: { "Content-Type": "image/png" } });
+      },
+    },
+    AI: {
+      async run(name, input) {
+        if (name.includes("gemma")) {
+          assert.equal(input.chat_template_kwargs?.enable_thinking, false);
+          assert.ok(
+            input.messages[0].content[1].image_url.url.startsWith(
+              "data:image/png;base64,",
+            ),
+          );
+          return {
+            choices: [
+              {
+                message: {
+                  content: "The supplied screenshot has a clear heading.",
+                },
+              },
+            ],
+          };
+        }
+        const type = input.response_format.json_schema.properties;
+        if (type.files)
+          return {
+            response: {
+              summary: "Added the status page.",
+              files: [
+                {
+                  path: "index.html",
+                  content:
+                    '<link rel="stylesheet" href="style.css"><h1>Release ready</h1>',
+                },
+                { path: "style.css", content: "body{background:navy}" },
+              ],
+            },
+          };
+        if (input.messages[0].content.startsWith("Review product design"))
+          reviewInput = JSON.parse(input.messages[1].content);
+        return {
+          response: {
+            verdict: "pass",
+            summary: "Reviewed the change.",
+            findings: [],
+          },
+        };
+      },
+    },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "web" });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a release page",
+  });
+  let s = (await readState(f.storage)).state;
+  const flow = s.issues[0].flow,
+    shot = s.runs
+      .find((r) => r.id === flow.builder)
+      .artifacts.find((a) => a.kind === "screenshot");
+  assert.ok(shot);
+  assert.ok(
+    reviewInput.artifacts.some((a) =>
+      a.visualObservation?.includes("clear heading"),
+    ),
+  );
+  assert.ok(
+    reviewInput.artifacts.some((a) => a.excerpt?.includes("status page")),
+  );
+  const { artifactResponse, releaseDownload } =
+    await import("../server/evidence.js");
+  const inline = await artifactResponse(f.storage, shot.id, true);
+  assert.equal(inline.headers.get("Content-Type"), "image/png");
+  assert.deepEqual(Buffer.from(await inline.arrayBuffer()), png);
+  await f.doCommand("message.react", {
+    id: flow.approvalMessage,
+    on: true,
+    emoji: "lgtm",
+  });
+  s = (await readState(f.storage)).state;
+  const archive = Buffer.from(
+    await (await releaseDownload(f.storage, s.releases[0].id)).arrayBuffer(),
+  );
+  assert.ok(archive.includes(png));
+  assert.ok(archive.includes(Buffer.from("reviews/design.md")));
+  assert.ok(archive.includes(Buffer.from("clear heading")));
+});
+
+test("operators can extend impact sampling and add a measured alert threshold", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  let s = (await readState(f.storage)).state;
+  await f.doCommand("message.react", {
+    id: s.issues[0].flow.approvalMessage,
+    on: true,
+    emoji: "lgtm",
+  });
+  s = (await readState(f.storage)).state;
+  const f1 = s.issues[0].flow;
+  await f.doCommand("session.steer", {
+    id: f1.monitor,
+    text: "Take 5 samples. Alert if downloads > 1.",
+  });
+  const { performWork } = await import("../server/background.js"),
+    { releaseDownload } = await import("../server/evidence.js");
+  const advance = async () => {
+    const { result } = await transact(f.storage, null, (s) => {
+      const job = s.work.find(
+        (w) => w.kind === "session" && w.status === "queued" && w.notBefore,
+      );
+      job.notBefore = 0;
+      return job.key;
+    });
+    await performWork({}, f.storage, result, {
+      storage: f.root,
+      origin: f.origin,
+    });
+  };
+  await advance();
+  await advance();
+  assert.equal(
+    (await readState(f.storage)).state.issues[0].flow.phase,
+    "monitoring",
+  );
+  await releaseDownload(f.storage, f1.published);
+  await releaseDownload(f.storage, f1.published);
+  await advance();
+  s = (await readState(f.storage)).state;
+  assert.equal(s.issues[0].flow.phase, "blocked");
+  assert.match(s.issues[0].flow.error, /downloads 2/);
+  assert.equal(s.releases[0].lastSample.alerts.length, 1);
+});
+
+test(
+  "the downloadable release runner deploys reviewed content to a service and reads the service health",
+  { timeout: 35000 },
+  async (t) => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises"),
+      { tmpdir } = await import("node:os"),
+      { join } = await import("node:path");
+    const f = await fixture({ AI: deliveryModel() });
+    t.after(f.close);
+    let active = "",
+      publishedKey = "",
+      reads = 0;
+    const service = await server(async (req, res) => {
+      if (req.method === "POST") {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const v = JSON.parse(Buffer.concat(chunks));
+        active = v.content;
+        publishedKey = v.id;
+        res.end("published");
+      } else {
+        reads++;
+        res.writeHead(active ? 200 : 503);
+        res.end(active);
+      }
+    });
+    t.after(service.close);
+    const dir = await mkdtemp(join(tmpdir(), "relay-release-test-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const deploy = join(dir, "ship.mjs"),
+      impact = join(dir, "impact.mjs");
+    const input =
+      '#!/usr/bin/env node\nimport fs from "node:fs";import crypto from "node:crypto";let stdin="";for await (const c of process.stdin)stdin+=c;const b=JSON.parse(stdin);\n';
+    await writeFile(
+      deploy,
+      input +
+        'const zip=fs.readFileSync(b.archive);if(crypto.createHash("sha256").update(zip).digest("hex")!==b.release.sha)process.exit(2);const content=fs.readFileSync(b.checkout+"/ready.txt","utf8");const res=await fetch(' +
+        JSON.stringify(service.origin) +
+        ',{method:"POST",body:JSON.stringify({content,id:b.idempotencyKey})});if(!res.ok)process.exit(3);console.log(JSON.stringify({deploymentId:b.idempotencyKey,summary:"Updated the live marker."}));',
+      { mode: 0o700 },
+    );
+    await writeFile(
+      impact,
+      input +
+        "const res=await fetch(" +
+        JSON.stringify(service.origin) +
+        ');const body=await res.text();console.log(JSON.stringify({healthy:res.ok,metrics:{statusCode:res.status,bodyBytes:Buffer.byteLength(body)},summary:"Polled the service."}));',
+      { mode: 0o700 },
+    );
+    await f.doCommand("repo.create", { name: "service" });
+    await f.doCommand("message.post", {
+      channel: "engineering",
+      body: "/issue Add a readiness marker",
+    });
+    const s = (await readState(f.storage)).state;
+    const p = await f.doCommand("provider.create", {
+      name: "Local release provider",
+      harness: "Ollama",
+    });
+    await providerWork(f.storage, credentials(p.token, "rdp"), "claim", {
+      protocol: 2,
+      deployCapable: true,
+    });
+    await f.doCommand("repo.delivery", { repo: "service", provider: p.id });
+    await f.doCommand("message.react", {
+      id: s.issues[0].flow.approvalMessage,
+      emoji: "lgtm",
+      on: true,
+    });
+    const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+      env: {
+        ...process.env,
+        BITBAY_URL: f.origin,
+        BITBAY_TOKEN: p.token,
+        RELAYDECK_SHIP_COMMAND: deploy,
+        RELAYDECK_IMPACT_COMMAND: impact,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    t.after(() => child.kill());
+    let output = "";
+    child.stderr.on("data", (b) => (output += b));
+    child.stdout.on("data", (b) => (output += b));
+    let after;
+    for (let n = 0; n < 100; n++) {
+      after = (await readState(f.storage)).state;
+      if (
+        after.releases[0].lastSample ||
+        after.issues[0].flow.phase === "blocked"
+      )
+        break;
+      await delay(180);
+    }
+    const r = after.releases[0];
+    assert.equal(
+      active,
+      "ready 1\n",
+      output + " " + (after.issues[0].flow.error || ""),
+    );
+    assert.equal(publishedKey, r.id);
+    assert.equal(r.deployStatus, "Shipped");
+    assert.equal(r.lastSample?.metrics.statusCode, 200, output);
+    assert.equal(r.lastSample.metrics.bodyBytes, 8);
+    assert.ok(reads >= 1);
+  },
+);
+
+test("QA blocks a claimed deliverable missing from the candidate Git tree", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Create a static index.html for the status page",
+  });
+  const s = (await readState(f.storage)).state,
+    i = s.issues[0],
+    flow = i.flow,
+    qa = s.runs.find((r) => r.id === flow.reviews.qa);
+  assert.equal(flow.phase, "changes");
+  assert.equal(qa.verdict, "changes_requested");
+  assert.match(qa.summary, /index\.html/);
+  assert.notEqual(s.repos[0].refs.main, flow.candidate.head);
+  await f.doCommand("message.react", {
+    id: flow.approvalMessage,
+    on: true,
+    emoji: "lgtm",
+  });
+  const after = (await readState(f.storage)).state;
+  assert.equal(after.releases?.length || 0, 0);
+  const { packageRelease } = await import("../server/evidence.js");
+  await assert.rejects(
+    () =>
+      packageRelease(
+        f.storage,
+        { ...i, flow: { ...flow, approval: { name: "Operator" } } },
+        {
+          id: "run-old",
+          repo: "app",
+          issue: i.id,
+          head: flow.candidate.head,
+          cycle: 1,
+        },
+        s.runs.find((r) => r.id === flow.builder),
+      ),
+    /index\.html/,
+  );
+});
+
+test("a failed executable check on the candidate requests changes even when the reviewer would pass", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "calculator" });
+  const p = await f.doCommand("provider.create", {
+      name: "Workstation",
+      harness: "Ollama",
+    }),
+    cred = credentials(p.token, "rdp");
+  await providerWork(f.storage, cred, "claim", { protocol: 2 });
+  await f.doCommand("issue.create", {
+    title: "Recalculate on input",
+    automate: true,
+    repo: "calculator",
+  });
+  const { job } = await providerWork(f.storage, cred, "claim", { protocol: 2 });
+  const upload = await fetch(
+    f.origin + "/api/provider/artifact?run=" + job.id + "&name=browser.json",
+    {
+      method: "POST",
+      headers: { Authorization: "Bearer " + p.token, "X-Run-Lease": job.lease },
+      body: '{"passed":false}',
+    },
+  );
+  assert.equal(upload.status, 201);
+  const finish = (head) =>
+    f.api(
+      "/api/provider/finish",
+      {
+        run: job.id,
+        lease: job.lease,
+        summary: "The calculator is ready.",
+        check: {
+          head,
+          passed: false,
+          summary: "Changing the target did not update the budget.",
+        },
+      },
+      { Authorization: "Bearer " + p.token },
+    );
+  assert.equal((await finish("0".repeat(40))).status, 409);
+  assert.equal((await finish(job.start)).status, 200);
+  const s = (await readState(f.storage)).state,
+    i = s.issues[0],
+    builder = s.runs.find((r) => r.id === job.id),
+    qa = s.runs.find((r) => r.id === i.flow.reviews.qa);
+  assert.equal(i.flow.phase, "changes");
+  assert.equal(qa.verdict, "changes_requested");
+  assert.match(qa.summary, /did not update/);
+  await f.doCommand("message.react", {
+    id: i.flow.approvalMessage,
+    on: true,
+    emoji: "lgtm",
+  });
+  assert.equal((await readState(f.storage)).state.releases?.length || 0, 0);
+  const { packageRelease } = await import("../server/evidence.js");
+  await assert.rejects(
+    () =>
+      packageRelease(
+        f.storage,
+        i,
+        { id: "run-legacy", repo: job.repo, head: job.start, cycle: 1 },
+        builder,
+      ),
+    /acceptance check did not pass/,
+  );
+});
+
+test("leased providers append idempotent private run logs without rewriting workspace state", async t => {
+  const token = "test-only-trace-token";
+  const entries = new Map();
+  const calls = [];
+  const f = await fixture({
+    TRACE_URL: "https://append.example.test",
+    TRACE_TOKEN: token,
+    async traceFetch(url, { method, headers, body }) {
+      const h = new Headers(headers);
+      calls.push({ method, path: url.pathname });
+      assert.equal(h.get("Authorization"), "Bearer " + token);
+      if (method === "POST") {
+        const id = h.get("Idempotency-Key");
+        const prior = entries.get(id);
+        if (prior && prior !== body) return new Response(null, {status:409});
+        entries.set(id, body);
+        return new Response(null, {status:prior ? 200 : 201});
+      }
+      const [,first,last] = /^bytes=(\d+)-(\d+)$/.exec(h.get("Range"));
+      const bytes = Buffer.from([...entries.values()].join(""));
+      if (+first >= bytes.length) return new Response(null,{status:416});
+      const end = Math.min(+last + 1, bytes.length);
+      return new Response(bytes.subarray(+first,end),{status:206,headers:{"Content-Range":`bytes ${first}-${end-1}/${bytes.length}`}});
+    }
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name:"trace-code" });
+  const issue = await f.doCommand("issue.create", {title:"Trace the build"});
+  const run = await f.doCommand("run.queue", {issue:issue.id,repo:"trace-code",harness:"Codex CLI"});
+  const provider = await f.doCommand("provider.create",{ name:"Runner",harness:"Codex CLI" });
+  const headers = {Authorization:"Bearer "+provider.token};
+  const {value:{job}} = await f.api("/api/provider/claim",{protocol:3},headers);
+  assert.equal(job.id,run.id);
+  assert.equal(job.streamed,true);
+  const path = "/api/runs/" + run.id + "/trace";
+  const post = b => f.api("/api/provider/trace",b,headers);
+  const event = {run:run.id,lease:job.lease,id:crypto.randomUUID(),at:Date.now(),text:"Built café 💡"};
+  const snapshot = (await readState(f.storage)).etag;
+  assert.equal((await post({...event,lease:"stale"})).status,409);
+  assert.equal((await post({...event,id:"-".repeat(36)})).status,400);
+  assert.equal(calls.length,0);
+  assert.deepEqual((await f.api(path)).value,{entries:[],next:0,more:false});
+  assert.equal((await post(event)).status,200);
+  assert.equal((await post(event)).status,200);
+  assert.equal((await post({...event,text:"different intent"})).status,409);
+  assert.equal((await readState(f.storage)).etag,snapshot);
+  const first = (await f.api(path)).value;
+  assert.deepEqual(first.entries,[{id:event.id,at:event.at,text:event.text}]);
+  assert.equal(first.next,Buffer.byteLength(entries.get(event.id)));
+  assert.deepEqual((await f.api(path+"?offset="+first.next)).value,{entries:[],next:first.next,more:false});
+  assert.equal((await f.api(path+"?offset=-1")).status,400);
+  assert.equal((await f.request(path+"?workspace="+f.tenant,undefined,{Cookie:""})).status,401);
+  await f.doCommand("provider.revoke",{id:provider.id});
+  assert.ok([401,409].includes((await post({...event,id:crypto.randomUUID()})).status));
+  const second = await f.api("/api/workspaces",{operationId:crypto.randomUUID()});
+  assert.equal((await f.api(path+"?workspace="+second.value.workspaceId)).status,404);
+  assert.ok(calls.every(c=>c.path==="/v1/objects/runs/"+f.tenant+"/"+run.id));
+});
+
+test("Bitbay serves its original landing page and opens the branded workspace through its own routes", async t => {
+  const f = await fixture({ASSETS:{fetch: async req => {
+    const asset = new URL(req.url).pathname;
+    return new Response(await readFile(new URL("../public" + asset, import.meta.url)));
+  }}});
+  t.after(f.close);
+  const home = await f.request("/", undefined, { Cookie: "" });
+  const landing = await home.text();
+  assert.equal(home.status,200);
+  assert.match(landing,/Your team’s<br \/><em>software factory\./);
+  assert.match(landing,/href="\/login"/);
+  assert.match(landing,/href="\/signup"/);
+  assert.match(landing,/id="workflow"/);
+  assert.doesNotMatch(landing,/<!--bitbay-(?:engineer|designer|harnesses)-->/);
+  for (const route of ["/app","/app/","/?workspace="+f.tenant]) {
+    const app = await f.request(route);
+    assert.match(await app.text(),/<title>Issue board · Bitbay<\/title>/);
+  }
+  const signIn = await f.request("/login", undefined, {Cookie:""});
+  assert.match(await signIn.text(),/Sign in to Bitbay/);
+  const signedIn = await f.request("/login");
+  assert.equal(new URL(signedIn.url).pathname,"/app");
+  assert.equal((await f.request("/bitbay-provider.mjs")).status,200);
+  assert.equal(await (await f.request("/relaydeck-provider.mjs")).text(), await (await f.request("/bitbay-provider.mjs")).text());
+});

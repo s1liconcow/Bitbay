@@ -1,0 +1,449 @@
+import { agentName } from "../public/team.js";
+import { h } from "preact";
+import { useState, useEffect, useRef } from "preact/hooks";
+import {
+  I,
+  Avatar,
+  Empty,
+  Button,
+  Pill,
+  Priority,
+  AgentMark,
+  stageIcon,
+  fmtTime,
+  ago,
+} from "./ui.jsx";
+export const stages = ["Backlog", "In progress", "In review", "Done"],
+  priorities = ["Urgent", "High", "Medium", "Low"],
+  harnesses = ["Codex CLI", "Claude Code", "Ollama"];
+export function Field({ label, children }) {
+  return (
+    <label class="field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+export function Form({
+  children,
+  submit,
+  label = "Save",
+  icon = "check",
+  secondary,
+  disabled = false,
+}) {
+  const [err, E] = useState(""),
+    [busy, B] = useState(false);
+  return (
+    <form
+      class="form"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (busy || disabled) return;
+        const values = Object.fromEntries(new FormData(e.currentTarget));
+        B(true);
+        E("");
+        try {
+          await submit(values);
+        } catch (x) {
+          E(x.message);
+        } finally {
+          B(false);
+        }
+      }}
+    >
+      {children}
+      {err && (
+        <p class="form-error" role="alert">
+          {err}
+        </p>
+      )}
+      <footer class="form-actions">
+        {secondary}
+        <button class="btn primary" disabled={busy || disabled}>
+          <I n={busy ? "load" : icon} />
+          {busy ? "Working…" : label}
+        </button>
+      </footer>
+    </form>
+  );
+}
+export function Runs({ data, open }) {
+  const sessions = [...data.runs, ...(data.chiefSessions || [])].sort(
+    (a, b) => b.created - a.created,
+  );
+  return (
+    <section class="panel table-panel">
+      <div class="table-head run-grid">
+        <span>Run</span>
+        <span>Harness</span>
+        <span>State</span>
+        <span>Started</span>
+      </div>
+      {sessions.map((r) => (
+        <button class="table-row run-grid" onClick={() => open("run", r.id)}>
+          <span class="row-main">
+            <small>
+              {r.issue || "#" + r.channel} · {r.role ? agentName(r.role) : r.id}
+            </small>
+            <strong>
+              {data.issues.find((i) => i.id === r.issue)?.title ||
+                data.messages.find((m) => m.id === r.message)?.body ||
+                "Channel request"}
+            </strong>
+          </span>
+          <span>{r.harness}</span>
+          <span>
+            <Pill
+              tone={
+                ["Running", "Merged", "Completed"].includes(r.status)
+                  ? "mint"
+                  : "violet"
+              }
+            >
+              {r.status}
+            </Pill>
+          </span>
+          <span class="mono subtle">{ago(r.created)}</span>
+        </button>
+      ))}
+      {!sessions.length && (
+        <Empty icon="terminal" title="No agent runs yet">
+          Queue a run from an issue and link a local provider.
+        </Empty>
+      )}
+    </section>
+  );
+}
+export function Providers({ data, open }) {
+  return (
+    <div class="cards">
+      {data.providers.map((p) => (
+        <button class="panel repo-card" onClick={() => open("provider", p.id)}>
+          <span class="card-line">
+            <AgentMark harness={p.harness} />
+            <Pill tone={p.sample || Date.now() - p.seen < 110000 ? "mint" : ""}>
+              {p.sample || Date.now() - p.seen < 110000 ? "Online" : "Offline"}
+            </Pill>
+          </span>
+          <h2>{p.name}</h2>
+          <p>{p.harness}</p>
+          <small>
+            <I n="monitor" size={13} />
+            {p.machine || "Awaiting local connection"}
+          </small>
+        </button>
+      ))}
+      {!data.providers.length && (
+        <Empty icon="cable" title="Connect your first provider">
+          Link Codex CLI, Claude Code or Ollama running on your machine.
+        </Empty>
+      )}
+    </div>
+  );
+}
+export function Repos({ data, go }) {
+  return (
+    <div class="cards">
+      {data.repos.map((r) => (
+        <button class="panel repo-card" onClick={() => go("repo", r.id)}>
+          <span class="card-line">
+            <span class="event-icon mint">
+              <I n="git" size={19} />
+            </span>
+            <span class="store-label">
+              <I n="database" size={12} /> R2
+            </span>
+          </span>
+          <h2>{r.name}</h2>
+          <p>{r.description || "Git repository"}</p>
+          <small>
+            <I n="git" size={13} />
+            main <span>·</span> {Math.max(1, Object.keys(r.refs).length)}{" "}
+            branches
+          </small>
+        </button>
+      ))}
+      {!data.repos.length && (
+        <Empty icon="git" title="No repositories yet">
+          Create a repository to store its Git objects in R2.
+        </Empty>
+      )}
+    </div>
+  );
+}
+export function Repository({ data, id, api, open, editable, user }) {
+  const [branch, B] = useState("main"),
+    [path, P] = useState(""),
+    [tab, T] = useState("files"),
+    [v, V] = useState(null),
+    [error, E] = useState("");
+  const rev = data.repos.find((r) => r.id === id)?.refs?.[branch];
+  useEffect(() => {
+    let ignore = false;
+    E("");
+    api(
+      "/api/repository?" +
+        new URLSearchParams({ id, branch, ...(path ? { path } : {}) }),
+    )
+      .then((r) => {
+        if (!ignore) V(r);
+      })
+      .catch((e) => {
+        if (!ignore) E(e.message);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [id, branch, path, rev]);
+  return (
+    <section class="panel">
+      <header class="panel-heading">
+        <div class="heading-with-icon">
+          <I n="git" />
+          <select
+            aria-label="Branch"
+            class="branch-select"
+            value={branch}
+            onChange={(e) => {
+              B(e.target.value);
+              P("");
+            }}
+          >
+            {Object.keys(v?.refs || { main: "" }).map((b) => (
+              <option>{b}</option>
+            ))}
+          </select>
+        </div>
+        <div class="inline-actions">
+          {["admin", "owner"].includes(user?.role) && (
+            <Button icon="cloud" onClick={() => open("releaseSettings", id)}>
+              Release target
+            </Button>
+          )}
+          <Button icon="link" onClick={() => open("clone", id)}>
+            {editable ? "Clone / push" : "Clone repository"}
+          </Button>
+        </div>
+      </header>
+      <div class="tabbar">
+        <button
+          class={tab === "files" ? "active" : ""}
+          onClick={() => T("files")}
+        >
+          <I n="folder" size={14} />
+          Files
+        </button>
+        <button
+          class={tab === "commits" ? "active" : ""}
+          onClick={() => T("commits")}
+        >
+          <I n="history" size={14} />
+          Commits
+        </button>
+      </div>
+      {error ? (
+        <p class="form-error padded">{error}</p>
+      ) : !v ? (
+        <p class="subtle padded">Loading repository…</p>
+      ) : tab === "commits" ? (
+        v.commits.map((c) => (
+          <div class="commit-row">
+            <I n="commit" class="mint" />
+            <div class="grow">
+              <strong>{c.message.split("\n")[0]}</strong>
+              <small>
+                {c.author} · {ago(c.at)}
+              </small>
+            </div>
+            <code>{c.oid.slice(0, 7)}</code>
+          </div>
+        ))
+      ) : (
+        <div class="repo-browser">
+          <div class="file-list">
+            {v.files.map((f) => (
+              <button class={path === f ? "selected" : ""} onClick={() => P(f)}>
+                <I n="file" size={14} />
+                {f}
+              </button>
+            ))}
+            {editable && !branch.startsWith("runs/") && (
+              <button
+                onClick={() =>
+                  open("editFile", id, { v, path: "", content: "" })
+                }
+              >
+                <I n="plus" size={14} />
+                New file
+              </button>
+            )}
+          </div>
+          <div class="file-content">
+            {path ? (
+              <>
+                <div class="file-header">
+                  <code>{path}</code>
+                  {editable &&
+                    !branch.startsWith("runs/") &&
+                    typeof v.content === "string" && (
+                      <Button
+                        onClick={() =>
+                          open("editFile", id, { v, path, content: v.content })
+                        }
+                      >
+                        Edit file
+                      </Button>
+                    )}
+                </div>
+                {v.content === null ? (
+                  <p class="subtle">
+                    Binary or large file. Use a Git client to view it.
+                  </p>
+                ) : (
+                  <pre>{v.content ?? "Loading…"}</pre>
+                )}
+              </>
+            ) : (
+              <Empty icon="file" title="Select a file">
+                Browse the files on this branch.
+              </Empty>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+export function Diff({ api, repo, branch, session }) {
+  const [v, V] = useState(null),
+    [path, P] = useState(""),
+    [err, E] = useState("");
+  useEffect(() => {
+    let ignore = false;
+    api(
+      "/api/repository?" +
+        new URLSearchParams({
+          id: repo,
+          branch,
+          compare: "1",
+          ...(session ? { session } : {}),
+          ...(path ? { path } : {}),
+        }),
+    )
+      .then((x) => {
+        if (!ignore) V(x);
+      })
+      .catch((e) => {
+        if (!ignore) E(e.message);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [repo, branch, path, session]);
+  if (err) return <p class="form-error">{err}</p>;
+  if (!v) return <p>Loading changes…</p>;
+  const d = v.diff;
+  if (!d) return <p>No changes against main.</p>;
+  let before = d.before?.split("\n") || [],
+    after = d.after?.split("\n") || [],
+    a = 0,
+    z = 0;
+  while (a < before.length && a < after.length && before[a] === after[a]) a++;
+  while (
+    z < before.length - a &&
+    z < after.length - a &&
+    before[before.length - 1 - z] === after[after.length - 1 - z]
+  )
+    z++;
+  return (
+    <div class="diff">
+      <select
+        aria-label="Changed file"
+        value={d.path}
+        onChange={(e) => P(e.target.value)}
+      >
+        {v.changes.map((c) => (
+          <option value={c.path}>
+            {c.status} · {c.path}
+          </option>
+        ))}
+      </select>
+      <pre>
+        {d.before === null || d.after === null ? (
+          "Binary or large file"
+        ) : (
+          <>
+            {before.slice(Math.max(0, a - 2), a).map((l) => (
+              <div> {l}</div>
+            ))}
+            {before.slice(a, before.length - z).map((l) => (
+              <div class="removed">- {l}</div>
+            ))}
+            {after.slice(a, after.length - z).map((l) => (
+              <div class="added">+ {l}</div>
+            ))}
+            {z > 0 &&
+              after
+                .slice(after.length - z, after.length - z + 2)
+                .map((l) => <div> {l}</div>)}
+          </>
+        )}
+      </pre>
+    </div>
+  );
+}
+
+export function Integrations({ data, open, user }) {
+  const admin = user.demo || ["owner", "admin"].includes(user.role);
+  return (
+    <>
+      <div class="cards">
+        {["slack", "linear"].map((kind) => (
+          <section class="panel integration-card">
+            <span
+              class={"event-icon " + (kind === "slack" ? "blue" : "violet")}
+            >
+              <I n={kind === "slack" ? "hash" : "issue"} size={21} />
+            </span>
+            <h2>{kind === "slack" ? "Slack" : "Linear"}</h2>
+            <p>
+              {kind === "slack"
+                ? "Sync channels and threads in both directions. Mention the channel chief from Slack to create issues and dispatch agents."
+                : "Import issue creations and updates from a Linear team webhook, including priority and status."}
+            </p>
+            {admin && (
+              <Button icon="link" onClick={() => open("integration", kind)}>
+                Connect {kind === "slack" ? "Slack" : "Linear"}
+              </Button>
+            )}
+          </section>
+        ))}
+      </div>
+      {data.integrations?.length > 0 && (
+        <section class="panel integration-list">
+          <header class="panel-heading">
+            <h2>Connected sources</h2>
+          </header>
+          {data.integrations.map((c) => (
+            <button class="commit-row" onClick={() => open("connected", c.id)}>
+              <I n="link" />
+              <div class="grow">
+                <strong>
+                  {c.name}
+                  {c.channel ? " → #" + c.channel : ""}
+                </strong>
+                <small>
+                  {c.lastEvent
+                    ? "Last event " + ago(c.lastEvent)
+                    : "Waiting for first event"}
+                </small>
+              </div>
+              <I n="next" size={14} />
+            </button>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}

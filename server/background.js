@@ -1,0 +1,245 @@
+import { executeSession } from "./session-worker.js";
+import { handleAddress } from "./address.js";
+import { markFailure, flowPost } from "./delivery.js";
+import { recordMessage } from "./chat.js";
+import { check, Problem } from "./domain.js";
+import { readState, transact } from "./state.js";
+import { runChief, byIdJob, postChiefResult } from "./chief.js";
+import { deliverSlack } from "./slack.js";
+import { botToken, historyToken } from "./integrations.js";
+import { r2Storage, tenantStorage } from "./tenants.js";
+export function appContext(env) {
+  return {
+    storage: r2Storage(env.GIT),
+    origin: env.ORIGIN || "http://localhost:3000",
+    emailSecret: env.AUTH_SECRET || env.BITBAY_AUTH_SECRET,
+    ai: env.AI,
+    browser: env.BROWSER,
+    slackFetch: env.slackFetch,
+    sendMail:
+      env.EMAIL &&
+      ((msg) =>
+        env.EMAIL.send({
+          from: { email: env.SENDER, name: "Bitbay" },
+          ...msg,
+        })),
+  };
+}
+export function signal(env, storage) {
+  return env.LIVE?.getByName(storage.workspaceId).changed();
+}
+export async function performWork(env, storage, key, options = {}) {
+  const owner = crypto.randomUUID(),
+    now = Date.now();
+  const { result: j } = await transact(storage, null, (s) => {
+    const work = s.work || [],
+      i = work.findIndex((j) => j.key === key);
+    if (i < 0) return;
+    const j = work[i];
+    if (["done", "failed"].includes(j.status)) return;
+    if (j.notBefore > now) {
+      const e = new Problem("Scheduled check is not due.", 409);
+      e.retryAfter = Math.ceil((j.notBefore - now) / 1000);
+      throw e;
+    }
+    if (j.status === "working" && j.until > now)
+      throw new Problem("Work is already leased.", 409);
+    if (
+      work
+        .slice(0, i)
+        .some(
+          (x) =>
+            x.kind === j.kind &&
+            x.channel === j.channel &&
+            x.status !== "done" &&
+            x.status !== "failed" &&
+            (j.kind !== "slack" ||
+              (![
+                "history",
+                "replies",
+                "describe",
+                "discover",
+                "profile",
+              ].includes(x.op) &&
+                ![
+                  "history",
+                  "replies",
+                  "describe",
+                  "discover",
+                  "profile",
+                ].includes(j.op))),
+        )
+    )
+      throw new Problem("An earlier channel request is running.", 409);
+    j.status = "working";
+    j.owner = owner;
+    j.until = now + (j.kind === "session" ? 300000 : 110000);
+    j.attempt = (j.attempt || 0) + 1;
+    return { ...j };
+  });
+  if (!j) return;
+  const guard = (w) =>
+      check(
+        w.owner === owner && w.status === "working",
+        "Work lease has changed.",
+        409,
+      ),
+    ctx = { ...appContext(env), ...options };
+  try {
+    if (j.kind === "chief") await runChief(ctx, storage, j, guard);
+    else if (j.kind === "session") await executeSession(ctx, storage, j, guard);
+    else if (j.kind === "address") await handleAddress(ctx, storage, j, guard);
+    else {
+      const { state } = await readState(storage),
+        connection = state.integrations?.find((c) => c.id === j.connection);
+      if (connection?.bot)
+        await deliverSlack(
+          ctx,
+          storage,
+          j,
+          botToken(ctx, storage, connection),
+          historyToken(ctx, storage, connection),
+        );
+    }
+    await transact(storage, null, (s) => {
+      const w = byIdJob(s, key);
+      guard(w);
+      w.status = "done";
+      delete w.owner;
+      delete w.plans;
+      if (w.results)
+        w.results = w.results.map((r) => ({
+          ...r,
+          value: r.value?.private ? r.value : { id: r.value?.id },
+        }));
+      return {};
+    });
+  } catch (e) {
+    const retry =
+      (e.status === 429 || e.status >= 500 || !(e instanceof Problem)) &&
+      j.attempt < (j.kind === "slack" && e.status === 429 ? 18 : 4);
+    const detail =
+      e instanceof Problem
+        ? e.message
+        : "The provider could not finish this request.";
+    if (!retry && j.kind === "chief") {
+      const effects = (
+        byIdJob((await readState(storage)).state, key).results || []
+      ).filter((r) => r.value?.id);
+      const prior = effects.map((r) => r.type + " " + r.value.id).join(", ");
+      await postChiefResult(
+        storage,
+        j,
+        (prior ? "Completed " + prior + ".\n" : "") + detail,
+        [],
+        guard,
+      );
+    }
+    await transact(storage, null, (s) => {
+      const w = byIdJob(s, key);
+      guard(w);
+      if (!retry && j.kind === "session") {
+        const r = s.runs.find(
+          (r) => r.id === j.run && r.dispatch === j.dispatch,
+        );
+        markFailure(s, r, detail);
+      }
+      if (!retry && j.kind === "address") {
+        recordMessage(
+          s,
+          { id: "agent:chief", name: "Chief of Staff", agent: "chief" },
+          { channel: j.channel, parent: j.thread, body: detail },
+          crypto.randomUUID(),
+        );
+      }
+      w.status = retry ? "queued" : "failed";
+      w.error = detail;
+      delete w.owner;
+      delete w.until;
+      return {};
+    });
+    if (retry) throw e;
+  }
+}
+export async function wake(env, storage, context, options = {}) {
+  const { state } = await readState(storage),
+    now = Date.now(),
+    jobs = (state.work || []).filter(
+      (w) => w.status === "queued" || (w.status === "working" && w.until < now),
+    );
+  if (!jobs.length) return;
+  if (env.WORK) {
+    // Mark dispatches only after the broker has accepted them. A retry can safely deliver a duplicate.
+    const ready = jobs
+      .filter(
+        (w) =>
+          !w.enqueued || Math.max(w.enqueued, w.notBefore || 0) < now - 120000,
+      )
+      .slice(0, 40);
+    if (ready.length) {
+      await env.WORK.sendBatch(
+        ready.map((w) => ({
+          body: { tenant: storage.workspaceId, key: w.key },
+          ...(w.notBefore > now
+            ? {
+                delaySeconds: Math.min(
+                  43200,
+                  Math.ceil((w.notBefore - now) / 1000),
+                ),
+              }
+            : {}),
+        })),
+      );
+      const ids = new Set(ready.map((w) => w.key));
+      await transact(storage, null, (s) => {
+        for (const w of s.work || []) if (ids.has(w.key)) w.enqueued = now;
+        return {};
+      });
+    }
+  } else {
+    const local = async () => {
+      const attempted = new Set();
+      let pending = jobs.filter((w) => !(w.notBefore > Date.now()));
+      for (let round = 0; round < 8 && pending.length; round++) {
+        for (const w of pending) {
+          attempted.add(w.key);
+          try {
+            await performWork(env, storage, w.key, options);
+          } catch (e) {
+            if (e.status !== 409)
+              console.warn(
+                JSON.stringify({ event: "job_retry", kind: w.kind }),
+              );
+          }
+        }
+        pending = ((await readState(storage)).state.work || []).filter(
+          (w) =>
+            w.status === "queued" &&
+            !(w.notBefore > Date.now()) &&
+            !attempted.has(w.key),
+        );
+      }
+    };
+    if (context?.waitUntil) context.waitUntil(local());
+    else await local();
+  }
+}
+export async function consume(batch, env) {
+  await Promise.all(
+    batch.messages.map(async (message) => {
+      const b = message.body,
+        storage = tenantStorage(r2Storage(env.GIT), b.tenant);
+      try {
+        await performWork(env, storage, b.key);
+        await wake(env, storage);
+        await signal(env, storage);
+        message.ack();
+      } catch (e) {
+        const delay =
+          e.retryAfter ||
+          (e.status === 409 ? 5 : Math.min(90, 2 ** (message.attempts || 1)));
+        message.retry({ delaySeconds: delay });
+      }
+    }),
+  );
+}
