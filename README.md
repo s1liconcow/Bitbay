@@ -2,7 +2,7 @@
 
 Bitbay is a shared engineering workspace for conversations, issues, coding agents and Git. An idea can start in a channel, turn into an issue, go through independent reviews and ship with a record of the exact commit, artifacts and human approval.
 
-[Bitbay](https://bitbay.dchalloner.workers.dev/) · [Open the issue board](https://bitbay.dchalloner.workers.dev/app) · [Self-host on Google Cloud](deploy/gcp/README.md)
+[Bitbay](https://bitbay.dchalloner.workers.dev/) · [Open the live issue board](https://relaydeck.dchalloner.workers.dev/app) · [Self-host on Google Cloud](deploy/gcp/README.md)
 
 ## From a conversation to a release
 
@@ -17,11 +17,12 @@ Use **Sign up** for a private workspace with verified email, passkeys, invitatio
 
 Link a machine through **Providers → Link provider**. Choose Codex CLI, Claude Code or Ollama. Model credentials stay with the selected harness on that machine. Use the CLI’s own sign-in or API-key configuration, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Bitbay supplies a separate, revocable workspace pairing token.
 
-Download the provider from the workspace, then run it with Node.js 22 or newer and Git installed. It prompts for the token. For unattended operation supply `BITBAY_TOKEN` through the machine’s secret store.
+Use the HTTPS origin shown by your workspace. Download the provider, then run it with Node.js 22 or newer and Git installed. It prompts for the token. For unattended operation supply `BITBAY_TOKEN` through the machine’s secret store.
 
 ```sh
-curl -fsSLo bitbay-provider.mjs https://bitbay.dchalloner.workers.dev/bitbay-provider.mjs
-BITBAY_URL=https://bitbay.dchalloner.workers.dev node bitbay-provider.mjs
+export BITBAY_URL=https://relaydeck.dchalloner.workers.dev
+curl -fsSLo bitbay-provider.mjs "$BITBAY_URL/bitbay-provider.mjs"
+node bitbay-provider.mjs
 ```
 
 The provider polls outbound, clones the assigned repository and pushes to an attempt-specific branch. Screenshots, reports and binaries placed in `.bitbay/artifacts/` appear in the session and approved release. Existing providers can continue to use the original endpoint and environment variables.
