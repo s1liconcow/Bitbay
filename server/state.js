@@ -3,13 +3,18 @@ import { defaultLanes } from "../public/workflow.js";
 import { dmVisible, channelName, chiefId } from "./chat.js";
 import { Problem } from "./domain.js";
 import { brandingSettings } from "../public/branding.js";
+import { readLegacyState } from "./legacy-state.js";
 const key = "workspace.json";
 export async function readState(storage) {
   const object = await storage.get(key);
   if (object)
     return { state: await new Response(object.body).json(), etag: object.etag };
+  // A read leaves the prior board intact. The first edit creates the new
+  // workspace object with the same conditional write used for empty boards.
   return {
-    state: storage.demo ? demoState(storage.demoTime) : blankState(),
+    state: storage.demo
+      ? demoState(storage.demoTime)
+      : (await readLegacyState(storage)) ?? blankState(),
     etag: null,
   };
 }

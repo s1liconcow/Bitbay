@@ -2,9 +2,10 @@ import { check } from "./domain.js";
 export const originalWorkspace = "original";
 export const validTenant = (id) =>
   typeof id === "string" &&
-  /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|demo-[a-f0-9]{64})$/.test(
-    id,
-  );
+  (id === originalWorkspace ||
+    /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|demo-[a-f0-9]{64})$/.test(
+      id,
+    ));
 export function r2Storage(bucket) {
   return {
     async get(key) {
@@ -29,13 +30,13 @@ export function r2Storage(bucket) {
 }
 export function tenantStorage(storage, workspaceId) {
   check(validTenant(workspaceId), "Invalid workspace address.", 404);
-  const prefix =
-    (workspaceId.startsWith("demo-") ? "demos/" : "workspaces/") +
-    workspaceId +
-    "/";
+  const demo = workspaceId.startsWith("demo-");
+  const prefix = workspaceId === originalWorkspace
+    ? ""
+    : (demo ? "demos/" : "workspaces/") + workspaceId + "/";
   return {
     workspaceId,
-    demo: workspaceId.startsWith("demo-"),
+    demo,
     get: (key) => storage.get(prefix + key),
     put: (key, data, options) => storage.put(prefix + key, data, options),
   };

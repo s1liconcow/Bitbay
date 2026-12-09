@@ -2064,3 +2064,52 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.equal((await f.request("/bitbay-provider.mjs")).status,200);
   assert.equal(await (await f.request("/relaydeck-provider.mjs")).text(), await (await f.request("/bitbay-provider.mjs")).text());
 });
+
+test("existing Bitbay accounts can open and edit boards stored by the previous Worker", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  await editAuth({ storage: f.root }, (auth) => {
+    auth.memberships.push({ workspaceId: "original", accountId: "qa", id: "qa", role: "owner" });
+  });
+
+  const legacyKey = "factory/workspace-v1.json";
+  const legacy = (workspace) => JSON.stringify({
+    workspace,
+    projects: [{ id: "platform", name: "Platform", steps: [{ id: "review", glyph: "review" }] }],
+    members: [{ id: "qa", name: "QA engineer" }],
+    issues: [{
+      id: "platform-6", key: "ENG-006", projectId: "platform", stepId: "review",
+      title: "Keep the release notes", description: "Publish the changelog.",
+      priority: "High", label: "Feature", assignee: "qa", createdAt: 100,
+      notes: [{ id: "note-1", author: "qa", body: "The draft is ready.", at: 110 }],
+      artifacts: [{ id: "artifact-1", name: "Changelog.md", body: "Release notes", author: "qa", at: 120 }],
+    }],
+  });
+  for (const [id, storage, name] of [
+    ["original", f.root, "Original workspace"],
+    [f.tenant, f.storage, "Named workspace"],
+  ]) {
+    const original = legacy(name);
+    await storage.put(legacyKey, original);
+    const response = await f.api(`/api/state?workspace=${id}`);
+    assert.equal(response.status, 200);
+    const { state } = response.value;
+    assert.equal(state.workspace, name);
+    const [issue] = state.issues;
+    assert.equal(issue.id, "ENG-006");
+    assert.equal(issue.stage, "In review");
+    assert.equal(issue.assignee, "QA engineer");
+    const replies = state.messages.filter(({ parent }) => parent === issue.source);
+    assert.deepEqual(replies.map(({ body }) => body), ["Changelog.md\n\nRelease notes", "The draft is ready."]);
+    assert.ok(!(await storage.get("workspace.json")));
+
+    const edit = await f.api(`/api/command?workspace=${id}`, {
+      type: "issue.create", requestId: crypto.randomUUID(), title: "Schedule publication",
+    });
+    assert.equal(edit.status, 200);
+    assert.equal(edit.value.result.id, "ENG-007");
+    assert.equal((await f.api(`/api/state?workspace=${id}`)).value.state.issues.length, 2);
+    assert.equal(await new Response((await storage.get(legacyKey)).body).text(), original);
+  }
+  assert.equal((await f.api("/api/state?workspace=original", undefined, { Cookie: "" })).status, 401);
+});
