@@ -15,7 +15,7 @@ import {
 } from "./ui.jsx";
 export const stages = ["Backlog", "In progress", "In review", "Done"],
   priorities = ["Urgent", "High", "Medium", "Low"],
-  harnesses = ["Codex CLI", "Claude Code", "Ollama"];
+  harnesses = ["Codex CLI", "Claude Code", "Ollama", "Antigravity"];
 export function Field({ label, children }) {
   return (
     <label class="field">
@@ -84,7 +84,8 @@ export function Runs({ data, open }) {
         <button class="table-row run-grid" onClick={() => open("run", r.id)}>
           <span class="row-main">
             <small>
-              {r.issue || "#" + r.channel} · {r.role ? agentName(r.role) : r.id}
+              {r.issue || "#" + r.channel} ·{" "}
+              {r.template?.name || (r.role ? agentName(r.role) : r.id)}
             </small>
             <strong>
               {data.issues.find((i) => i.id === r.issue)?.title ||

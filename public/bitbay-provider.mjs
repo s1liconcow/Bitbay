@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import {
   mkdtemp,
   mkdir,
@@ -11,13 +11,33 @@ import {
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
+import { promisify } from "node:util";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { createInterface } from "node:readline/promises";
 import { Readable } from "node:stream";
 
+// Codex starts each stdio server with its own credentials, including when
+// different servers use the same environment variable for different accounts.
+if (process.argv[2] === "--mcp-stdio") {
+  const server = JSON.parse(await readFile(process.argv[3], "utf8"));
+  const child = spawn(server.command, server.args || [], {
+    env: { ...process.env, ...server.env },
+    stdio: "inherit",
+  });
+  for (const signal of ["SIGINT", "SIGTERM"])
+    process.on(signal, () => child.kill(signal));
+  const code = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  process.exit(code ?? 1);
+}
+
 const origin = new URL(
-  process.env.BITBAY_URL || process.env.RELAYDECK_URL || "https://bitbay.dchalloner.workers.dev",
+  process.env.BITBAY_URL ||
+    process.env.RELAYDECK_URL ||
+    "https://bitbay.dchalloner.workers.dev",
 ).origin;
 if (
   !origin.startsWith("https://") &&
@@ -38,7 +58,11 @@ if (!/^rdp\.[a-z0-9-]+\.[a-z0-9-]+\.[A-Za-z0-9_-]{43}$/.test(token || ""))
 const tenant = token.split(".")[1],
   childEnv = { ...process.env };
 for (const key of Object.keys(childEnv))
-  if (key.startsWith("BITBAY_") || key.startsWith("RELAYDECK_") || key.startsWith("GIT_"))
+  if (
+    key.startsWith("BITBAY_") ||
+    key.startsWith("RELAYDECK_") ||
+    key.startsWith("GIT_")
+  )
     delete childEnv[key];
 async function api(action, body) {
   const res = await fetch(origin + "/api/provider/" + action, {
@@ -89,6 +113,405 @@ function execute(cmd, args, { cwd, env = childEnv, input = "", signal } = {}) {
     child.stdin.end(input);
   });
 }
+function readCatalog(command, args, firstMessage, onMessage) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      env: childEnv,
+      cwd: os.tmpdir(),
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const lines = createInterface({ input: child.stdout });
+    const timer = setTimeout(
+      () => finish(Error("model discovery timed out")),
+      20000,
+    );
+    let done = false;
+    function finish(error, result) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      lines.close();
+      child.stdin.end();
+      child.kill();
+      if (error) reject(error);
+      else resolve(result);
+    }
+    const send = (value) => child.stdin.write(JSON.stringify(value) + "\n");
+    child.once("error", finish);
+    child.stdin.on("error", finish);
+    child.once("close", () =>
+      finish(Error("model discovery exited without a catalog")),
+    );
+    lines.on("line", (line) => {
+      try {
+        const result = onMessage(JSON.parse(line), send);
+        if (result) finish(null, result);
+      } catch (e) {
+        finish(e);
+      }
+    });
+    send(firstMessage);
+  });
+}
+
+async function codexCatalog() {
+  const models = [];
+  let id = 1;
+  return readCatalog(
+    "codex",
+    ["app-server"],
+    {
+      method: "initialize",
+      id,
+      params: { clientInfo: { name: "bitbay", title: "bitbay", version: "1" } },
+    },
+    (message, send) => {
+      if (message.id !== id) return;
+      if (message.error) throw Error("Codex could not list models");
+      if (id === 1) {
+        send({ method: "initialized" });
+        send({
+          id: ++id,
+          method: "account/read",
+          params: { refreshToken: false },
+        });
+        return;
+      }
+      if (id === 2) {
+        if (message.result.requiresOpenaiAuth && !message.result.account)
+          return [];
+      } else {
+        for (const model of message.result.data) {
+          if (model.hidden) continue;
+          const efforts = model.supportedReasoningEfforts.map(
+            (e) => e.reasoningEffort,
+          );
+          models.push({
+            harness: "Codex CLI",
+            model: model.model,
+            efforts: efforts.length ? efforts : ["default"],
+            ...(model.isDefault ? { isDefault: true } : {}),
+            ...(efforts.includes(model.defaultReasoningEffort)
+              ? { defaultEffort: model.defaultReasoningEffort }
+              : {}),
+          });
+        }
+        if (!message.result.nextCursor) return models;
+      }
+      send({
+        id: ++id,
+        method: "model/list",
+        params: { cursor: message.result.nextCursor ?? null },
+      });
+    },
+  );
+}
+
+async function claudeCatalog() {
+  // Claude's model picker can list defaults even before the CLI is signed in.
+  const { stdout } = await promisify(execFile)("claude", ["auth", "status"], {
+    env: childEnv,
+    cwd: os.tmpdir(),
+    timeout: 10000,
+  });
+  if (!JSON.parse(stdout).loggedIn) return [];
+  const request_id = crypto.randomUUID();
+  return readCatalog(
+    "claude",
+    [
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ],
+    { type: "control_request", request_id, request: { subtype: "initialize" } },
+    (message) => {
+      if (
+        message.type !== "control_response" ||
+        message.response.request_id !== request_id
+      )
+        return;
+      const models = message.response.response?.models;
+      if (!Array.isArray(models))
+        throw Error("Claude did not report its available models");
+      const catalog = new Map();
+      const defaultModel = models.find(
+        (m) => m.value === "default",
+      )?.resolvedModel;
+      for (const m of models) {
+        const efforts = m.supportedEffortLevels?.length
+          ? m.supportedEffortLevels
+          : ["default"];
+        for (const model of [m.value, m.resolvedModel]) {
+          if (!model || model === "default") continue;
+          if (!catalog.has(model)) catalog.set(model, new Set());
+          for (const effort of efforts) catalog.get(model).add(effort);
+        }
+      }
+      return [...catalog].map(([model, efforts]) => ({
+        harness: "Claude Code",
+        model,
+        efforts: [...efforts],
+        ...(model === defaultModel ? { isDefault: true } : {}),
+      }));
+    },
+  );
+}
+
+async function agyCatalog() {
+  const { stdout } = await promisify(execFile)("agy", ["models"], {
+    env: childEnv,
+    cwd: os.tmpdir(),
+    timeout: 20000,
+  });
+  const models = new Map();
+  for (const line of stdout.split(/\r?\n/)) {
+    const slug = /^\s*([a-z0-9][a-z0-9._-]*)(?:[ \t]+.*)?$/.exec(line)?.[1];
+    if (!slug) continue;
+    const variant = /^(.+)-(low|medium|high|xhigh|max)$/.exec(slug);
+    const model = variant?.[1] ?? slug;
+    if (!models.has(model)) models.set(model, new Set());
+    models.get(model).add(variant?.[2] ?? "default");
+  }
+  return [...models].map(([model, efforts]) => ({
+    harness: "Antigravity",
+    model,
+    efforts: [...efforts],
+  }));
+}
+
+const localMcp = process.env.BITBAY_MCP_CONFIG
+  ? JSON.parse(await readFile(process.env.BITBAY_MCP_CONFIG, "utf8")).mcpServers
+  : {};
+if (
+  !localMcp ||
+  Array.isArray(localMcp) ||
+  typeof localMcp !== "object" ||
+  Object.keys(localMcp).length > 64 ||
+  !Object.keys(localMcp).every((name) => /^[a-z][a-z0-9_-]{0,47}$/.test(name))
+)
+  throw Error("Invalid local MCP server registry.");
+const reported = process.env.BITBAY_CAPABILITIES;
+let models = reported ? JSON.parse(reported) : [];
+if (
+  !Array.isArray(models) ||
+  models.length > 128 ||
+  models.some(
+    (m) =>
+      !m ||
+      !["Codex CLI", "Claude Code", "Antigravity", "Ollama"].includes(
+        m.harness,
+      ) ||
+      typeof m.model !== "string" ||
+      !/^[@a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,119}$/.test(m.model) ||
+      !Array.isArray(m.efforts) ||
+      m.efforts.some(
+        (e) =>
+          ![
+            "default",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+          ].includes(e),
+      ),
+  )
+)
+  throw Error(
+    "BITBAY_CAPABILITIES must list supported harness, model and efforts.",
+  );
+const protectedValues = Object.values(localMcp)
+  .flatMap((server) => Object.values({ ...server?.env, ...server?.headers }))
+  .filter((v) => typeof v === "string" && v.length >= 4);
+function redactLocal(value) {
+  for (const secret of protectedValues)
+    value = value.replaceAll(secret, "[redacted]");
+  return value;
+}
+async function ollamaCatalog() {
+  const url = new URL(process.env.OLLAMA_HOST || "http://127.0.0.1:11434");
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return [];
+  const res = await fetch(new URL("/api/tags", url), {
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!res.ok) return [];
+  const info = await res.json();
+  return (info.models || []).map((m) => ({
+    harness: "Ollama",
+    model: m.name,
+    efforts: ["default"],
+    isDefault: m.name === (process.env.OLLAMA_MODEL || "qwen2.5-coder:7b"),
+  }));
+}
+let nextDiscovery = 0;
+async function refreshCatalog(harness) {
+  const discover = {
+    "Codex CLI": codexCatalog,
+    "Claude Code": claudeCatalog,
+    Antigravity: agyCatalog,
+    Ollama: ollamaCatalog,
+  }[harness];
+  if (!discover) return;
+  const efforts = ["default", "low", "medium", "high", "xhigh", "max", "ultra"];
+  models = (await discover())
+    .filter((r) => /^[@a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,119}$/.test(r.model))
+    .map((r) => ({
+      harness: r.harness,
+      model: r.model,
+      efforts: r.efforts.filter((e) => efforts.includes(e)),
+      isDefault: r.isDefault,
+      defaultEffort: r.defaultEffort,
+    }))
+    .slice(0, 128);
+}
+async function codexMcp(names, env, root) {
+  const flags = [];
+  for (const name of names) {
+    const server = localMcp[name];
+    const set = (key, value) =>
+      flags.push("-c", "mcp_servers." + name + "." + key + "=" + value);
+    if (server.command && (!server.type || server.type === "stdio")) {
+      if (Object.keys(server.env || {}).length) {
+        const settings = path.join(root, "mcp-" + name + ".json");
+        await writeFile(settings, JSON.stringify(server), { mode: 0o600 });
+        set("command", JSON.stringify(process.execPath));
+        set("args", JSON.stringify([process.argv[1], "--mcp-stdio", settings]));
+      } else {
+        set("command", JSON.stringify(server.command));
+        set("args", JSON.stringify(server.args || []));
+      }
+    } else if (server.type === "http" && server.url) {
+      const url = new URL(server.url);
+      if (url.username || url.password || url.search)
+        throw Error("Use headers for Codex MCP credentials.");
+      set("url", JSON.stringify(url.href));
+      const headers = Object.entries(server.headers || {}).map(
+        ([header, value], n) => {
+          const key = "BITBAY_LOCAL_HEADER_" + names.indexOf(name) + "_" + n;
+          env[key] = value;
+          return JSON.stringify(header) + "=" + JSON.stringify(key);
+        },
+      );
+      if (headers.length)
+        set("env_http_headers", "{" + headers.join(",") + "}");
+    } else throw Error("Unsupported local MCP transport for " + name + ".");
+  }
+  return flags;
+}
+async function nativeTemplate(job, task, cwd, root, signal, advice) {
+  const t = {
+      ...job.template,
+      ...(job.runtime?.model ? { model: job.runtime.model } : {}),
+      ...(job.runtime?.effort ? { effort: job.runtime.effort } : {}),
+    },
+    env = { ...childEnv };
+  if (t.mcpServers.some((name) => !Object.hasOwn(localMcp, name)))
+    throw Error("A required MCP server is unavailable.");
+  const model = t.model ? ["--model", t.model] : [];
+  if (job.harness === "Codex CLI") {
+    const last = path.join(root, "last-message.txt");
+    await execute(
+      "codex",
+      [
+        "exec",
+        "--ignore-user-config",
+        "-c",
+        "mcp_servers={}",
+        ...model,
+        ...(t.effort === "default"
+          ? []
+          : ["-c", "model_reasoning_effort=" + JSON.stringify(t.effort)]),
+        "-c",
+        "developer_instructions=" + JSON.stringify(job.systemInstructions),
+        ...(await codexMcp(t.mcpServers, env, root)),
+        "--sandbox",
+        advice ? "read-only" : "workspace-write",
+        "--output-last-message",
+        last,
+        "-",
+      ],
+      { cwd, env, input: task, signal },
+    );
+    return readFile(last, "utf8");
+  }
+  if (job.harness === "Claude Code") {
+    delete env.CLAUDE_CODE_EFFORT_LEVEL;
+    const config = path.join(root, "mcp.json");
+    await writeFile(
+      config,
+      JSON.stringify({
+        mcpServers: Object.fromEntries(
+          t.mcpServers.map((name) => [name, localMcp[name]]),
+        ),
+      }),
+      { mode: 0o600 },
+    );
+    return execute(
+      "claude",
+      [
+        "-p",
+        ...model,
+        ...(t.effort === "default" ? [] : ["--effort", t.effort]),
+        "--append-system-prompt",
+        job.systemInstructions,
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--mcp-config",
+        config,
+        "--permission-mode",
+        advice ? "plan" : "acceptEdits",
+        ...t.mcpServers.flatMap((name) => [
+          "--allowedTools",
+          "mcp__" + name + "__*",
+        ]),
+      ],
+      { cwd, env, input: task, signal },
+    );
+  }
+  if (job.harness === "Antigravity") {
+    const selected =
+      t.model && (t.effort === "default" ? t.model : t.model + "-" + t.effort);
+    const raw = await execute(
+      "agy",
+      [
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        ...(selected ? ["--model", selected] : []),
+        ...(advice ? ["--mode", "plan"] : []),
+      ],
+      {
+        cwd,
+        env,
+        input:
+          JSON.stringify({
+            event: "user",
+            message: { content: job.systemInstructions + "\n\n" + task },
+          }) + "\n",
+        signal,
+      },
+    );
+    for (const line of raw.trim().split("\n").reverse()) {
+      let result;
+      try {
+        result = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (result.event === "result" && result.result?.status === "SUCCESS")
+        return String(result.result.response || "");
+    }
+    throw Error("Antigravity did not return a completed handoff.");
+  }
+  throw Error("Unsupported template harness.");
+}
+
 async function ollama(job, cwd, signal) {
   const url = new URL(process.env.OLLAMA_HOST || "http://127.0.0.1:11434");
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
@@ -120,26 +543,42 @@ async function ollama(job, cwd, signal) {
       },
     },
   };
+  const advice = job.role === "delegate" && job.template?.kind === "advice";
+  if (advice) {
+    schema.required = ["summary"];
+    delete schema.properties.files;
+  }
   const system =
-    "You are implementing a real change. Emit complete file contents for every file you create or modify, including new paths that do not appear in the repository context. Only list changed files. Describe the files you actually return.";
+    (job.systemInstructions ? job.systemInstructions + "\n\n" : "") +
+    (advice
+      ? "Review the repository and return your findings as JSON with a summary string."
+      : "You are implementing a real change. Emit complete file contents for every file you create or modify, including new paths that do not appear in the repository context. Only list changed files. Describe the files you actually return.");
   const task = [job.title, job.description, job.prompt]
     .filter(Boolean)
     .join("\n");
   const wanted = job.requiredFiles || [];
-  const prompt =
-    "Existing repository files for context:\n" +
-    context +
-    "\n\nRequested work:\n" +
-    task +
-    "\n\nRequired output paths: " +
-    (wanted.join(", ") || "as specified in the task") +
-    ". Return the implementation as a JSON object with summary and files, each with path and content.";
+  const prompt = advice
+    ? "Repository files:\n" + context + "\n\nTask:\n" + task
+    : "Existing repository files for context:\n" +
+      context +
+      "\n\nRequested work:\n" +
+      task +
+      "\n\nRequired output paths: " +
+      (wanted.join(", ") || "as specified in the task") +
+      ". Return the implementation as a JSON object with summary and files, each with path and content.";
   const generate = async (instructions) => {
     const response = await fetch(new URL("/api/generate", url), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: process.env.OLLAMA_MODEL || "qwen2.5-coder:7b",
+        ...(job.template?.effort && job.template.effort !== "default"
+          ? { think: job.template.effort }
+          : {}),
+        model:
+          job.runtime?.model ||
+          job.template?.model ||
+          process.env.OLLAMA_MODEL ||
+          "qwen2.5-coder:7b",
         stream: true,
         format: schema,
         system,
@@ -174,11 +613,14 @@ async function ollama(job, cwd, signal) {
       generated = (await response.json()).response;
     }
     const result = JSON.parse(generated);
-    if (!Array.isArray(result.files) || result.files.length > 30)
+    if (advice && typeof result.summary === "string" && result.summary.trim())
+      return result;
+    if (advice || !Array.isArray(result.files) || result.files.length > 30)
       throw Error("Invalid Ollama response.");
     return result;
   };
   let result = await generate(prompt);
+  if (advice) return result.summary;
   const missing = () =>
     wanted.filter(
       (name) =>
@@ -286,8 +728,9 @@ async function uploadOutputs(cwd, job, signal) {
 function adapterPath(role) {
   const executable =
     role === "deploy"
-      ? (process.env.BITBAY_SHIP_COMMAND || process.env.RELAYDECK_SHIP_COMMAND)
-      : (process.env.BITBAY_IMPACT_COMMAND || process.env.RELAYDECK_IMPACT_COMMAND);
+      ? process.env.BITBAY_SHIP_COMMAND || process.env.RELAYDECK_SHIP_COMMAND
+      : process.env.BITBAY_IMPACT_COMMAND ||
+        process.env.RELAYDECK_IMPACT_COMMAND;
   return executable && path.isAbsolute(executable) ? executable : null;
 }
 async function work(job) {
@@ -311,11 +754,19 @@ async function work(job) {
   }
   const checkpoint = async (message) => {
     if (job.streamed && message) {
-      const entry = { ...lease, id: crypto.randomUUID(), at: Date.now(), text: String(message).slice(0, 700) };
+      const entry = {
+        ...lease,
+        id: crypto.randomUUID(),
+        at: Date.now(),
+        text: String(message).slice(0, 700),
+      };
       for (let attempt = 0; ; attempt++) {
-        try { await api("trace", entry); return; }
-        catch (e) {
-          if (attempt >= 2 || (e.status && e.status < 500 && e.status !== 429)) throw e;
+        try {
+          await api("trace", entry);
+          return;
+        } catch (e) {
+          if (attempt >= 2 || (e.status && e.status < 500 && e.status !== 429))
+            throw e;
           await pause(400 * (attempt + 1), null, { signal: ctrl.signal });
         }
       }
@@ -452,11 +903,15 @@ async function work(job) {
               : { healthy: result.healthy, metrics: result.metrics };
           summary = String(result.summary || "Adapter finished.");
         } else {
+          const advice =
+            job.role === "delegate" && job.template?.kind === "advice";
           const task = [
             job.title,
             job.description,
             prompt,
-            "Implement the requested work in this checkout. Put shareable screenshots, binary builds or test reports in .bitbay/artifacts/. Leave Git changes for review.",
+            advice
+              ? "Review the checkout and return findings and recommendations for the requester."
+              : "Implement the requested work in this checkout. Put shareable screenshots, binary builds or test reports in .bitbay/artifacts/. Leave Git changes for review.",
           ]
             .filter(Boolean)
             .join("\n\n");
@@ -467,7 +922,16 @@ async function work(job) {
                 ? " with " + instructions.length + " steering instructions."
                 : "."),
           );
-          if (job.harness === "Codex CLI")
+          if (job.template && job.harness !== "Ollama")
+            summary = await nativeTemplate(
+              job,
+              task,
+              cwd,
+              root,
+              signal,
+              advice,
+            );
+          else if (job.harness === "Codex CLI")
             summary = await execute(
               "codex",
               ["exec", "--sandbox", "workspace-write", "-"],
@@ -479,79 +943,100 @@ async function work(job) {
               ["-p", "--permission-mode", "acceptEdits"],
               { cwd, input: task, signal },
             );
+          else if (job.harness === "Antigravity")
+            summary = await nativeTemplate(
+              {
+                ...job,
+                template: { model: "", effort: "default", mcpServers: [] },
+                systemInstructions: "Implement the requested engineering work.",
+              },
+              task,
+              cwd,
+              root,
+              signal,
+              false,
+            );
           else if (job.harness === "Ollama")
             summary = await ollama({ ...job, prompt: task }, cwd, signal);
           else throw Error("Unsupported harness.");
-          await checkpoint("Collecting Git changes and build artifacts.");
-          if (turn.signal.aborted) continue;
-          await git([
-            "add",
-            "-A",
-            "--",
-            ".",
-            ":(exclude).bitbay/artifacts/**",
-            ":(exclude).relaydeck/artifacts/**",
-          ]);
-          if ((await git(["diff", "--cached", "--name-only"])).trim())
+          if (!advice) {
+            await checkpoint("Collecting Git changes and build artifacts.");
+            if (turn.signal.aborted) continue;
             await git([
-              "-c",
-              "user.name=Bitbay agent",
-              "-c",
-              "user.email=agent@bitbay.local",
-              "commit",
-              "-m",
-              job.issue + " " + job.title,
+              "add",
+              "-A",
+              "--",
+              ".",
+              ":(exclude).bitbay/artifacts/**",
+              ":(exclude).relaydeck/artifacts/**",
             ]);
-          const head = (await git(["rev-parse", "HEAD"])).trim();
-          const checkCommand = process.env.BITBAY_CHECK_COMMAND || process.env.RELAYDECK_CHECK_COMMAND;
-          if (checkCommand && job.role === "developer") {
-            if (!path.isAbsolute(checkCommand))
-              throw Error(
-                "Configure an absolute path for BITBAY_CHECK_COMMAND.",
-              );
-            await checkpoint(
-              "Running the configured acceptance check on " +
-                head.slice(0, 10) +
-                ".",
-            );
-            const result = JSON.parse(
-              await execute(checkCommand, [], {
-                cwd,
-                input: JSON.stringify({
-                  repository: job.repo,
-                  issue: job.issue,
-                  checkout: cwd,
-                  commit: head,
-                }),
-                signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
-              }),
-            );
-            if (result?.skip !== true) {
-              if (
-                typeof result?.passed !== "boolean" ||
-                typeof result.summary !== "string" ||
-                !result.summary.trim()
-              )
+            if ((await git(["diff", "--cached", "--name-only"])).trim())
+              await git([
+                "-c",
+                "user.name=Bitbay agent",
+                "-c",
+                "user.email=agent@bitbay.local",
+                "commit",
+                "-m",
+                job.issue + " " + job.title,
+              ]);
+            const head = (await git(["rev-parse", "HEAD"])).trim();
+            const checkCommand =
+              process.env.BITBAY_CHECK_COMMAND ||
+              process.env.RELAYDECK_CHECK_COMMAND;
+            if (checkCommand && job.role === "developer") {
+              if (!path.isAbsolute(checkCommand))
                 throw Error(
-                  "The acceptance check must return passed and a summary.",
+                  "Configure an absolute path for BITBAY_CHECK_COMMAND.",
                 );
-              output.check = {
-                head,
-                passed: result.passed,
-                summary: result.summary.trim().slice(0, 1200),
-              };
+              await checkpoint(
+                "Running the configured acceptance check on " +
+                  head.slice(0, 10) +
+                  ".",
+              );
+              const result = JSON.parse(
+                await execute(checkCommand, [], {
+                  cwd,
+                  input: JSON.stringify({
+                    repository: job.repo,
+                    issue: job.issue,
+                    checkout: cwd,
+                    commit: head,
+                  }),
+                  signal: AbortSignal.any([
+                    signal,
+                    AbortSignal.timeout(300000),
+                  ]),
+                }),
+              );
+              if (result?.skip !== true) {
+                if (
+                  typeof result?.passed !== "boolean" ||
+                  typeof result.summary !== "string" ||
+                  !result.summary.trim()
+                )
+                  throw Error(
+                    "The acceptance check must return passed and a summary.",
+                  );
+                output.check = {
+                  head,
+                  passed: result.passed,
+                  summary: result.summary.trim().slice(0, 1200),
+                };
+              }
             }
+            const artifacts = await uploadOutputs(cwd, job, signal);
+            if (head !== job.base)
+              await git(["push", url, "HEAD:refs/heads/" + job.branch], true);
+            if (artifacts.length)
+              await checkpoint("Uploaded " + artifacts.join(", ") + ".");
           }
-          const artifacts = await uploadOutputs(cwd, job, signal);
-          if (head !== job.base)
-            await git(["push", url, "HEAD:refs/heads/" + job.branch], true);
-          if (artifacts.length)
-            await checkpoint("Uploaded " + artifacts.join(", ") + ".");
         }
         if (turn.signal.aborted) continue;
         const result = await finish({
           ...output,
-          summary: summary.trim().slice(-9000) || "Session completed.",
+          summary:
+            redactLocal(summary.trim()).slice(-9000) || "Session completed.",
         });
         if (result.instructions?.length) {
           receive(result.instructions);
@@ -570,7 +1055,7 @@ async function work(job) {
     if (!ctrl.signal.aborted)
       await finish({
         failed: true,
-        summary: e.message
+        summary: redactLocal(e.message)
           .replace(/rd[pgr]\.[\w.-]+/g, "[credential]")
           .slice(0, 1500),
       });
@@ -585,11 +1070,20 @@ async function work(job) {
 console.log("Provider connected to " + origin + ". Waiting for work.");
 while (true) {
   try {
-    const { job } = await api("claim", {
+    const { job, harness } = await api("claim", {
       machine: os.hostname(),
-      protocol: 3,
+      protocol: 4,
+      models,
+      mcpServers: Object.keys(localMcp),
       deployCapable: !!(adapterPath("deploy") && adapterPath("monitor")),
     });
+    if (!reported && harness && Date.now() >= nextDiscovery) {
+      nextDiscovery = Date.now() + 300000;
+      void refreshCatalog(harness).catch(() => {
+        models = [];
+        nextDiscovery = Date.now() + 30000;
+      });
+    }
     if (job) await work(job);
     else await pause(5000);
   } catch (e) {

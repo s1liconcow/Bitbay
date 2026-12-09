@@ -1,4 +1,6 @@
+import { restoreLegacyTemplates } from "./legacy-templates.js";
 import { blankState, demoState } from "./seed.js";
+import { templateRoster } from "../public/templates.js";
 import { defaultLanes } from "../public/workflow.js";
 import { dmVisible, channelName, chiefId } from "./chat.js";
 import { Problem } from "./domain.js";
@@ -8,7 +10,7 @@ const key = "workspace.json";
 export async function readState(storage) {
   const object = await storage.get(key);
   if (object)
-    return { state: await new Response(object.body).json(), etag: object.etag };
+    return { state: restoreLegacyTemplates(await new Response(object.body).json()), etag: object.etag };
   // A read leaves the prior board intact. The first edit creates the new
   // workspace object with the same conditional write used for empty boards.
   return {
@@ -52,7 +54,7 @@ export function event(state, type, actor, action, detail, ref, target) {
   });
   state.events = state.events.slice(0, 1200);
 }
-export function publicState(s, user, people = []) {
+export function publicState(s, user, people = [], hostedModel) {
   const channels = s.channels.filter((c) => dmVisible(c, user));
   const ids = new Set(channels.map((c) => c.id));
   const messages = s.messages.filter((m) => ids.has(m.channel));
@@ -65,6 +67,8 @@ export function publicState(s, user, people = []) {
 
   return {
     workspace: s.workspace,
+    agentTemplates: templateRoster(s),
+    ...(hostedModel ? { hostedModel } : {}),
     branding: brandingSettings(s.branding),
     channels: channels.map((c) => ({
       ...c,
@@ -114,7 +118,8 @@ export function publicState(s, user, people = []) {
         channel: w.channel,
         thread: w.thread,
         message: w.message,
-        harness: "Workers AI",
+        harness: "Hosted AI",
+        template: w.template,
         status: {
           queued: "Queued",
           working: "Running",

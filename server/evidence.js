@@ -61,7 +61,9 @@ export async function providerArtifact(storage, cred, req, url, verify) {
   const valid = (s) => {
     const r = verify(s, cred, run, lease);
     check(
-      !r.role || r.role === "developer",
+      !r.role ||
+        r.role === "developer" ||
+        (r.role === "delegate" && r.template?.kind === "implementation"),
       "Only implementation sessions upload build artifacts.",
       403,
     );

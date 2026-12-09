@@ -1,3 +1,4 @@
+import { templateRoster } from "../public/templates.js";
 import {
   team,
   explicitAgents,
@@ -11,6 +12,7 @@ import { hasRole } from "../public/permissions.js";
 import { byId, check } from "./domain.js";
 import { queueWork, recordMessage } from "./chat.js";
 import {
+  delegateTemplates,
   approve,
   revision,
   sessionControl,
@@ -43,27 +45,35 @@ export function memberMentions(text, people = [], picked = []) {
 }
 function related(s, c, m, body) {
   const refs = [
-    ...new Set((body.match(/\bENG-\d+\b/gi) || []).map((x) => x.toUpperCase())),
+    ...new Set((body.match(/\b[A-Z][A-Z0-9]{0,15}-\d+\b/gi) || []).map((x) => x.toUpperCase())),
   ];
   if (refs.length)
     return refs.length === 1 ? s.issues.find((i) => i.id === refs[0]) : null;
   const thread = m.parent || m.id;
   const items = s.issues.filter(
-    (i) => i.flow?.channel === c.id && i.flow.thread === thread,
+    (i) =>
+      (i.flow?.channel === c.id && i.flow.thread === thread) ||
+      s.runs.some(
+        (r) => r.issue === i.id && r.thread === thread && r.channel === c.id,
+      ),
   );
   return items.length === 1 ? items[0] : null;
 }
 export function routeAddress(s, c, m, who, config = null) {
   if (c.kind === "dm" || m.bot || m.deleted) return false;
   const text = m.body || "",
-    agents = explicitAgents(text, s.providers, config),
-    workers = agents.filter((id) => id !== "chief");
+    agents = explicitAgents(text, s.providers, config, templateRoster(s)),
+    workers = agents.filter(
+      (id) =>
+        id !== "chief" &&
+        !(agents.includes("chief") && id.startsWith("template:")),
+    );
   const normalized = text
     .replace(/<@[A-Z0-9]+>|<!subteam\^[^>]+>|@(?:chief|cos|release)\b/gi, "")
     .trim();
   const lgtm =
-    /^(?::lgtm:|lgtm)(?:\s+ENG-\d+)?[.!]?$/i.test(normalized) ||
-    /^(?:approve|ship)\s+ENG-\d+$/i.test(normalized);
+    /^(?::lgtm:|lgtm)(?:\s+[A-Z][A-Z0-9]{0,15}-\d+)?[.!]?$/i.test(normalized) ||
+    /^(?:approve|ship)\s+[A-Z][A-Z0-9]{0,15}-\d+$/i.test(normalized);
   const revise =
     /^(?:please\s+)?(?:request (?:a |some )?revisions?|revise|revision|changes requested|please change|change this|instead,?\s)/i.test(
       normalized,
@@ -123,6 +133,82 @@ export function queueApproval(s, m, who, key) {
 export async function handleAddress(ctx, storage, job, guard) {
   const { state } = await readState(storage),
     who = await principal(ctx, storage, job, state);
+  if (job.role.startsWith("template:"))
+    return transact(storage, "address-effect:" + job.key, (s) => {
+      guard(byIdJob(s, job.key));
+      const t = byId(templateRoster(s), job.role.slice(9), "Agent template");
+      const issue = s.issues.find((i) => i.id === job.issue);
+      const reply = (body, run) =>
+        recordMessage(
+          s,
+          {
+            id: "agent:" + t.id,
+            name: t.name,
+            agent: job.role,
+            card: { issue: issue?.id, run: run?.id },
+          },
+          { channel: job.channel, parent: job.thread, body },
+          crypto.randomUUID(),
+        );
+      if (!issue)
+        return reply(
+          "Mention the issue ID or reply in its existing session thread.",
+        );
+      const sessions = s.runs.filter(
+        (r) => r.template?.id === t.id && r.issue === issue.id,
+      );
+      const prior = job.run
+        ? sessions.find((r) => r.id === job.run)
+        : sessions.find((r) => r.thread === job.thread);
+      if (job.run && !prior)
+        return reply("That session belongs to a different template.");
+      if (/\b(status|progress|how far|latest findings)\b/i.test(job.body)) {
+        const r = prior || sessions[0];
+        return reply(
+          r
+            ? r.status + " · " + (r.summary || r.log.at(-1)?.text || t.name)
+            : t.name + " has no session for " + issue.id + ".",
+          r,
+        );
+      }
+      check(
+        hasRole(who, "operator"),
+        "A workspace operator is required to delegate or steer work.",
+        403,
+      );
+      if (prior && ["Queued", "Running", "Paused"].includes(prior.status)) {
+        sessionControl(s, who, { id: prior.id, text: job.body });
+        return reply("Added your instructions to the session.", prior);
+      }
+      const words = job.body.toLowerCase().split(/[^a-z0-9-]+/);
+      const repos = s.repos.filter((r) => words.includes(r.id));
+      const repo =
+        repos.length === 1
+          ? repos[0].id
+          : !repos.length &&
+            (issue.flow?.repo ||
+              s.channels.find((c) => c.id === job.channel)?.repo ||
+              (s.repos.length === 1 && s.repos[0].id));
+      if (!repo)
+        return reply(
+          "Include the workspace repository name with " +
+            issue.id +
+            " so I can start the session.",
+        );
+      const { id } = delegateTemplates(
+        s,
+        issue,
+        { repo, templateIds: [t.id], prompt: job.body },
+        {
+          ...who,
+          delegationThread: { channel: job.channel, thread: job.thread },
+        },
+      );
+      return reply(
+        "Queued " + t.name + " for " + issue.id + ".",
+        s.runs.find((r) => r.id === id),
+      );
+    });
   let answer = "";
   const statusQuestion =
     /\?|\b(status|progress|inspect|summari[sz]e|update me|what|how far|show me|findings|report back)\b/i.test(

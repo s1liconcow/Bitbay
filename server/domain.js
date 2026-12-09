@@ -16,7 +16,7 @@ export function field(value, name, max = 160) {
   );
   return value.trim();
 }
-export const harnesses = ["Codex CLI", "Claude Code", "Ollama"];
+export const harnesses = ["Codex CLI", "Claude Code", "Ollama", "Antigravity"];
 export const stages = ["Backlog", "In progress", "In review", "Done"];
 export const priorities = ["Urgent", "High", "Medium", "Low"];
 export function choice(value, options, label) {

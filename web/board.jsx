@@ -1,3 +1,5 @@
+import { TemplateChoices } from "./templates.jsx";
+import { templateRoster } from "../public/templates.js";
 import { phaseNames } from "../public/team.js";
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -214,6 +216,14 @@ function Workflow({ data, mutate, close, editable, notify }) {
                   ))}
                 </select>
               </Field>
+            </div>
+            <div class="stage-templates">
+              <strong>Suggested agents</strong>
+              <TemplateChoices
+                templates={templateRoster(data)}
+                ids={l.templates || []}
+                onChange={(ids) => change(i, "templates", ids)}
+              />
             </div>
             {editable && (
               <div class="flow-actions">

@@ -1,3 +1,4 @@
+import { templateRoster } from "../public/templates.js";
 import { routeAddress, memberMentions, queueApproval } from "./address.js";
 import { byId, check, field } from "./domain.js";
 import { event } from "./state.js";
@@ -56,7 +57,7 @@ export function askChief(s, c, m, principal, force = false) {
   const addressed =
     force ||
     /(?:^|\s)@(?:chief(?:[ -]of[ -]staff)?|cos)\b/i.test(m.body) ||
-    /^\/(chief|issue|dispatch|brief)\b/i.test(m.body) ||
+    /^\/(chief|issue|dispatch|brief|delegate)\b/i.test(m.body) ||
     (parent && (parent.chiefThread || parent.chief));
   if (!addressed) return;
   const recent = (s.work || []).filter(
@@ -73,6 +74,9 @@ export function askChief(s, c, m, principal, force = false) {
     message: m.id,
     thread: m.parent || m.id,
     principal,
+    template: structuredClone(
+      templateRoster(s).find((t) => t.kind === "chief"),
+    ),
     status: "queued",
   });
 }

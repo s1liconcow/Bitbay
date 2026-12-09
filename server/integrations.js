@@ -1,3 +1,4 @@
+import { templateRoster } from "../public/templates.js";
 import { agentDirectory } from "../public/team.js";
 import { ingestSlack, slackCall } from "./slack.js";
 import { queueWork } from "./chat.js";
@@ -121,7 +122,7 @@ export async function configureIntegration(ctx, storage, user, b) {
     return transact(storage, receipt, (s) => {
       const c = byId(s.integrations || [], b.id, "Slack integration");
       check(c.kind === "slack", "Choose a Slack integration.");
-      const allowed = agentDirectory(s.providers);
+      const allowed = agentDirectory(s.providers, templateRoster(s));
       const ids = {},
         handles = {};
       for (const a of allowed) {

@@ -1,3 +1,5 @@
+import { TemplateDetails } from "./templates.jsx";
+import { templateRoster } from "../public/templates.js";
 import { h } from "preact";
 import { useState, useEffect } from "preact/hooks";
 import { I, Button, Pill, ago } from "./ui.jsx";
@@ -10,13 +12,14 @@ function link(path, user, q) {
   return url.pathname + url.search;
 }
 const label = (r) =>
-  !r.role
+  r.template?.name ||
+  (!r.role
     ? r.harness
     : r.role === "monitor"
       ? "Impact monitor"
       : r.role === "deploy"
         ? "Deployment agent"
-        : agentName(r.role);
+        : agentName(r.role));
 export function Artifacts({ files, user }) {
   if (!files?.length) return null;
   return (
@@ -140,6 +143,18 @@ export function Delivery({
               {data.repos.map((r) => (
                 <option value={r.id}>{r.name}</option>
               ))}
+            </select>
+          </Field>
+          <Field label="Builder template">
+            <select name="builderTemplate">
+              <option value="">Automatic routing</option>
+              {templateRoster(data)
+                .filter((t) => t.kind === "implementation")
+                .map((t) => (
+                  <option value={t.id}>
+                    {t.name} · {t.harness}
+                  </option>
+                ))}
             </select>
           </Field>
         </Form>
@@ -351,7 +366,9 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
         (x.issue === r.issue && x.cycle === r.cycle && x.head === r.head),
     ),
     branch =
-      !r.role || r.role === "developer"
+      !r.role ||
+      r.role === "developer" ||
+      (r.role === "delegate" && r.template.kind === "implementation")
         ? r.branch
         : data.runs.find((x) => x.id === r.build)?.branch;
   const streamed = useRunTrace(r, user);
@@ -421,13 +438,37 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           .
         </p>
       )}
-      {r.summary && <p class="session-summary">{r.summary}</p>}
-      {!r.role && r.status === "Review" && editable && (
-        <Button primary icon="merge" disabled={busy}
-          onClick={() => action("run.merge", {}, "Changes merged to main.")}>
-          Merge to main
-        </Button>
+      {r.template && (
+        <details class="session-template">
+          <summary>
+            Template settings · {r.template.name} v{r.template.revision}
+          </summary>
+          {r.runtime && (
+            <p class="note">
+              Executed by {r.runtime.provider} ·{" "}
+              {r.runtime.model || "Provider default"} · {r.runtime.effort}{" "}
+              effort
+            </p>
+          )}
+          <TemplateDetails template={r.template} data={data} />
+        </details>
       )}
+      {r.summary && <p class="session-summary">{r.summary}</p>}
+      {(!r.role ||
+        (r.role === "delegate" &&
+          r.template.kind === "implementation" &&
+          !i?.flow)) &&
+        r.status === "Review" &&
+        editable && (
+          <Button
+            primary
+            icon="merge"
+            disabled={busy}
+            onClick={() => action("run.merge", {}, "Changes merged to main.")}
+          >
+            Merge to main
+          </Button>
+        )}
       {r.findings?.length > 0 && (
         <ul class="finding-list">
           {r.findings.map((v) => (

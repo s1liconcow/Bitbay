@@ -1,3 +1,4 @@
+import { templateHandle, templateIcons } from "./templates.js";
 export const team = [
   {
     id: "chief",
@@ -67,9 +68,18 @@ export const providerHandle = (p) =>
     .replace(/^-|-$/g, "") +
   "-" +
   p.id.slice(-5);
-export function agentDirectory(providers = []) {
+export function agentDirectory(providers = [], templates = []) {
   return [
     ...team,
+    ...templates
+      .filter((t) => t.kind !== "chief")
+      .map((t) => ({
+        id: "template:" + t.id,
+        name: t.name,
+        handle: templateHandle(t),
+        icon: templateIcons[t.kind],
+        purpose: t.description,
+      })),
     ...providers.map((p) => ({
       id: "provider:" + p.id,
       name: p.name,
@@ -88,10 +98,10 @@ export function mentionPattern(name) {
     "giu",
   );
 }
-export function explicitAgents(text, providers = [], config) {
+export function explicitAgents(text, providers = [], config, templates = []) {
   const ids = new Set(),
     s = String(text || "");
-  for (const a of agentDirectory(providers)) {
+  for (const a of agentDirectory(providers, templates)) {
     const re = new RegExp(
       "(?:^|[^a-z0-9_])@" + a.handle + "(?=$|[^a-z0-9_-])",
       "i",

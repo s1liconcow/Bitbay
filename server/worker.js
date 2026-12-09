@@ -1,3 +1,4 @@
+import { hostedModel } from "./templates.js";
 import { appendTrace, readTrace, traceEnabled } from "./run-trace.js";
 import {
   providerArtifact,
@@ -166,9 +167,11 @@ async function main(request, env, execution) {
         await providerArtifact(tenant, c, request, url, verifyProviderSession),
         201,
       );
-    const body = await bodyOf(request, 24000);
-    if (action === "trace") return jsonResponse(await appendTrace(env, tenant, c, body));
-    if (action === "claim") body.streamed = body.protocol >= 3 && traceEnabled(env, tenant);
+    const body = await bodyOf(request, action === "claim" ? 65536 : 24000);
+    if (action === "trace")
+      return jsonResponse(await appendTrace(env, tenant, c, body));
+    if (action === "claim")
+      body.streamed = body.protocol >= 3 && traceEnabled(env, tenant);
     const result = await providerWork(tenant, c, action, body);
     const update = async () => {
       if (action === "finish") await wake(env, tenant, execution);
@@ -300,6 +303,7 @@ async function main(request, env, execution) {
             state,
             current.user,
             await directory(ctx, current.storage),
+            env.HOSTED_MODEL,
           ),
         },
         200,
@@ -315,7 +319,7 @@ async function main(request, env, execution) {
         current.user.demo &&
         env.CHIEF_LIMIT &&
         (payload.askChief ||
-          /@(?:chief|cos|developer|design|security|release|qa|worker-)\b|^\/(?:chief|brief|dispatch|issue)\b/i.test(
+          /@(?:chief|cos|developer|design|security|release|qa|worker-|template-)\b|^\/(?:chief|brief|dispatch|issue|delegate)\b/i.test(
             payload.body || "",
           ) ||
           (payload.parent &&
@@ -330,6 +334,8 @@ async function main(request, env, execution) {
           429,
         );
       }
+      if (payload.type === "template.save" && payload.harness === "Hosted")
+        hostedModel({ hostedModel: env.HOSTED_MODEL }, payload);
       const v =
         typeof payload.type === "string" &&
         payload.type.startsWith("integration.")
@@ -357,6 +363,7 @@ async function main(request, env, execution) {
               : v.state,
             current.user,
             people,
+            env.HOSTED_MODEL,
           ),
         },
         200,

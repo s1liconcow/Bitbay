@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { createHmac, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import worker from "../server/worker.js";
@@ -307,6 +309,10 @@ test(
     let prompt;
     let localTurns = 0;
     const model = await server(async (req, res) => {
+      if (req.url === "/api/tags") {
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5-coder:7b" }] }));
+        return;
+      }
       let raw = "";
       for await (const chunk of req) raw += chunk;
       const request = JSON.parse(raw);
@@ -2065,6 +2071,544 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.equal(await (await f.request("/relaydeck-provider.mjs")).text(), await (await f.request("/bitbay-provider.mjs")).text());
 });
 
+test("Git skills pin to an immutable commit and template claims enforce provider, model, effort and MCP", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const snapshot = async () => (await f.api("/api/state")).value.state;
+  const roster = (await snapshot()).agentTemplates;
+  assert.deepEqual(
+    roster.map((x) => x.id),
+    ["chief", "engineer", "design", "prototyper"],
+  );
+  await f.doCommand("repo.create", { name: "playbook" });
+  const repo = await repoView(f.storage, "playbook", "main");
+  const skill = await f.doCommand("git.edit", {
+    repo: "playbook",
+    base: repo.head,
+    path: "skills/design/SKILL.md",
+    message: "Pin design guidance",
+    content: "# Design\nReview keyboard navigation.",
+  });
+  const p = await f.doCommand("provider.create", {
+    name: "Design laptop",
+    harness: "Claude Code",
+  });
+  const other = await f.doCommand("provider.create", {
+    name: "Other laptop",
+    harness: "Claude Code",
+  });
+  const draft = {
+    ...roster.find((t) => t.id === "design"),
+    providerId: p.id,
+    model: "sonnet",
+    effort: "high",
+    mcpServers: ["design-kit"],
+    skills: [
+      { repo: "playbook", path: "skills/design/SKILL.md", commit: "main" },
+    ],
+  };
+  await f.doCommand("template.save", draft);
+  let design = (await snapshot()).agentTemplates.find((t) => t.id === "design");
+  assert.equal(design.skills[0].commit, skill.head);
+  assert.equal(design.revision, 2);
+  await assert.rejects(
+    command(
+      f.storage,
+      { id: "operator", role: "operator" },
+      { ...design, type: "template.save", requestId: crypto.randomUUID() },
+    ),
+    /Admin access/,
+  );
+  assert.equal(
+    (
+      await f.api("/api/command", {
+        ...draft,
+        type: "template.save",
+        requestId: crypto.randomUUID(),
+      })
+    ).status,
+    409,
+  );
+  const issue = await f.doCommand("issue.create", {
+    title: "Review keyboard use",
+    lane: "design",
+  });
+  const request = {
+    type: "agent.delegate",
+    requestId: crypto.randomUUID(),
+    issue: issue.id,
+    repo: "playbook",
+  };
+  const first = await f.api("/api/command", request);
+  assert.equal(first.status, 200, first.value.error);
+  const ids = first.value.result.runs;
+  assert.equal(ids.length, 2);
+  assert.deepEqual(
+    (await f.api("/api/command", request)).value.result.runs,
+    ids,
+  );
+  await f.doCommand("git.edit", {
+    repo: "playbook",
+    base: skill.head,
+    path: "skills/design/SKILL.md",
+    message: "Revise",
+    content: "Later guidelines",
+  });
+  await f.doCommand("template.save", {
+    ...design,
+    systemPrompt: "Later system prompt",
+    skills: [{ ...design.skills[0], commit: "main" }],
+  });
+  const caps = {
+    protocol: 4,
+    mcpServers: ["design-kit"],
+    models: [{ harness: "Claude Code", model: "sonnet", efforts: ["high"] }],
+  };
+  const claim = (provider, args) =>
+    providerWork(f.storage, credentials(provider.token, "rdp"), "claim", args);
+  for (const [provider, args] of [
+    [other, caps],
+    [p, { ...caps, protocol: 3 }],
+    [p, { ...caps, models: [] }],
+    [
+      p,
+      {
+        ...caps,
+        models: [{ harness: "Claude Code", model: "sonnet", efforts: ["low"] }],
+      },
+    ],
+    [p, { ...caps, mcpServers: [] }],
+  ])
+    assert.equal((await claim(provider, args)).job, null);
+  const { job } = await claim(p, caps);
+  assert.equal(job.id, ids[0]);
+  assert.equal(job.template.revision, 2);
+  assert.match(job.systemInstructions, /Review keyboard navigation/);
+  assert.doesNotMatch(job.systemInstructions, /Later/);
+  await f.doCommand("session.steer", { id: job.id, text: "Check focus order" });
+  const finish = {
+    run: job.id,
+    lease: job.lease,
+    summary: "Keyboard review complete",
+  };
+  const pending = await providerWork(
+    f.storage,
+    credentials(p.token, "rdp"),
+    "finish",
+    finish,
+  );
+  assert.equal(pending.instructions[0].text, "Check focus order");
+  assert.equal(
+    (
+      await providerWork(f.storage, credentials(p.token, "rdp"), "finish", {
+        ...finish,
+        applied: [pending.instructions[0].id],
+      })
+    ).status,
+    "Completed",
+  );
+  const state = await snapshot();
+  assert.equal(state.runs.length, 2);
+  assert.equal(state.issues[0].flow, undefined);
+  const peer = await fixture();
+  t.after(peer.close);
+  const forbidden = await peer.api("/api/command", {
+    ...draft,
+    id: undefined,
+    name: "Cross tenant",
+    revision: undefined,
+    type: "template.save",
+    requestId: crypto.randomUUID(),
+  });
+  assert.equal(forbidden.status, 404);
+});
+
+test("a chief delegates multiple templates and reports each result to the originating thread", async (t) => {
+  const calls = [];
+  const reviewModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+  let issueId;
+  const f = await fixture({
+    AI: {
+      async run(model, input) {
+        calls.push({ model, system: input.messages[0].content });
+        const schema = input.response_format.json_schema.properties;
+        if (schema.actions) {
+          const context = JSON.parse(input.messages[1].content);
+          assert.equal(
+            context.workspace.agentTemplates.find((t) => t.id === "design")
+              .harness,
+            "Hosted",
+          );
+          return {
+            response: {
+              reply: "",
+              actions: [
+                {
+                  type: "agent.delegate",
+                  args: {
+                    issue: issueId,
+                    repo: "product",
+                    templateIds: ["design", "prototyper"],
+                    prompt: "Assess the onboarding change",
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (schema.files)
+          return {
+            response: {
+              summary: "Added a prototype",
+              files: [
+                { path: "prototype.txt", content: "Navigation prototype" },
+              ],
+            },
+          };
+        return {
+          response: {
+            summary: "Keyboard review complete",
+            findings: ["The first tab stop is reachable."],
+          },
+        };
+      },
+    },
+  });
+  t.after(f.close);
+  const roster = (await f.api("/api/state")).value.state.agentTemplates;
+  await f.doCommand("repo.create", { name: "product" });
+  for (const id of ["chief", "design", "prototyper"]) {
+    await f.doCommand("template.save", {
+      ...roster.find((t) => t.id === id),
+      harness: "Hosted",
+      model: reviewModel,
+      systemPrompt: "Distinct " + id + " instructions",
+    });
+  }
+  issueId = (
+    await f.doCommand("issue.create", { title: "Review the onboarding flow" })
+  ).id;
+  const initial = (await repoView(f.storage, "product", "main")).head;
+  const root = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@chief Ask design and prototyping to assess onboarding.",
+  });
+  const s = (await readState(f.storage)).state;
+  const advice = s.runs.find((r) => r.template.id === "design"),
+    build = s.runs.find((r) => r.template.id === "prototyper");
+  assert.equal(advice.status, "Completed");
+  assert.ok(advice.artifacts.some((x) => x.name === "consultation.md"));
+  assert.equal(build.status, "Review");
+  assert.equal(s.repos[0].refs[build.branch], build.head);
+  assert.equal(s.repos[0].refs.main, initial);
+  assert.deepEqual(
+    new Set(
+      s.messages
+        .find((m) => m.parent === root.id && m.chief)
+        .actions.map((a) => a.id),
+    ),
+    new Set([advice.id, build.id]),
+  );
+  assert.equal(
+    s.messages.filter((m) => m.parent === root.id && m.card?.run).length,
+    2,
+  );
+  for (const id of ["chief", "design", "prototyper"])
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.model === reviewModel &&
+          call.system.includes("Distinct " + id + " instructions"),
+      ),
+    );
+  assert.equal(
+    (await f.api("/api/state")).value.state.chiefSessions[0].template.revision,
+    2,
+  );
+});
+
+test("delivery can use a template builder and workflow hints can be overridden without changing the approval gates", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  const state = async () => (await f.api("/api/state")).value.state;
+  const initial = await state();
+  await f.doCommand("repo.create", { name: "delivery" });
+  await f.doCommand("template.save", {
+    ...initial.agentTemplates.find((t) => t.id === "engineer"),
+    harness: "Hosted",
+  });
+  await f.doCommand("board.workflow", {
+    lanes: initial.lanes.map((l) =>
+      l.id === "build" ? { ...l, templates: ["design"] } : l,
+    ),
+  });
+  const i = await f.doCommand("issue.create", {
+    title: "Create readiness marker",
+    lane: "build",
+  });
+  const delegate = await f.doCommand("agent.delegate", {
+    issue: i.id,
+    repo: "delivery",
+    templateIds: ["prototyper"],
+  });
+  await f.doCommand("delivery.start", {
+    id: i.id,
+    repo: "delivery",
+    builderTemplate: "engineer",
+  });
+  const s = await state(),
+    issue = s.issues.find((x) => x.id === i.id),
+    builder = s.runs.find((r) => r.id === issue.flow.builder);
+  assert.equal(issue.flow.phase, "approval");
+  assert.equal(builder.template.id, "engineer");
+  assert.equal(builder.template.revision, 2);
+  assert.equal(Object.keys(issue.flow.reviews).length, 3);
+  assert.equal(
+    s.runs.find((x) => x.id === delegate.id).template.id,
+    "prototyper",
+  );
+  assert.equal(
+    (
+      await f.api("/api/command", {
+        type: "run.merge",
+        id: delegate.id,
+        requestId: crypto.randomUUID(),
+      })
+    ).status,
+    409,
+  );
+  await f.doCommand("run.cancel", { id: delegate.id });
+  assert.equal((await state()).issues[0].flow.phase, "approval");
+});
+
+test(
+  "downloadable native adapters apply the selected model, effort, system prompt and local MCP aliases",
+  { timeout: 30000 },
+  async (t) => {
+    const f = await fixture();
+    t.after(f.close);
+    const dir = await mkdtemp(path.join(os.tmpdir(), "bitbay-template-test-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(
+      path.join(dir, "design-tool"),
+      "#!" + process.execPath + "\nprocess.stdout.write(process.env.TEST_DESIGN_VALUE === 'machine-only-value' ? 'ready' : 'missing');",
+      { mode: 0o700 },
+    );
+    const config = path.join(dir, "tools.json");
+    await writeFile(
+      config,
+      JSON.stringify({
+        mcpServers: {
+          design: {
+            type: "stdio",
+            command: "design-tool",
+            args: ["--stdio"],
+            env: { TEST_DESIGN_VALUE: "machine-only-value" },
+          },
+          unused: { type: "stdio", command: "unused-tool" },
+        },
+      }),
+    );
+    await f.doCommand("repo.create", { name: "app" });
+    const issue = await f.doCommand("issue.create", {
+      title: "Review focus affordances",
+    });
+    for (const [harness, bin] of [
+      ["Claude Code", "claude"],
+      ["Codex CLI", "codex"],
+      ["Antigravity", "agy"],
+    ]) {
+      // Exercise each native command contract with a process that has no model account.
+      const assertions =
+        bin === "agy"
+          ? `assert.equal(value("--model"),"fixture-model-high");assert.equal(value("--mode"),"plan");
+       const event=JSON.parse(task);assert.equal(event.event,"user");assert.ok(event.message.content.includes("Read the focus rules"));
+       console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",response:"Configuration verified."}}));`
+          : bin === "claude"
+            ? `assert.equal(value("--effort"),"high");assert.equal(value("--permission-mode"),"plan");
+       assert.ok(value("--append-system-prompt").includes("Read the focus rules"));
+       assert.ok(args.includes("--strict-mcp-config"));const file=value("--mcp-config");
+       assert.equal((statSync(file).mode & 0o777),0o600);
+       const {mcpServers}=JSON.parse(readFileSync(file));assert.deepEqual(Object.keys(mcpServers),["design"]);
+       assert.equal(mcpServers.design.env.TEST_DESIGN_VALUE,"machine-only-value");console.log("Configuration verified.");`
+            : `assert.ok(args.includes("--ignore-user-config"));assert.equal(value("--sandbox"),"read-only");
+       assert.ok(args.includes('model_reasoning_effort="high"'));assert.ok(args.some(s=>s.includes("developer_instructions=")&&s.includes("Read the focus rules")));
+       assert.equal(process.env.TEST_DESIGN_VALUE,undefined);
+       const setting=key=>JSON.parse(args.find(a=>a.startsWith(key+"=")).slice(key.length+1));
+       const run=require("node:child_process").execFileSync(setting("mcp_servers.design.command"),setting("mcp_servers.design.args"),{encoding:"utf8"});
+       assert.equal(run,"ready");
+       assert.ok(!args.some(s=>s.includes("unused-tool") || s.includes("machine-only-value")));
+       writeFileSync(value("--output-last-message"),"Configuration verified.");`;
+      await writeFile(
+        path.join(dir, bin),
+        "#!" +
+          process.execPath +
+          "\n" +
+          `const assert=require("node:assert/strict"),{readFileSync,statSync,writeFileSync}=require("node:fs");
+       const args=process.argv.slice(2),value=flag=>args[args.indexOf(flag)+1];assert.equal(value("--model"),${JSON.stringify(bin === "agy" ? "fixture-model-high" : "fixture-model")});
+       assert.ok(!process.env.BITBAY_TOKEN);const task=readFileSync(0,"utf8");assert.ok(task.includes("focus affordances"));` +
+          assertions,
+        { mode: 0o700 },
+      );
+      const provider = await f.doCommand("provider.create", {
+        name: bin + " workstation",
+        harness,
+      });
+      const template = await f.doCommand("template.save", {
+        name: bin + " design",
+        kind: "advice",
+        harness,
+        providerId: provider.id,
+        model: "fixture-model",
+        effort: "high",
+        systemPrompt: "Read the focus rules",
+        mcpServers: bin === "agy" ? [] : ["design"],
+      });
+      const run = await f.doCommand("agent.delegate", {
+        issue: issue.id,
+        repo: "app",
+        templateIds: [template.id],
+      });
+      const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+        env: {
+          ...process.env,
+          PATH: dir + path.delimiter + process.env.PATH,
+          BITBAY_URL: f.origin,
+          BITBAY_TOKEN: provider.token,
+          BITBAY_MCP_CONFIG: config,
+          BITBAY_CAPABILITIES: JSON.stringify([
+            { harness, model: "fixture-model", efforts: ["high"] },
+          ]),
+        },
+        stdio: "ignore",
+      });
+      try {
+        let r;
+        for (let i = 0; i < 150; i++) {
+          r = (await readState(f.storage)).state.runs.find(
+            (r) => r.id === run.id,
+          );
+          if (["Completed", "Failed"].includes(r.status)) break;
+          await delay(70);
+        }
+        assert.equal(r.status, "Completed", r.summary);
+        assert.equal(r.summary, "Configuration verified.");
+        assert.equal(r.runtime.model, "fixture-model");
+        assert.equal(r.runtime.effort, "high");
+        const exposed = JSON.stringify((await f.api("/api/state")).value);
+        assert.ok(
+          !exposed.includes("machine-only-value") &&
+            !exposed.includes("unused-tool"),
+        );
+      } finally {
+        child.kill();
+      }
+    }
+  },
+);
+
+test("direct template mentions queue, steer and inspect a single session in its channel thread", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "console" });
+  const issue = await f.doCommand("issue.create", {
+    title: "Inspect keyboard access",
+  });
+  const message = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@template-design " + issue.id + " console review focus behavior",
+  });
+  let s = (await readState(f.storage)).state;
+  assert.equal(s.runs.length, 1);
+  assert.equal(s.runs[0].template.id, "design");
+  const run = s.runs[0].id;
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    parent: message.id,
+    body: "@template-design Include tab order",
+  });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    parent: message.id,
+    body: "@template-design status?",
+  });
+  s = (await readState(f.storage)).state;
+  assert.equal(s.runs.length, 1);
+  assert.equal(s.runs[0].steers.length, 1);
+  assert.match(s.runs[0].steers[0].text, /tab order/);
+  assert.ok(
+    s.messages.some(
+      (m) =>
+        m.card?.run === run &&
+        m.parent === message.id &&
+        m.body.startsWith("Queued ·"),
+    ),
+  );
+  const record = (await f.api("/api/state")).value.state.agentTemplates.find(
+    (t) => t.id === "design",
+  );
+  await f.doCommand("template.save", { ...record, name: "Accessibility" });
+  assert.equal(
+    (await f.api("/api/state")).value.state.agentTemplates.find(
+      (t) => t.id === "design",
+    ).handle,
+    "template-design",
+  );
+});
+
+test("plain-language chief delegation creates real sessions for the named agents and stage suggestions", async (t) => {
+  const f = await fixture({
+    AI: {
+      async run() {
+        return {
+          response: { reply: "The work has been delegated.", actions: [] },
+        };
+      },
+    },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "console-web" });
+  const issue = await f.doCommand("issue.create", {
+    title: "Assess onboarding",
+    lane: "design",
+  });
+  const send = (body) =>
+    f.doCommand("message.post", { channel: "engineering", body });
+  const explicit = await send(
+    "@chief Have the Design reviewer and Prototyper assess " +
+      issue.id +
+      " in console-web.",
+  );
+  const stage = await send(
+    "@chief Please delegate " +
+      issue.id +
+      " in console-web to both templates suggested for its Design stage.",
+  );
+  const incomplete = await send("@chief Please delegate the assignment.");
+  const s = (await readState(f.storage)).state;
+  for (const msg of [explicit, stage]) {
+    const jobs = s.runs.filter((r) => r.thread === msg.id);
+    assert.equal(jobs.length, 2);
+    assert.deepEqual(
+      new Set(jobs.map((r) => r.template.id)),
+      new Set(["design", "prototyper"]),
+    );
+    const receipt = s.messages.find((m) => m.parent === msg.id && m.chief);
+    assert.deepEqual(
+      new Set(receipt.actions.map((a) => a.id)),
+      new Set(jobs.map((r) => r.id)),
+    );
+  }
+  assert.deepEqual(
+    s.messages.find((m) => m.parent === incomplete.id && m.chief).actions,
+    [],
+  );
+  assert.match(
+    s.messages.find((m) => m.parent === incomplete.id && m.chief).body,
+    /specific issue/,
+  );
+});
+
 test("existing Bitbay accounts can open and edit boards stored by the previous Worker", async (t) => {
   const f = await fixture();
   t.after(f.close);
@@ -2112,4 +2656,102 @@ test("existing Bitbay accounts can open and edit boards stored by the previous W
     assert.equal(await new Response((await storage.get(legacyKey)).body).text(), original);
   }
   assert.equal((await f.api("/api/state?workspace=original", undefined, { Cookie: "" })).status, 401);
+});
+
+test("previous Bitbay roles retain their prompts, model pins and stage suggestions on fresh and already-upgraded boards", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const legacy = {
+    workspace: "Studio",
+    members: [],
+    projects: [
+      {
+        id: "studio",
+        name: "Studio",
+        steps: [{ id: "design", agents: ["claude", "accessibility"] }],
+      },
+    ],
+    roles: [
+      {
+        id: "claude",
+        name: "Studio designer",
+        harness: "claude",
+        model: "sonnet",
+        thinking: "high",
+        prompt: "Review studio design specifications.",
+        useProviderDefaults: false,
+      },
+      {
+        id: "accessibility",
+        name: "Keyboard specialist",
+        harness: "codex",
+        model: "gpt-6.2-sol",
+        thinking: "low",
+        useProviderDefaults: true,
+        prompt: "Trace keyboard focus through the interface.",
+      },
+      {
+        id: "chief",
+        name: "Studio chief",
+        harness: "agy",
+        model: "gemini-4-neon",
+        thinking: "medium",
+        prompt: "Coordinate the studio.",
+      },
+    ],
+    issues: [
+      {
+        id: "studio-1",
+        key: "STU-001",
+        title: "Inspect focus",
+        description: "Review keyboard access",
+        projectId: "studio",
+        stepId: "design",
+        createdAt: 1,
+      },
+    ],
+  };
+  await f.storage.put("factory/workspace-v1.json", JSON.stringify(legacy));
+  const original = (await f.api("/api/state")).value.state;
+  const design = original.agentTemplates.find((t) => t.id === "design");
+  assert.deepEqual(
+    [design.name, design.model, design.effort, design.systemPrompt],
+    [
+      "Studio designer",
+      "sonnet",
+      "high",
+      "Review studio design specifications.",
+    ],
+  );
+  assert.equal(
+    original.agentTemplates.find((t) => t.name === "Keyboard specialist").model,
+    "",
+  );
+  assert.equal(
+    original.agentTemplates.find((t) => t.id === "chief").harness,
+    "Hosted",
+  );
+  assert.equal(
+    original.agentTemplates.find((t) => t.id === "legacy-chief-local").model,
+    "gemini-4-neon",
+  );
+  assert.deepEqual(original.lanes.find((l) => l.id === "design").templates, [
+    "design",
+    "legacy-accessibility",
+  ]);
+  assert.equal(await f.storage.get("workspace.json"), undefined);
+  await f.doCommand("repo.create", { name: "product" });
+  const prior = (await readState(f.storage)).state;
+  delete prior.agentTemplates;
+  await f.storage.put("workspace.json", JSON.stringify(prior));
+  const restored = (await f.api("/api/state")).value.state;
+  assert.deepEqual(restored.agentTemplates, original.agentTemplates);
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@chief Have the Studio designer assess STU-001 in product.",
+  });
+  assert.equal(
+    (await readState(f.storage)).state.runs[0].template.systemPrompt,
+    design.systemPrompt,
+  );
 });

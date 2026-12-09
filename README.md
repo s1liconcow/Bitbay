@@ -13,9 +13,21 @@ Bitbay is a shared engineering workspace for conversations, issues, coding agent
 
 Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. The public board opens a separate demo for each browser. Under **Appearance**, workspace admins can choose Atelier, Graphite or Bitbay Terminal and customize the name, accent and logo. Atelier is the default appearance.
 
+## Agent templates
+
+Open **Agent templates** to inspect the workspace roster. Bitbay starts with the Chief of Staff, Software engineer, Design reviewer and Prototyper. Workspace admins can edit a template or duplicate one for a new specialty. Set its system prompt, session type, harness, model and thinking effort. A local template can target a named linked machine or any compatible provider. The channel chief runs on the workspace’s hosted AI and uses the chief template’s prompt, model and skills.
+
+Workspaces upgraded from the previous Bitbay recover their saved role names, prompts, harnesses and pinned model settings. Previously automatic selections follow the paired provider’s defaults. Additional custom roles start as consultations. A previously local chief is also available as a worker template.
+
+For a reusable skill, commit a UTF-8 `SKILL.md` to a workspace repository, for example `playbooks/keyboard-review/SKILL.md`. Choose **Add Git skill**, select the repository and path, and enter `main` or a full commit SHA. Saving pins the commit and blob. The runner loads that Markdown into the agent’s instructions. Set the revision to `main` again to adopt a later edit. Each queued session keeps its own template revision and skill pins.
+
+In **Issue board → Workflow**, choose suggested agents for each stage. The default Design stage suggests the Design reviewer and Prototyper. Ask the chief, for example, “@chief Have the design reviewer and prototyper assess ENG-142 in console-web.” You can also use `/delegate ENG-142 console-web design,prototyper` or `/delegate ENG-142 console-web stage` in a channel. Append `--` and an assignment to give the agents more context. The chief posts links to the separate sessions, and each agent replies in that thread. From an issue, **Delegate work** lets you override the stage suggestions. You can address a template directly, for example `@template-design ENG-142 console-web review keyboard navigation`. Mention it again in the same thread to steer an active session. Slack integrations can map template handles to bot users or user groups.
+
+Consultations return findings. Implementation templates produce reviewable Git branches. To use a template for the primary build, choose it under **Start agent delivery → Builder template**. That build goes through the existing security, design and QA reviews and human approval. Open any templated session to inspect its configuration and send steering instructions.
+
 ## Bring your own API key
 
-Link a machine through **Providers → Link provider**. Choose Codex CLI, Claude Code or Ollama. Model credentials stay with the selected harness on that machine. Use the CLI’s own sign-in or API-key configuration, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Bitbay supplies a separate, revocable workspace pairing token.
+Link a machine through **Providers → Link provider**. Choose Codex CLI, Claude Code, Antigravity or Ollama. Model credentials stay with the selected harness on that machine. Use the CLI’s own sign-in or API-key configuration, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Bitbay supplies a separate, revocable workspace pairing token.
 
 Use the HTTPS origin shown by your workspace. Download the provider, then run it with Node.js 22 or newer and Git installed. It prompts for the token. For unattended operation supply `BITBAY_TOKEN` through the machine’s secret store.
 
@@ -29,9 +41,27 @@ The provider polls outbound, clones the assigned repository and pushes to an att
 
 | Optional provider setting | Contract |
 |---|---|
+| `BITBAY_MCP_CONFIG` | Path to a local JSON file defining named MCP servers for Claude Code or Codex CLI. The machine advertises the aliases. |
+| `BITBAY_CAPABILITIES` | Optional JSON array overriding native model discovery, e.g. `[{"harness":"Ollama","model":"qwen3:8b","efforts":["default"]}]`. Declare only model and effort combinations supported by this installation. |
 | `BITBAY_CHECK_COMMAND` | Absolute path to an executable. Reads the checkout, repository, issue and commit as JSON on stdin. Writes a result with `passed` and `summary`, or `{"skip":true}`. |
 | `BITBAY_SHIP_COMMAND` | Receives the release, commit, checkout, archive and an idempotency key. Returns a deployment ID, URL and summary. |
 | `BITBAY_IMPACT_COMMAND` | Receives the deployed release and returns health, measurements and a summary. |
+
+Redownload and restart the provider for template support. The provider discovers its installed harness’s models and supported effort levels. Ollama discovers installed models on loopback and advertises the default effort. Configure a supported effort explicitly in `BITBAY_CAPABILITIES` to expose it. Sessions with pinned settings wait for a matching provider.
+
+For MCP tools, set `BITBAY_MCP_CONFIG` to a machine-local file with entries such as the following, and enter `design-kit` in the template’s **MCP servers** field. Install the server on that machine first. Both native adapters support stdio and HTTP servers. Keep credentials in the local file or the provider’s environment. Bitbay stores server aliases in the workspace.
+
+```json
+{
+  "mcpServers": {
+    "design-kit": {
+      "type": "stdio",
+      "command": "/opt/design-tools/bin/design-mcp",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
 
 ## Slack and Linear
 

@@ -1,5 +1,14 @@
+import {
+  saveTemplate,
+  selectedTemplates,
+  providerCatalog,
+  canClaimTemplate,
+  templateInstructions,
+} from "./templates.js";
 import { declaredFiles, requiredFiles } from "./requirements.js";
 import {
+  delegateTemplates,
+  finishDelegation,
   startFlow,
   resumeWaiting,
   approve,
@@ -69,6 +78,14 @@ export async function command(storage, user, b, people = [], issuance = null) {
     "A request identifier is required.",
   );
   const receipt = user.id + ":" + b.requestId;
+  if (type === "template.save") {
+    check(
+      storage.demo || hasRole(user, "admin"),
+      "Admin access is required to edit agent templates.",
+      403,
+    );
+    return saveTemplate(storage, user, b, receipt);
+  }
   if (type === "workspace.branding") {
     check(storage.demo || hasRole(user, "admin"), "Only workspace owners and admins can change the appearance.", 403);
     return saveBranding(storage, b, receipt);
@@ -77,7 +94,8 @@ export async function command(storage, user, b, people = [], issuance = null) {
     field(b.message, "a commit message", 200);
     return editFile(storage, user, { ...b, requestId: receipt });
   }
-  if (type === "run.queue") await ensureRepo(storage, b.repo);
+  if (type === "run.queue" || type === "agent.delegate")
+    await ensureRepo(storage, b.repo);
   if (type === "run.merge") {
     const { state } = await readState(storage);
     await ensureRepo(storage, byId(state.runs, b.id, "Run").repo);
@@ -140,6 +158,14 @@ export async function command(storage, user, b, people = [], issuance = null) {
               stages.filter((v) => v !== "Done"),
               "stage",
             ),
+            templates: selectedTemplates(
+              s,
+              l.templates ??
+                (s.lanes || defaultLanes).find((old) => old.id === l.id)
+                  ?.templates ??
+                [],
+              true,
+            ).map((t) => t.id),
             staff: String(l.staff || "").slice(0, 60),
             color: choice(l.color, boardColors, "color"),
           }));
@@ -191,6 +217,13 @@ export async function command(storage, user, b, people = [], issuance = null) {
           event(s, "issue", user.name, "opened an issue", item.title, key, key);
           return { id: key };
         }
+        case "agent.delegate":
+          return delegateTemplates(
+            s,
+            byId(s.issues, b.issue, "Issue"),
+            b,
+            user,
+          );
         case "delivery.start":
           return startFlow(s, byId(s.issues, b.id, "Issue"), b, user);
         case "delivery.approve":
@@ -214,7 +247,8 @@ export async function command(storage, user, b, people = [], issuance = null) {
             r.status = "Paused";
             r.dispatch = (r.dispatch || 0) + 1;
             const head = byId(s.repos, r.repo, "Repository").refs[r.branch];
-            if (head && r.role === "developer") r.start = head;
+            if (head && (r.role === "developer" || r.role === "delegate"))
+              r.start = head;
             delete r.lease;
             delete r.expires;
             logRun(r, "Paused by " + user.name + ".");
@@ -453,7 +487,7 @@ export async function command(storage, user, b, people = [], issuance = null) {
           );
           if (r.role) {
             const i = byId(s.issues, r.issue, "Issue");
-            if (i.flow?.cycle === r.cycle) {
+            if (i.flow && r.role !== "delegate" && i.flow.cycle === r.cycle) {
               i.flow.phase = "blocked";
               i.flow.error = "Session cancelled by " + user.name + ".";
             }
@@ -476,7 +510,13 @@ export async function command(storage, user, b, people = [], issuance = null) {
         case "run.merge": {
           const r = byId(s.runs, b.id, "Run"),
             repo = byId(s.repos, r.repo, "Repository");
-          check(!r.role, "Approve the delivery after specialist review.", 409);
+          const delegated =
+            r.role === "delegate" && r.template?.kind === "implementation";
+          check(
+            !r.role || (delegated && !byId(s.issues, r.issue, "Issue").flow),
+            "Approve the delivery after specialist review.",
+            409,
+          );
           check(
             r.status === "Review" && r.head && repo.refs[r.branch] === r.head,
             "This review is no longer current.",
@@ -490,7 +530,7 @@ export async function command(storage, user, b, people = [], issuance = null) {
           repo.refs.main = r.head;
           r.status = "Merged";
           const issue = byId(s.issues, r.issue, "Issue");
-          issue.stage = "Done";
+          if (!delegated) issue.stage = "Done";
           r.log.push({ at: now, text: "Merged by " + user.name + "." });
           event(
             s,
@@ -535,6 +575,7 @@ export function credentials(value, kind) {
   return { tenant, id, hash: tokenHash(secret) };
 }
 export async function providerWork(storage, cred, action, b) {
+  let registeredHarness;
   const token = randomToken(),
     now = Date.now();
   if (action === "claim") {
@@ -559,7 +600,11 @@ export async function providerWork(storage, cred, action, b) {
     check(provider, "Provider token is invalid or revoked.", 401);
     provider.seen = now;
     if (action === "claim") {
+      registeredHarness = provider.harness;
       provider.protocol = Number(b.protocol) || 1;
+      if (provider.protocol >= 4)
+        provider.catalog = providerCatalog(b, provider.harness);
+      else delete provider.catalog;
       provider.deployCapable = !!b.deployCapable;
       provider.machine = String(b.machine || "local").slice(0, 80);
       const available = s.runs.find(
@@ -572,6 +617,7 @@ export async function providerWork(storage, cred, action, b) {
               (r) =>
                 r.executor !== "hosted" &&
                 (!r.role || provider.protocol >= 2) &&
+                canClaimTemplate(provider, r.template) &&
                 (!r.targetProvider || r.targetProvider === provider.id) &&
                 (!r.notBefore || r.notBefore <= now) &&
                 r.harness === provider.harness &&
@@ -594,6 +640,20 @@ export async function providerWork(storage, cred, action, b) {
       job.attempt = (job.attempt || 0) + 1;
       job.branch = "runs/" + job.id + "-" + job.attempt;
       job.provider = provider.id;
+      if (job.template) {
+        const model =
+          job.template.model ||
+          provider.catalog.models.find((m) => m.isDefault)?.model;
+        const known = provider.catalog.models.find((m) => m.model === model);
+        job.runtime = {
+          provider: provider.name,
+          model: model || "",
+          effort:
+            job.template.effort === "default"
+              ? known?.defaultEffort || "default"
+              : job.template.effort,
+        };
+      }
       if (b.streamed) job.streamed = true;
       job.lease = tokenHash(token);
       job.expires = now + 180000;
@@ -616,6 +676,9 @@ export async function providerWork(storage, cred, action, b) {
           id: job.id,
           ...(b.streamed ? { streamed: true } : {}),
           role: job.role,
+          ...(job.template
+            ? { template: job.template, runtime: job.runtime }
+            : {}),
           start: job.start,
           steers: job.steers || [],
           cycle: job.cycle,
@@ -671,6 +734,28 @@ export async function providerWork(storage, cred, action, b) {
     if (["deploy", "monitor"].includes(r.role)) {
       finishAdapter(s, issue, r, b);
       r.finishedLease = r.lease;
+      delete r.lease;
+      delete r.expires;
+      return { status: r.status };
+    }
+    if (r.role === "delegate") {
+      if (
+        !b.failed &&
+        (r.steers || []).some((note) => !b.applied?.includes(note.id))
+      )
+        return {
+          status: "Running",
+          instructions: (r.steers || []).filter(
+            (note) => !b.applied?.includes(note.id),
+          ),
+        };
+      const status = b.failed
+        ? "Failed"
+        : r.template.kind === "implementation" && head && head !== r.base
+          ? "Review"
+          : "Completed";
+      finishDelegation(s, r, status, b.summary, head);
+      r.finishedLease = proof;
       delete r.lease;
       delete r.expires;
       return { status: r.status };
@@ -767,6 +852,13 @@ export async function providerWork(storage, cred, action, b) {
     );
     return { status: r.status };
   });
+  if (action === "claim" && result?.job?.template)
+    result.job.systemInstructions = await templateInstructions(
+      storage,
+      result.job.template,
+    );
+  if (action === "claim")
+    return { harness: registeredHarness, ...(result || { job: null }) };
   return result || { job: null };
 }
 export async function authorizeGit(storage, repo, token, context) {
@@ -795,7 +887,10 @@ export async function authorizeGit(storage, repo, token, context) {
       name: r.harness,
       branch: r.branch,
       base: r.base,
-      write: !r.role || r.role === "developer",
+      write:
+        !r.role ||
+        r.role === "developer" ||
+        (r.role === "delegate" && r.template.kind === "implementation"),
       recheck: validate,
     };
   }

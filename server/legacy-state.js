@@ -1,3 +1,4 @@
+import { legacyTemplateId, restoreLegacyTemplates } from "./legacy-templates.js";
 import { defaultLanes } from "../public/workflow.js";
 import { blankState } from "./seed.js";
 
@@ -9,7 +10,8 @@ export async function readLegacyState(storage) {
   const state = blankState();
   state.workspace = legacy.workspace;
   state.members = legacy.members ?? [];
-  state.roles = legacy.roles ?? [];
+  state.roles = legacy.roles ?? legacy.profiles ?? [];
+  restoreLegacyTemplates(state);
 
   const names = new Map(
     [...state.members, ...state.roles, ...(legacy.demoPeople ?? [])].map(
@@ -20,6 +22,41 @@ export async function readLegacyState(storage) {
   const projects = new Map(legacy.projects.map((project) => [project.id, project]));
   for (const project of projects.values()) {
     state.channels.push({ id: "project-" + project.id, name: project.name });
+  }
+  // Carry shared project suggestions onto the new workspace-wide board.
+  // Projects with different assignments keep the workspace stage's default.
+  const workers = new Set(
+    (state.agentTemplates || [])
+      .filter((t) => t.kind !== "chief")
+      .map((t) => t.id),
+  );
+  const steps = [...projects.values()].flatMap(
+    (project) => project.steps || [],
+  );
+  if (workers.size && steps.some((step) => Array.isArray(step.agents))) {
+    state.lanes = defaultLanes.map((lane) => {
+      const matches = steps.filter(
+        (step) =>
+          (defaultLanes.some((l) => l.id === step.id)
+            ? step.id
+            : step.glyph) === lane.id && Array.isArray(step.agents),
+      );
+      const sets = matches.map((step) =>
+        [
+          ...new Set(
+            step.agents.map(legacyTemplateId).filter((id) => workers.has(id)),
+          ),
+        ].slice(0, 6),
+      );
+      return sets.length &&
+        sets.every(
+          (ids) =>
+            ids.length === sets[0].length &&
+            ids.every((id) => sets[0].includes(id)),
+        )
+        ? { ...lane, templates: sets[0] }
+        : { ...lane };
+    });
   }
   const projectChannel = (id) => projects.has(id) ? "project-" + id : "engineering";
   const issueKeys = new Map(legacy.issues.map(({ id, key }) => [id, key]));

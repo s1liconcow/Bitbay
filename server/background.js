@@ -14,6 +14,7 @@ export function appContext(env) {
     origin: env.ORIGIN || "http://localhost:3000",
     emailSecret: env.AUTH_SECRET || env.BITBAY_AUTH_SECRET,
     ai: env.AI,
+    hostedModel: env.HOSTED_MODEL,
     browser: env.BROWSER,
     slackFetch: env.slackFetch,
     sendMail:
@@ -110,7 +111,10 @@ export async function performWork(env, storage, key, options = {}) {
       if (w.results)
         w.results = w.results.map((r) => ({
           ...r,
-          value: r.value?.private ? r.value : { id: r.value?.id },
+          value:
+            r.value?.private || r.type === "agent.delegate"
+              ? r.value
+              : { id: r.value?.id },
         }));
       return {};
     });

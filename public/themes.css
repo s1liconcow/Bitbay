@@ -1523,3 +1523,204 @@
     font-size: 20px;
   }
 }
+
+.template-roster {
+  display: grid;
+  gap: 18px;
+}
+.roster-actions,
+.issue-delegates header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.roster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  gap: 14px;
+}
+.roster-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  padding: 22px;
+  gap: 7px;
+  text-align: left;
+}
+.roster-card:hover {
+  border-color: var(--accent-ink);
+}
+.roster-card .card-line {
+  margin-bottom: 12px;
+}
+.roster-card .card-line small,
+.roster-meta,
+.roster-kind,
+.template-details small {
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+.roster-kind {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.roster-card h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 550;
+}
+.roster-card p {
+  color: var(--muted);
+  margin: 0 0 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.roster-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  margin-top: auto;
+  overflow-wrap: anywhere;
+}
+.roster-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface2);
+  color: var(--accent-ink);
+}
+.kind-advice .roster-icon {
+  color: var(--violet);
+}
+.kind-implementation .roster-icon {
+  color: var(--blue);
+}
+.template-heading h3 {
+  font-size: 24px;
+  margin: 9px 0 0;
+}
+.template-heading p,
+.template-details dt {
+  color: var(--muted);
+}
+.template-details dl {
+  display: grid;
+  gap: 0 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.template-details dl div {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.template-details dt {
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+.template-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.template-details pre {
+  font: inherit;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.template-details li {
+  overflow-wrap: anywhere;
+}
+.template-heading,
+.template-skills,
+.session-template,
+.issue-delegates {
+  margin: 10px 0 16px;
+}
+.template-skills h4,
+.issue-delegates h4 {
+  margin: 0;
+}
+.skill-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 1fr auto;
+  align-items: end;
+  gap: 7px;
+  margin: 10px 0;
+}
+.skill-inputs > * {
+  min-width: 0;
+}
+.template-select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+.template-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.template-choices label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  font-size: 12px;
+}
+.template-choices input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent-ink);
+}
+.stage-templates {
+  margin: 12px 0;
+}
+.stage-templates strong {
+  display: block;
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+.session-template {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.session-template summary {
+  cursor: pointer;
+}
+.issue-delegates header,
+.delegate-link {
+  justify-content: space-between;
+}
+.delegate-link {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.delegate-link small {
+  color: var(--muted);
+}
+@media (max-width: 650px) {
+  .skill-inputs {
+    grid-template-columns: 1fr 1fr;
+  }
+  .roster-card {
+    padding: 17px;
+  }
+  .template-details dl {
+    grid-template-columns: 1fr;
+  }
+}

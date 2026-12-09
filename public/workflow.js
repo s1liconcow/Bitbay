@@ -21,6 +21,7 @@ export const defaultLanes = [
     name: "Design",
     color: "violet",
     staff: "Design reviewer",
+    templates: ["design", "prototyper"],
     stage: "In progress",
   },
   {
@@ -28,6 +29,7 @@ export const defaultLanes = [
     name: "Build",
     color: "mint",
     staff: "Software engineer",
+    templates: ["engineer"],
     stage: "In progress",
   },
   {

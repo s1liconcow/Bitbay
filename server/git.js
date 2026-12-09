@@ -60,6 +60,19 @@ export class GitStore {
     this.cache.set(oid, value);
     return value;
   }
+  async entryAt(head, path) {
+    check(validPath(path), "Invalid repository path.");
+    const commit = await this.object(head);
+    check(commit.type === "commit", "A commit is required.");
+    let entry = { mode: "40000", oid: commitLinks(commit.body).tree };
+    for (const name of path.split("/")) {
+      if (entry?.mode !== "40000") return null;
+      const tree = await this.object(entry.oid);
+      check(tree.type === "tree", "Invalid Git tree.");
+      entry = treeEntries(tree.body).find((e) => e.name === name);
+    }
+    return entry || null;
+  }
   async files(head) {
     const commit = await this.object(head);
     check(commit.type === "commit", "A commit is required.");

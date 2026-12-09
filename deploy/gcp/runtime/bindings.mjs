@@ -157,7 +157,7 @@ export function cloudBindings(cfg, getToken = metadataToken(), send = fetch) {
       },
     },
     AI: {
-      async run(_model, input) {
+      async run(model, input) {
         const system = input.messages
           .filter((m) => m.role === "system")
           .map((m) => ({ text: m.content }));
@@ -199,7 +199,7 @@ export function cloudBindings(cfg, getToken = metadataToken(), send = fetch) {
             });
         }
         const v = await google(
-          `https://${host}/v1/projects/${cfg.PROJECT_ID}/locations/${loc}/publishers/google/models/${encodeURIComponent(cfg.VERTEX_MODEL)}:generateContent`,
+          `https://${host}/v1/projects/${cfg.PROJECT_ID}/locations/${loc}/publishers/google/models/${encodeURIComponent(model?.startsWith("gemini-") ? model : cfg.VERTEX_MODEL)}:generateContent`,
           {
             contents,
             generationConfig: gen,
@@ -262,6 +262,7 @@ export function environment(cfg) {
   if (!cfg.AUTH_SECRET || cfg.AUTH_SECRET.length < 32)
     throw Error("Invalid AUTH_SECRET");
   return {
+    HOSTED_MODEL: cfg.VERTEX_MODEL,
     ORIGIN: cfg.ORIGIN,
     AUTH_SECRET: cfg.AUTH_SECRET,
     SENDER: cfg.SENDER,

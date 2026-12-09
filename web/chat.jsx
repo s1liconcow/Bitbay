@@ -1,3 +1,4 @@
+import { templateRoster } from "../public/templates.js";
 import { agentDirectory, agentName, phaseNames, team } from "../public/team.js";
 import { h } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -58,7 +59,9 @@ function inline(str, data, message) {
     if (!i || i % 2 === 0) {
       const names = [
         ...data.people.map((p) => p.name),
-        ...agentDirectory(data.providers).map((a) => a.handle),
+        ...agentDirectory(data.providers, templateRoster(data)).map(
+          (a) => a.handle,
+        ),
       ].sort((a, b) => b.length - a.length);
       const escaped = names.map((n) =>
         Array.from(n)
@@ -103,7 +106,9 @@ function inline(str, data, message) {
         integration?.botUser === id
           ? "Chief of Staff"
           : agent
-            ? agentDirectory(data.providers).find((a) => a.id === agent)?.name
+            ? agentDirectory(data.providers, templateRoster(data)).find(
+                (a) => a.id === agent,
+              )?.name
             : message.slackMentionNames?.[id] ||
               data.messages.find(
                 (m) =>
@@ -295,7 +300,7 @@ function Composer({
   }
   const entries = [
     ...(channel.chief
-      ? agentDirectory(data.providers).map((a) => ({
+      ? agentDirectory(data.providers, templateRoster(data)).map((a) => ({
           ...a,
           kind: "agent",
           tag: a.handle,
@@ -684,7 +689,8 @@ function Post({
   const participants = [...new Set(replies.map((x) => x.author))].slice(0, 3);
   function receipt(a) {
     if (a.type.startsWith("issue.")) open("issue", a.id);
-    else if (a.type.startsWith("run.")) open("run", a.id);
+    else if (a.type.startsWith("run.") || a.type === "agent.delegate")
+      open("run", a.id);
     else if (a.type === "repo.create") go("repo", a.id);
     else go("channel", a.id);
   }
@@ -821,13 +827,15 @@ function Post({
             (a) =>
               a.id &&
               (/^(issue|run)\./.test(a.type) ||
-                ["repo.create", "channel.create"].includes(a.type)),
+                ["repo.create", "channel.create", "agent.delegate"].includes(
+                  a.type,
+                )),
           )
           .map((a) => (
             <button class="receipt-link" onClick={() => receipt(a)}>
               <I
                 n={
-                  a.type.startsWith("run")
+                  a.type.startsWith("run") || a.type === "agent.delegate"
                     ? "terminal"
                     : a.type.startsWith("issue")
                       ? "issue"

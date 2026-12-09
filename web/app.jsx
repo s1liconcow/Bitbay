@@ -1,6 +1,7 @@
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { applyDocumentBrand, brandIdentity } from "../public/branding.js";
+import { AgentTemplates } from "./templates.jsx";
 import { Appearance } from "./appearance.jsx";
 import { I, Button, Avatar, Empty } from "./ui.jsx";
 import { Overview, Stream } from "./overview.jsx";
@@ -13,10 +14,18 @@ const nav = [
   ["issues", "Issue board", "columns"],
   ["overview", "Mission control", "overview"],
   ["runs", "Agent runs", "terminal"],
+  ["templates", "Agent templates", "users"],
   ["repos", "Repositories", "git"],
 ];
 const pages = {
-  appearance: ["Appearance", "Set the theme and visual identity for everyone in this workspace."],
+  templates: [
+    "Agent templates",
+    "Configure the specialists your channel chief can delegate to.",
+  ],
+  appearance: [
+    "Appearance",
+    "Set the theme and visual identity for everyone in this workspace.",
+  ],
   integrations: [
     "Integrations",
     "Connect Slack conversations and Linear issues to this workspace.",
@@ -591,6 +600,8 @@ function App() {
             )}
             {view === "overview" ? (
               <Overview {...{ data, hours, open, go, openEvent, user }} />
+            ) : view === "templates" ? (
+              <AgentTemplates {...{ data, user, open }} />
             ) : view === "appearance" ? (
               <Appearance {...{ data, user, mutate, notify }} />
             ) : view === "activity" ? (

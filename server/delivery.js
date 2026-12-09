@@ -3,7 +3,8 @@ import { event } from "./state.js";
 import { recordMessage, queueWork } from "./chat.js";
 import { agentName, reviewers } from "../public/team.js";
 import { hasRole } from "../public/permissions.js";
-import { defaultLanes } from "../public/workflow.js";
+import { configureTemplate, selectedTemplates } from "./templates.js";
+import { laneFor, defaultLanes } from "../public/workflow.js";
 
 export function logRun(r, text, kind = "event", actor) {
   r.log ||= [];
@@ -119,6 +120,13 @@ function build(s, i, opts = {}) {
     executor: local ? "local" : "hosted",
     harness: opts.harness || linked?.harness || "Workers AI",
     ...(selected ? { targetProvider: selected.id } : {}),
+    ...(opts.builderTemplate
+      ? configureTemplate(
+          s,
+          opts.builderIdentity ||
+            selectedTemplates(s, [opts.builderTemplate])[0],
+        )
+      : {}),
     base: repo.refs.main || null,
     start: opts.start || repo.refs.main || null,
     prompt: opts.prompt || i.description,
@@ -128,8 +136,102 @@ function build(s, i, opts = {}) {
   step(s, i, "In progress", "build");
   return r;
 }
+export function finishDelegation(s, run, status, summary, head) {
+  run.status = status;
+  run.summary = String(summary || status).slice(0, 10000);
+  run.completed = Date.now();
+  run.head = head || run.start;
+  logRun(
+    run,
+    run.summary,
+    status === "Failed" ? "error" : "result",
+    run.template.name,
+  );
+  if (
+    run.thread &&
+    s.messages.length < 5000 &&
+    s.messages.some((m) => m.id === run.thread && !m.deleted)
+  ) {
+    recordMessage(
+      s,
+      {
+        id: "agent:" + run.template.id,
+        name: run.template.name,
+        agent: "template:" + run.template.id,
+        card: { issue: run.issue, run: run.id },
+      },
+      {
+        channel: run.channel,
+        parent: run.thread,
+        body: run.issue + " · " + status + "\n" + run.summary,
+      },
+      crypto.randomUUID(),
+    );
+  }
+}
+export function delegateTemplates(s, i, b, user) {
+  const repo = byId(s.repos, b.repo, "Repository");
+  const ids = b.templateIds ?? laneFor(i, s.lanes || defaultLanes)?.templates;
+  check(
+    ids?.length,
+    "Select a worker template or configure suggested agents for this workflow stage.",
+  );
+  const templates = selectedTemplates(s, ids);
+  check(
+    s.runs.length + templates.length <= 1500,
+    "Workspace session limit reached.",
+    409,
+  );
+  const runs = templates.map((t) => {
+    const id = "run-" + crypto.randomUUID().slice(0, 12);
+    const run = {
+      id,
+      issue: i.id,
+      repo: repo.id,
+      role: "delegate",
+      ...configureTemplate(s, t),
+      status: "Queued",
+      ...user.delegationThread,
+      branch: "runs/" + id,
+      base: repo.refs.main,
+      start: repo.refs.main,
+      created: Date.now(),
+      log: [],
+      steers: [],
+      artifacts: [],
+      prompt: b.prompt
+        ? field(b.prompt, "delegation instructions", 5000)
+        : i.description,
+      delegatedBy: user.name,
+    };
+    s.runs.unshift(run);
+    logRun(
+      run,
+      user.name + " delegated to " + t.name + " (revision " + t.revision + ").",
+    );
+    event(s, "agent", user.name, "delegated to " + t.name, i.title, i.id, id);
+    if (run.executor === "hosted") schedule(s, run);
+    return id;
+  });
+  return { id: runs[0], runs };
+}
+
 export function startFlow(s, i, b = {}, user) {
   if (i.flow) return { id: i.id, run: i.flow.builder };
+  let builderIdentity;
+  if (b.builderTemplate) {
+    const [t] = selectedTemplates(s, [b.builderTemplate]);
+    check(
+      t.kind === "implementation",
+      "Select an implementation template for the delivery builder.",
+    );
+    configureTemplate(s, t);
+    builderIdentity = structuredClone(t);
+    check(
+      !b.harness && !b.provider,
+      "A builder template already specifies its harness and provider.",
+    );
+  }
   const source = i.source && s.messages.find((m) => m.id === i.source),
     ch =
       s.channels.find(
@@ -151,6 +253,9 @@ export function startFlow(s, i, b = {}, user) {
     reviews: {},
     started: Date.now(),
     routing: {
+      ...(b.builderTemplate
+        ? { builderTemplate: b.builderTemplate, builderIdentity }
+        : {}),
       ...(b.harness ? { harness: b.harness } : {}),
       ...(b.provider ? { provider: b.provider } : {}),
     },
@@ -391,12 +496,16 @@ export function approve(s, i, user, b) {
 }
 export function markFailure(s, r, reason) {
   if (!r || !["Queued", "Running"].includes(r.status)) return;
+  if (r.role === "delegate") {
+    finishDelegation(s, r, "Failed", reason);
+    return;
+  }
   r.status = "Failed";
   r.completed = Date.now();
   r.summary = String(reason).slice(0, 1500);
   logRun(r, r.summary, "error");
   const i = s.issues.find((i) => i.id === r.issue);
-  if (i?.flow?.cycle !== r.cycle) return;
+  if (!i?.flow || i.flow.cycle !== r.cycle) return;
   i.flow.phase = "blocked";
   i.flow.error = r.summary;
   flowPost(s, i, r.role, i.id + " needs attention. " + r.summary, {

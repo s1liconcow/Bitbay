@@ -330,7 +330,11 @@ function slackText(config, message, base) {
       : []),
   ];
   for (const item of entries)
-    if (base && item.id && /^(issue|run)\./.test(item.type))
+    if (
+      base &&
+      item.id &&
+      (/^(issue|run)\./.test(item.type) || item.type === "agent.delegate")
+    )
       links.push(
         "<" +
           base +

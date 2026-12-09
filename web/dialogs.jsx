@@ -1,3 +1,9 @@
+import {
+  TemplateEditor,
+  TemplateProfile,
+  DelegationForm,
+} from "./templates.jsx";
+import { templateRoster } from "../public/templates.js";
 import { Delivery, Session } from "./delivery.jsx";
 import { agentDirectory } from "../public/team.js";
 import { h } from "preact";
@@ -17,6 +23,10 @@ import {
 import { boardLabels, laneFor } from "../public/workflow.js";
 import { Form, Field, Diff, stages, priorities, harnesses } from "./pages.jsx";
 const names = {
+  template: "Agent template",
+  editTemplate: "Edit agent template",
+  copyTemplate: "Duplicate agent template",
+  delegate: "Delegate work",
   integration: "Connect an integration",
   connected: "Integration details",
   newIssue: "New issue",
@@ -162,6 +172,7 @@ function Search({ data, go, open }) {
       ["channels", "Channels", "channels"],
       ["issues", "Issue board", "columns"],
       ["runs", "Agent runs", "terminal"],
+      ["templates", "Agent templates", "users"],
       ["repos", "Repositories", "git"],
       ["providers", "Providers", "cable"],
       ["integrations", "Integrations", "nodes"],
@@ -170,6 +181,12 @@ function Search({ data, go, open }) {
       icon,
       group: "Navigate",
       pick: () => go(id),
+    })),
+    ...templateRoster(data).map((t) => ({
+      name: t.name,
+      icon: "users",
+      group: "Agent templates",
+      pick: () => open("template", t.id),
     })),
     ...data.issues.map((i) => ({
       name: i.id + " · " + i.title,
@@ -271,6 +288,27 @@ export function Dialog({
     </select>
   );
   let body;
+  const template = templateRoster(data).find((t) => t.id === m.id);
+  if (m.kind === "template" && template)
+    body = <TemplateProfile {...{ template, data, user, open }} />;
+  if (
+    ["editTemplate", "copyTemplate"].includes(m.kind) &&
+    (isAdmin || user.demo)
+  )
+    body = (
+      <TemplateEditor
+        key={m.kind + (m.id || "")}
+        duplicate={m.kind === "copyTemplate"}
+        {...{ template, data, mutate, open, notify }}
+      />
+    );
+  if (m.kind === "delegate" && editable)
+    body = (
+      <DelegationForm
+        initialIssue={issue}
+        {...{ data, mutate, open, notify }}
+      />
+    );
   if (m.kind === "integration") {
     const slack = m.id === "slack",
       name = slack ? "Slack" : "Linear",
@@ -457,7 +495,7 @@ export function Dialog({
                         }).then(() => notify("Agent mentions saved."))
                       }
                     >
-                      {agentDirectory(data.providers)
+                      {agentDirectory(data.providers, templateRoster(data))
                         .filter((a) => a.id !== "chief")
                         .map((a) => (
                           <Field label={"@" + a.handle}>
@@ -774,6 +812,24 @@ export function Dialog({
           initialRevise={!!m.revise}
           {...{ issue, data, user, mutate, open, go, notify }}
         />
+        <section class="issue-delegates">
+          <header>
+            <h4>Delegated sessions</h4>
+            {editable && (
+              <Button icon="play" onClick={() => open("delegate", issue.id)}>
+                Delegate work
+              </Button>
+            )}
+          </header>
+          {data.runs
+            .filter((r) => r.issue === issue.id && r.role === "delegate")
+            .map((r) => (
+              <button class="delegate-link" onClick={() => open("run", r.id)}>
+                <span>{r.template.name}</span>
+                <small>{r.status}</small>
+              </button>
+            ))}
+        </section>
         {issue.external?.url && (
           <a
             class="btn"
@@ -1218,7 +1274,13 @@ export function Dialog({
     <Modal
       title={names[m.kind] || "Details"}
       close={close}
-      wide={["run", "editFile", "search"].includes(m.kind)}
+      wide={[
+        "run",
+        "editFile",
+        "search",
+        "copyTemplate",
+        "editTemplate",
+      ].includes(m.kind)}
     >
       {body || <Empty title="Item is unavailable" />}
       {error && (
