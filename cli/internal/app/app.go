@@ -24,7 +24,7 @@ type application struct {
 
 func New(version string) *cobra.Command {
 	a := &application{}
-	root := &cobra.Command{Use: "bitbay", Short: "A clear view of your agents, code, and work.", Long: "Bitbay — your engineering workspace, at the command line.\n\nRun `bitbay setup` for install and login instructions for this computer.\nUse `bitbay mission --watch` to follow your agents.", Version: version}
+	root := &cobra.Command{Use: "bitbay", Short: "A clear view of your agents, code, and work.", Long: "Bitbay — your engineering workspace, at the command line.\n\nRun `bitbay setup` for one command to install, sign in and start your provider.\nUse `bitbay mission --watch` to follow your agents.", Version: version}
 	root.PersistentFlags().StringVar(&a.origin, "url", "", "Bitbay workspace origin")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "Output JSON, without styling or prompts")
 	root.PersistentFlags().BoolVar(&a.noInput, "no-input", false, "Never prompt for input")
@@ -78,49 +78,69 @@ func (a *application) call(cmd *cobra.Command, command string, args map[string]a
 	}
 	return a.output(cmd, v, command)
 }
+func (a *application) login(c *cobra.Command, stdin, reuse bool) (*client, error) {
+	origin, saved, err := a.workspace()
+	if err != nil {
+		return nil, err
+	}
+	token := os.Getenv("BITBAY_TOKEN")
+	if stdin {
+		b, err := io.ReadAll(io.LimitReader(c.InOrStdin(), 4096))
+		if err != nil {
+			return nil, err
+		}
+		token = strings.TrimSpace(string(b))
+		if token == "" {
+			return nil, errors.New("missing setup code or provider token")
+		}
+	} else if reuse && token == "" && saved.URL == strings.TrimRight(origin, "/") {
+		token = saved.Token
+	}
+	if token == "" {
+		if a.json || a.noInput || !term.IsTerminal(int(os.Stdin.Fd())) {
+			return nil, errors.New("use the setup command from Providers, BITBAY_TOKEN or --token-stdin")
+		}
+		prompt := huh.NewInput().Title("Setup code or provider token").
+			Description("Get a code in Providers → Link provider.").EchoMode(huh.EchoModePassword).Value(&token)
+		fields := []huh.Field{prompt}
+		if a.origin == "" {
+			fields = append([]huh.Field{huh.NewInput().Title("Workspace").Value(&origin)}, fields...)
+		}
+		if err := huh.NewForm(huh.NewGroup(fields...)).Run(); err != nil {
+			return nil, err
+		}
+	}
+	token = strings.TrimSpace(token)
+	if !strings.HasPrefix(token, "rdp.") && !strings.HasPrefix(token, "rdc.") {
+		return nil, errors.New("enter a setup code or provider token from Providers")
+	}
+	cl, err := newClient(origin, token)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(token, "rdc.") {
+		if err = cl.pair(c.Context()); err != nil {
+			return nil, err
+		}
+	}
+	v, err := cl.call(c.Context(), "status", nil)
+	if err != nil {
+		return nil, err
+	}
+	if saved.Token != cl.Token || saved.URL != cl.URL {
+		if err = saveConfig(config{cl.URL, cl.Token}); err != nil {
+			return nil, err
+		}
+	}
+	return cl, a.output(c, v, "status")
+}
+
 func (a *application) auth() *cobra.Command {
 	group := &cobra.Command{Use: "auth", Short: "Connect this computer to a workspace"}
 	var stdin bool
-	login := &cobra.Command{Use: "login", Short: "Save a provider token from Bitbay → Providers", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		origin := a.origin
-		if origin == "" {
-			origin = os.Getenv("BITBAY_URL")
-		}
-		if origin == "" {
-			origin = defaultURL
-		}
-		token := os.Getenv("BITBAY_TOKEN")
-		if stdin {
-			b, err := io.ReadAll(io.LimitReader(c.InOrStdin(), 4096))
-			if err != nil {
-				return err
-			}
-			token = strings.TrimSpace(string(b))
-		}
-		if token == "" {
-			if a.json || a.noInput || !term.IsTerminal(int(os.Stdin.Fd())) {
-				return errors.New("provide BITBAY_TOKEN or --token-stdin; no interactive token is available")
-			}
-			form := huh.NewForm(huh.NewGroup(huh.NewInput().Title("Workspace").Value(&origin), huh.NewInput().Title("Provider token").Description("Create one in Bitbay → Providers. Stored only on this computer.").EchoMode(huh.EchoModePassword).Value(&token)))
-			if err := form.Run(); err != nil {
-				return err
-			}
-		}
-		if !strings.HasPrefix(token, "rdp.") {
-			return errors.New("save a provider token; task credentials are temporary and must stay in BITBAY_AGENT_TOKEN")
-		}
-		cl, err := newClient(origin, strings.TrimSpace(token))
-		if err != nil {
-			return err
-		}
-		v, err := cl.call(c.Context(), "status", nil)
-		if err != nil {
-			return err
-		}
-		if err = saveConfig(config{cl.URL, cl.Token}); err != nil {
-			return err
-		}
-		return a.output(c, v, "status")
+	login := &cobra.Command{Use: "login", Short: "Sign in with a setup code or provider token", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+		_, err := a.login(c, stdin, false)
+		return err
 	}}
 	login.Flags().BoolVar(&stdin, "token-stdin", false, "Read the token from stdin, without echoing it")
 	logout := &cobra.Command{Use: "logout", Short: "Remove the saved local credential", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
@@ -220,19 +240,33 @@ func (a *application) runs() *cobra.Command {
 }
 func (a *application) providers() *cobra.Command {
 	g := &cobra.Command{Use: "provider", Short: "Run agents on this computer"}
-	g.AddCommand(&cobra.Command{Use: "start", Short: "Start the bundled provider (requires Node 22+ and a model harness)", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	var login, stdin bool
+	start := &cobra.Command{Use: "start", Short: "Start the bundled provider (requires Node 22+ and a model harness)", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if a.json {
 			return errors.New("provider start is a long-running worker; use runs list --json for status")
 		}
-		cl, err := a.client()
+		if stdin && !login {
+			return errors.New("--token-stdin requires --login")
+		}
+		// Check prerequisites before consuming a one-time setup code.
+		if err := exec.CommandContext(c.Context(), "node", "-e", "process.exit(Number(process.versions.node.split('.')[0]) < 22 ? 1 : 0)").Run(); err != nil {
+			return errors.New("install Node.js 22+ to run local model harnesses")
+		}
+		var cl *client
+		var err error
+		if login {
+			if _, err = exec.LookPath("git"); err != nil {
+				return errors.New("install Git before starting your provider")
+			}
+			cl, err = a.login(c, stdin, true)
+		} else {
+			cl, err = a.client()
+		}
 		if err != nil {
 			return err
 		}
 		if !strings.HasPrefix(cl.Token, "rdp.") {
 			return errors.New("provider start needs a provider token")
-		}
-		if _, err = exec.LookPath("node"); err != nil {
-			return errors.New("install Node.js 22+ to run local model harnesses")
 		}
 		dir, err := os.MkdirTemp("", "bitbay-provider-*")
 		if err != nil {
@@ -254,7 +288,10 @@ func (a *application) providers() *cobra.Command {
 		cmd.Stderr = c.ErrOrStderr()
 		cmd.Stdin = c.InOrStdin()
 		return cmd.Run()
-	}})
+	}}
+	start.Flags().BoolVar(&login, "login", false, "Sign in first or reuse the saved provider for this origin")
+	start.Flags().BoolVar(&stdin, "token-stdin", false, "Read a setup code or provider token from stdin")
+	g.AddCommand(start)
 	return g
 }
 func withoutEnv(prefixes ...string) []string {

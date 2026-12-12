@@ -187,7 +187,8 @@ export function publicState(s, user, people = [], hostedModel) {
       }),
     ),
     repos: s.repos.map(({ keys, ...r }) => r),
-    providers: s.providers.map(({ hash, ...p }) => p),
+    providers: s.providers.map(({ hash, pairing, ...p }) =>
+      pairing ? { ...p, awaitingPairing: true } : p),
     runs: s.runs.map(({ lease, finishedLease, expires, usageCheckpoint, ...r }) => {
       const job = s.work?.find((w) => w.kind === "session" && w.run === r.id && w.dispatch === r.dispatch);
       const retrying = job?.status === "queued" && job.error;

@@ -1281,7 +1281,7 @@ select option {
   margin: auto;
   padding: 0 clamp(16px, 4vw, 40px) 40px;
 }
-.cli-page > header, .cli-header, .cli-header h2, .cli-command, .cli-token, .cli-setup summary {
+.cli-page > header, .cli-header, .cli-header h2, .cli-command {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1302,7 +1302,6 @@ select option {
   line-height: 1.5;
   margin-bottom: 25px;
 }
-.cli-page main .cli-footer { font-size: 12px; }
 .cli-setup.panel {
   padding: clamp(15px, 2vw, 24px);
   margin-bottom: 18px;
@@ -1319,13 +1318,14 @@ select option {
   line-height: 1.65;
 }
 .cli-setup p strong { color: var(--text); }
-.cli-setup a, .cli-page noscript a {
+.cli-link { padding: 0; background: none; border: none; font: inherit; cursor: pointer; }
+.cli-setup a, .cli-page noscript a, .cli-setup .cli-link {
   color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 .cli-setup code { overflow-wrap: anywhere; user-select: all; }
-.cli-command, .cli-token {
+.cli-command {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -1333,58 +1333,27 @@ select option {
   padding: 9px 10px 9px 13px;
 }
 .cli-command svg { flex: none; color: var(--mint); }
-.cli-command code, .cli-token code { flex: 1; min-width: 0; font: 12px/1.65 var(--mono); }
-.cli-token { background: var(--surface2); }
-.cli-token code { font-size: 11.5px; }
+.cli-command code { flex: 1; min-width: 0; font: 13px/1.65 var(--mono); }
 .cli-command.cli-install {
   padding-block: 13px;
   background: #112521;
   border-color: #304a44;
   color: #f3f8ee;
 }
-.cli-install code { font-size: 13px; }
 .cli-install > svg { color: #94ebc8; }
 .cli-setup .cli-hint { font-size: 11.5px; margin-bottom: 0; }
-.cli-hint a { white-space: nowrap; }
-.cli-setup summary {
-  cursor: pointer;
-  list-style: none;
-  color: var(--accent-ink);
-  font-weight: 550;
-  font-size: 12px;
-  margin-top: 14px;
-  width: fit-content;
-  gap: 5px;
-}
-.cli-setup summary::-webkit-details-marker { display: none; }
-.cli-setup details[open] summary svg { transform: rotate(90deg); }
-.cli-steps { list-style: none; margin: 0; padding: 0; counter-reset: cli-step; }
-.cli-steps li {
-  position: relative;
-  margin-top: 18px;
-  padding: 18px 0 0 36px;
-  border-top: 1px solid var(--line);
-}
-.cli-steps li::before {
-  counter-increment: cli-step;
-  content: counter(cli-step, decimal-leading-zero);
-  position: absolute;
-  top: 20px;
-  left: 0;
-  color: var(--accent-ink);
-  font: 12px var(--mono);
-}
-.cli-steps h3 { font-size: 14px; letter-spacing: -0.02em; line-height: 1.4; }
-.cli-steps li:last-child > :last-child { margin-bottom: 0; }
+.cli-pairing summary { cursor: pointer; color: var(--accent-ink); font-size: 12px; }
+.cli-pairing details .btn { margin-top: 8px; }
 @media (max-width: 580px) {
   .cli-header { gap: 14px; }
   .cli-header .segmented { width: 100%; }
   .cli-header .segmented button { flex: 1; text-align: center; min-height: 32px; }
-  .cli-command, .cli-token { gap: 8px; flex-wrap: wrap; padding: 10px; }
+  .cli-command { gap: 8px; flex-wrap: wrap; padding: 10px; }
+  .cli-pairing ~ .cli-hint { margin-top: 10px; }
+  .dialog-body .cli-command { flex-direction: column; align-items: stretch; }
+  .dialog-body .cli-command .btn { align-self: flex-end; }
   .cli-command > svg { display: none; }
   .cli-setup .btn { min-height: 32px; }
-  .cli-steps li { padding-left: 0; }
-  .cli-steps h3 { margin-left: 29px; }
 }
 .repo-card {
   padding: 19px;

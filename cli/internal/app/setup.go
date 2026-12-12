@@ -17,7 +17,7 @@ func installCommand(platform, origin string) (string, string, error) {
 	}
 	switch platform {
 	case "windows":
-		return "Windows PowerShell", "curl.exe -fsSL " + origin + "/install.ps1 | Out-String | Invoke-Expression", nil
+		return "Windows PowerShell", "& ([scriptblock]::Create((curl.exe -fsSL " + origin + "/install.ps1 | Out-String)))", nil
 	case "darwin", "linux":
 		name := "Linux"
 		if platform == "darwin" {
@@ -31,7 +31,7 @@ func installCommand(platform, origin string) (string, string, error) {
 
 func (a *application) setup() *cobra.Command {
 	return &cobra.Command{
-		Use: "setup", Short: "Show this computer's install, login and provider instructions",
+		Use: "setup", Short: "Show one command to install, sign in and start the provider",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			raw, _, err := a.workspace()
@@ -57,29 +57,14 @@ func (a *application) setup() *cobra.Command {
 			_, err = fmt.Fprintf(c.OutOrStdout(), `
 %s  %s
 
-%s
-  %s
-
-%s
-  In Providers, choose Link provider and create a token.
-  Paste it when prompted, then check the workspace name.
+  Install Bitbay, sign in and start your provider
 
   %s
-  bitbay status
 
-%s
-  Install Node.js 22+, Git and your selected model harness.
-  Leave this process running to accept tasks.
+  If prompted, paste a setup code from Providers → Link provider.
+  Requires Node.js 22+, Git and your model harness. Leave the terminal open.
 
-  bitbay provider start
-
-%s
-  bitbay mission --watch
-
-`,
-				heading.Render("◈  BITBAY  /  SETUP"), muted.Render(platform+" · "+runtime.GOARCH),
-				heading.Render("Install or update"), install, heading.Render("Connect your workspace"), login,
-				heading.Render("Run a provider on this computer"), heading.Render("Follow work in another terminal"))
+`, heading.Render("◈  BITBAY  /  SETUP"), muted.Render(platform+" · "+runtime.GOARCH), install)
 			return err
 		},
 	}

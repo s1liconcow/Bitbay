@@ -1,4 +1,5 @@
 # Keep preference changes local even when pasted into an existing PowerShell session.
+param([string]$SetupCode = '')
 & {
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Use the macOS or Linux command at __BITBAY_ORIGIN__/cli' }
@@ -31,9 +32,13 @@ try {
   if (($UserPath -split ';') -notcontains $Destination) { [Environment]::SetEnvironmentVariable('Path', "$UserPath;$Destination", 'User') }
   if (($env:Path -split ';') -notcontains $Destination) { $env:Path = "$Destination;$env:Path" }
   Write-Host "Bitbay $Version installed in $Destination"
-  Write-Host 'Create a token in Providers > Link provider, then run'
-  Write-Host '  bitbay auth login --url __BITBAY_ORIGIN__'
-  Write-Host '  bitbay status'
-  Write-Host 'Run bitbay setup for the full guide.'
 } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
+if ($env:BITBAY_INSTALL_ONLY -eq '1') { return }
+$Cli = Join-Path $Destination 'bitbay.exe'
+if ($SetupCode) {
+  $SetupCode | & $Cli provider start --login --url "__BITBAY_ORIGIN__" --token-stdin
+} else {
+  & $Cli provider start --login --url "__BITBAY_ORIGIN__"
+}
+if ($LASTEXITCODE -ne 0) { throw "Bitbay provider exited with code $LASTEXITCODE." }
 }

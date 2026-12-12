@@ -237,6 +237,7 @@ export function Dialog({
   notify,
 }) {
   const [token, K] = useState(""),
+    [pairing, setPairing] = useState(null),
     [error, E] = useState(""),
     [integrationId] = useState(() => crypto.randomUUID());
   const editable = user.role !== "viewer";
@@ -1092,16 +1093,15 @@ export function Dialog({
       (!run.sample && ["Queued", "Running", "Paused"].includes(run.status)))
   )
     body = <Session {...{ run, data, user, open, go, mutate, notify, api }} />;
+  const issuePairing = async (b) => setPairing(await mutate("provider.pair", b));
   if (m.kind === "linkProvider")
     body = user.demo ? (
       <Access why="Local providers execute work from your private workspace. Create one to pair Codex CLI, Claude Code or Ollama." />
-    ) : token ? (
-      <CliSetup {...{ token, user }} platform={cliPlatform} />
     ) : (
       <Form
-        label="Create provider token"
+        label="Create setup command"
         icon="link"
-        submit={async (b) => K((await mutate("provider.create", b)).token)}
+        submit={issuePairing}
       >
         <Field label="Provider name">
           <input
@@ -1131,10 +1131,17 @@ export function Dialog({
         <p class="note">
           {provider.sample
             ? "Sample provider in the demo workspace."
-            : provider.seen
-              ? "Last heartbeat " + ago(provider.seen) + "."
-              : "Run bitbay auth login with the pairing token, then bitbay provider start."}
+            : provider.awaitingPairing
+              ? "Waiting for setup. Creating a new command disables the previous one."
+              : provider.seen
+                ? "Last heartbeat " + ago(provider.seen) + "."
+                : "Waiting for this machine to check in."}
         </p>
+        {isAdmin && provider.awaitingPairing && (
+          <Button primary icon="link" onClick={() => act(() => issuePairing({ id: provider.id }))}>
+            Create new setup command
+          </Button>
+        )}
         {!provider.sample && isAdmin && (
           <Button
             onClick={() =>
@@ -1156,6 +1163,15 @@ export function Dialog({
           </Button>
         )}
       </div>
+    );
+  if (pairing && (m.kind === "linkProvider" || m.kind === "provider"))
+    body = (
+      <CliSetup
+        platform={cliPlatform}
+        pairing={pairing}
+        provider={data.providers.find((p) => p.id === pairing.id)}
+        renew={() => act(() => issuePairing({ id: pairing.id }))}
+      />
     );
   if (m.kind === "clone") {
     const url =
@@ -1238,7 +1254,7 @@ export function Dialog({
     <Modal
       title={names[m.kind] || "Details"}
       close={close}
-      wide={(m.kind === "linkProvider" && !!token) || [
+      wide={!!pairing || [
         "run",
         "editFile",
         "search",

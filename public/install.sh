@@ -2,6 +2,8 @@
 # Keep the installation in a single block so a truncated curl response can't start it.
 {
 set -eu
+setup_code="${BITBAY_PAIR_CODE:-}"
+unset BITBAY_PAIR_CODE
 version="${BITBAY_VERSION:-__BITBAY_VERSION__}"
 if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   echo "Invalid BITBAY_VERSION" >&2
@@ -18,6 +20,8 @@ case "$(uname -m)" in
   *) echo "Bitbay requires an x86-64 or ARM64 processor." >&2; exit 1;;
 esac
 destination="${BITBAY_INSTALL_DIR:-${HOME}/.local/bin}"
+# Clean up downloads before starting the long-running provider.
+(
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT HUP INT TERM
 archive="bitbay_${version}_${os}_${arch}.tar.gz"
@@ -35,10 +39,18 @@ fi
 tar -xzf "$temp/$archive" -C "$temp" bitbay
 mkdir -p "$destination"
 install -m 755 "$temp/bitbay" "$destination/bitbay"
-printf '\nBitbay %s installed in %s\n' "$version" "$destination"
-case ":$PATH:" in
-  *":$destination:"*) ;;
-  *) printf 'Add Bitbay to this shell and your shell profile with\n  export PATH="%s:$PATH"\n' "$destination";;
-esac
-printf '\nCreate a token in Providers > Link provider, then run\n  bitbay auth login --url __BITBAY_ORIGIN__\n  bitbay status\n\nRun bitbay setup for the full guide.\n'
+)
+printf 'Bitbay %s installed in %s\n' "$version" "$destination"
+if [ "${BITBAY_INSTALL_ONLY:-}" = 1 ]; then exit 0; fi
+set -- "$destination/bitbay" provider start --login --url "__BITBAY_ORIGIN__"
+if [ -n "$setup_code" ]; then
+  exec "$@" --token-stdin <<BITBAY_CODE
+$setup_code
+BITBAY_CODE
+fi
+# curl owns stdin. Reopen the terminal for the masked first-login prompt.
+if ( : </dev/tty ) 2>/dev/null; then
+  exec "$@" </dev/tty
+fi
+exec "$@" </dev/null
 }

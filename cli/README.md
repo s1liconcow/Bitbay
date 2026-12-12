@@ -4,7 +4,9 @@ A native CLI for macOS, Windows and Linux, built with Charm's Fang, Bubble Tea, 
 
 ## Install
 
-Open [the Bitbay installer](https://bitbay.dchalloner.workers.dev/cli) or **Providers** for the command for your computer. Select a different OS to install on another machine.
+Open **Providers → Link provider**, name your machine and select a harness. Paste the private command into your terminal. It downloads and verifies Bitbay, installs it, signs in and runs the provider. The command works once and expires in 10 minutes. Keep it private and leave the terminal open to accept work. You need Node.js 22+, Git and a configured model harness.
+
+The [public installer](https://bitbay.dchalloner.workers.dev/cli) detects your OS. It reuses your saved login for this workspace origin or asks for a code. If prompted, choose **Already at the login prompt? → Copy setup code** in the linking dialog.
 
 On macOS or Linux, run
 
@@ -15,19 +17,16 @@ curl -fsSL https://bitbay.dchalloner.workers.dev/install.sh | sh
 In Windows PowerShell, run
 
 ```powershell
-curl.exe -fsSL https://bitbay.dchalloner.workers.dev/install.ps1 | Out-String | Invoke-Expression
+& ([scriptblock]::Create((curl.exe -fsSL https://bitbay.dchalloner.workers.dev/install.ps1 | Out-String)))
 ```
 
-The installer selects amd64 or arm64 and verifies the SHA-256 checksum. Unix installs to `~/.local/bin` and Windows installs to `%LOCALAPPDATA%\Bitbay\bin`. Set `BITBAY_INSTALL_DIR` to choose another location. If your shell cannot find the command, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and run it in the current terminal. Repeat the installation to update the binary.
+The installer selects amd64 or arm64 and verifies the SHA-256 checksum. Unix installs to `~/.local/bin` and Windows installs to `%LOCALAPPDATA%\Bitbay\bin`. Set `BITBAY_INSTALL_DIR` to choose another location. For a CLI-only install or update, set `BITBAY_INSTALL_ONLY=1` in the installer environment.
 
-Run `bitbay setup` to see the install, login and provider instructions offline. Use `bitbay setup --url https://your-bitbay.example` for a self-hosted workspace.
+Run `bitbay setup` to see the command offline. Use `bitbay setup --url https://your-bitbay.example` for a self-hosted workspace.
 
-## Connect and explore
-
-Create a provider token in Bitbay → Providers, then:
+## Explore from a second terminal
 
 ```sh
-bitbay auth login
 bitbay status
 bitbay mission --watch
 bitbay repos list
@@ -36,10 +35,9 @@ bitbay repos read prototype README.md
 bitbay repos clone prototype ./prototype
 bitbay artifacts list
 bitbay artifacts download ARTIFACT_ID --output report.pdf
-bitbay provider start
 ```
 
-`provider start` bundles the provider; it needs Node.js 22+ and your installed model harness. Repository clone/push needs Git. All other commands are native and have no runtime dependencies. Authentication saves the provider token in the platform user configuration directory with mode 0600 on Unix; `auth logout` removes it. Revoke the provider in Bitbay to invalidate it on every computer. Tokens are never written to Git remotes. Saved credentials are bound to their workspace origin.
+The installer starts the bundled provider using its absolute path. If another shell cannot find `bitbay`, add `~/.local/bin` to your Unix PATH or open a new PowerShell window. To restart a previously linked provider, use `bitbay provider start`. Authentication saves the provider token in the platform user configuration directory with mode 0600 on Unix. `bitbay auth logout` removes it. Revoke the provider in Bitbay to invalidate it on every computer. Tokens are never written to Git remotes. Saved credentials are bound to their workspace origin.
 
 `--url https://your-bitbay.example` selects a self-hosted origin. `NO_COLOR=1` disables terminal colors. `bitbay completion` generates shell completions. `q`, Esc, or Ctrl+C exits the live dashboard.
 

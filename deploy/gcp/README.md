@@ -92,7 +92,7 @@ npx cf build
 npx cf deploy --secrets-file /secure/path/bitbay.cloudflare.env
 ```
 
-Download the updated provider from **Providers**, run it with the existing pairing token, and claim a fresh run. Its progress lines appear under **Activity**. New providers negotiate streaming at claim time. Each line has a stable retry ID and the inspector reads by byte offset. Lease renewals, steering, approvals, hosted agents and older providers continue to use the existing workspace transaction path.
+Use the command in **Providers** to update the CLI, sign in and start the provider. It reuses the saved login for that origin. For a new machine, use the private command from **Link provider**. Claim a fresh run and check **Activity** for progress. New providers negotiate streaming at claim time. Each line has a stable retry ID and the inspector reads by byte offset. Lease renewals, steering, approvals, hosted agents and older providers continue to use the existing workspace transaction path.
 
 ## Full deployment and cutover
 

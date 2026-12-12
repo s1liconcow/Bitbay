@@ -152,12 +152,12 @@ async function main(request, env, execution) {
   }
   if (p.startsWith("/api/provider/")) {
     check(request.method === "POST", "Use POST.", 405);
+    const action = p.slice(14);
     const c = credentials(
       (request.headers.get("Authorization") || "").replace(/^Bearer /, ""),
-      "rdp",
+      action === "pair" ? "rdc" : "rdp",
     );
-    const tenant = tenantStorage(storage, c.tenant),
-      action = p.slice(14);
+    const tenant = tenantStorage(storage, c.tenant);
     if (action === "release-archive") {
       const { state } = await readState(tenant);
       const r = verifyProviderSession(

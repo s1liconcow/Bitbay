@@ -1,5 +1,6 @@
 import { h } from "preact";
-import { CopyButton, I } from "./ui.jsx";
+import { useEffect, useState } from "preact/hooks";
+import { Button, CopyButton, I } from "./ui.jsx";
 import { hasRole } from "../public/permissions.js";
 
 function detectPlatform(nav) {
@@ -15,67 +16,54 @@ function detectPlatform(nav) {
   return null;
 }
 
-function Command({ value, name, install = false }) {
-  return (
-    <div class={"cli-command" + (install ? " cli-install" : "")}>
-      <I n="prompt" size={15} />
-      <code>{value}</code>
-      <CopyButton key={value} value={value} description={"Copy " + name + " command"} />
-    </div>
-  );
+function setupCommand(windows, code) {
+  const url = location.origin;
+  if (windows) {
+    return "& ([scriptblock]::Create((curl.exe -fsSL " + url + "/install.ps1 | Out-String)))" +
+      (code ? " -SetupCode '" + code + "'" : "");
+  }
+  return "curl -fsSL " + url + "/install.sh | " + (code ? "BITBAY_PAIR_CODE=" + code + " " : "") + "sh";
 }
 
-function Connect({ user, token }) {
-  return (
-    <ol class="cli-steps">
-      <li>
-        <h3>Connect your workspace</h3>
-        {token ? (
-          <>
-            <p>Run the login command. Paste this token when prompted. It’s only shown once.</p>
-            <div class="cli-token">
-              <code>{token}</code>
-              <CopyButton value={token} label="Copy token" />
-            </div>
-          </>
-        ) : (
-          <p>
-            {(!user || user.demo) && <><a href="/login">Sign in</a> to a private workspace. </>}
-            {user && !user.demo && !hasRole(user, "admin")
-              ? "Ask a workspace admin for a provider token. "
-              : <>In <strong>Providers</strong>, choose <strong>Link provider</strong>, name your machine and select a model harness. </>}
-            Run the login command and paste the provider token when prompted.
-          </p>
-        )}
-        <Command name="login" value={"bitbay auth login --url " + location.origin} />
-        <p>Check the workspace name with <code>bitbay status</code>.</p>
-      </li>
-      <li>
-        <h3>Run a local provider</h3>
-        <p>Install Node.js 22+, Git and your chosen harness. Sign in to the harness or start Ollama, then leave this terminal open to accept tasks.</p>
-        <Command name="provider" value="bitbay provider start" />
-      </li>
-      <li>
-        <h3>Follow your agents</h3>
-        <p>Open Mission Control in another terminal to see tasks, models and spend. Press <kbd>q</kbd> to exit.</p>
-        <Command name="dashboard" value="bitbay mission --watch" />
-      </li>
-    </ol>
-  );
-}
-
-export function CliSetup({ platform: [choice, select], token, user, compact }) {
+export function CliSetup({ platform: [choice, select], pairing, provider, renew, user, onLink }) {
   const detected = detectPlatform(navigator);
   const os = choice || detected;
   const windows = os === "Windows";
-  const command = windows
-    ? "curl.exe -fsSL " + location.origin + "/install.ps1 | Out-String | Invoke-Expression"
-    : "curl -fsSL " + location.origin + "/install.sh | sh";
-  const steps = <Connect {...{ user, token }} />;
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!pairing) return;
+    const remaining = pairing.expires - Date.now();
+    setExpired(remaining <= 0);
+    const timer = setTimeout(() => setExpired(true), Math.max(0, remaining));
+    return () => clearTimeout(timer);
+  }, [pairing]);
+  if (pairing && !provider) {
+    return <p class="dialog-body" role="status">This provider has been removed. Link a new provider to continue.</p>;
+  }
+  if (pairing && !provider.awaitingPairing) {
+    return (
+      <div class="dialog-body cli-setup" role="status">
+        <div class="cli-header">
+          <h2><I n={provider.seen ? "done" : "load"} size={20} />{provider.seen ? "Provider connected" : "Signed in"}</h2>
+        </div>
+        <p>{provider.seen ? provider.name + " has checked in. Leave the terminal open to accept work."
+          : "Waiting for " + provider.name + " to connect…"}</p>
+      </div>
+    );
+  }
+  if (pairing && (expired || !/^rdc\.[a-z0-9-]+\.[a-z0-9-]+\.[A-Za-z0-9_-]{43}$/.test(pairing.code))) {
+    return (
+      <div class="dialog-body cli-setup">
+        <p role="status">This setup command has expired.</p>
+        <Button primary icon="link" onClick={renew}>Create new setup command</Button>
+      </div>
+    );
+  }
+  const command = setupCommand(windows, pairing?.code);
   return (
-    <section class={"cli-setup " + (token ? "dialog-body" : "panel")}>
+    <section class={"cli-setup " + (pairing ? "dialog-body" : "panel")}>
       <div class="cli-header">
-        <h2><I n="terminal" size={20} />{compact ? "Bitbay CLI" : "Install the CLI"}</h2>
+        <h2><I n="terminal" size={20} />{onLink ? "Bitbay CLI" : "Connect your provider"}</h2>
         <div class="segmented" role="group" aria-label="Operating system">
           {["macOS", "Linux", "Windows"].map((system) => (
             <button key={system} type="button" class={os === system ? "sel" : ""}
@@ -86,23 +74,32 @@ export function CliSetup({ platform: [choice, select], token, user, compact }) {
         </div>
       </div>
       <p aria-live="polite">
-        {detected && detected === os ? <strong>{os} detected. </strong> : null}
-        {os ? "Run in " + (windows ? "PowerShell" : "Terminal") + " to install or update Bitbay."
-          : "Choose the computer you’ll use. This command works in Terminal on macOS and Linux."}
+        {detected && detected === os && <strong>{os} detected. </strong>}
+        Run in {windows ? "PowerShell" : os ? "Terminal" : "Terminal on macOS or Linux"} to install Bitbay, sign in and start your provider.
       </p>
-      <Command name="install" value={command} install />
-      <p class="cli-hint">
-        {windows
-          ? <>The installer adds <code>%LOCALAPPDATA%\Bitbay\bin</code> to your user PATH.</>
-          : <>If the shell can’t find <code>bitbay</code>, run <code>export PATH="$HOME/.local/bin:$PATH"</code>.</>}
-        {" "}<a href={windows ? "/install.ps1" : "/install.sh"} download>Download script</a>
-      </p>
-      {compact ? (
-        <details>
-          <summary><I n="next" size={15} />Setup instructions</summary>
-          {steps}
-        </details>
-      ) : steps}
+      <div class="cli-command cli-install">
+        <I n="prompt" size={15} />
+        <code>{command}</code>
+        <CopyButton key={command} value={command} description="Copy setup command" />
+      </div>
+      {pairing ? (
+        <div class="cli-pairing">
+          <p><strong>Keep this command private.</strong> It works once and expires in 10 minutes.</p>
+          <details>
+            <summary>Already at the login prompt?</summary>
+            <CopyButton value={pairing.code} label="Copy setup code" />
+          </details>
+        </div>
+      ) : onLink && (user.demo || hasRole(user, "admin")) ? (
+        <p>For automatic sign-in, <button type="button" class="cli-link" onClick={onLink}>create a private setup command</button>.</p>
+      ) : (
+        <p>
+          {user
+            ? "If prompted, ask a workspace admin for a setup code."
+            : <>If prompted, get a setup code from <a href="/app#providers">Providers → Link provider</a>.</>}
+        </p>
+      )}
+      <p class="cli-hint">Requires Node.js 22+, Git and a configured model harness. Leave the terminal open to accept work.</p>
     </section>
   );
 }

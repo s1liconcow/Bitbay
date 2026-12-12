@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import worker from "../server/worker.js";
 import { localMemory } from "../scripts/local-memory.mjs";
 import { logRun } from "../server/delivery.js";
-import { syncActivity } from "../server/memory-index.js";
+import { publicText, syncActivity } from "../server/memory-index.js";
 import { r2Storage, tenantStorage } from "../server/tenants.js";
 import { editAuth, randomToken, tokenHash } from "../server/auth-store.js";
 import { command, providerWork, credentials } from "../server/operations.js";
@@ -2158,14 +2158,68 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.equal(await (await f.request("/relaydeck-provider.mjs")).text(), await (await f.request("/bitbay-provider.mjs")).text());
 });
 
-test("anonymous installers use the workspace origin and reject damaged updates", {
+test("provider setup codes are private, revocable, time-limited and redeemable only once", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const input = { name: "Workstation", harness: "Codex CLI" };
+  const auth = (value) => ({ Authorization: "Bearer " + value });
+  const exchange = (code) => f.api("/api/provider/pair", {}, auth(code));
+  const status = (token) => f.api("/api/cli", { command: "status" }, auth(token));
+  await assert.rejects(command(f.storage, { id: "qa", role: "operator" },
+    { ...input, type: "provider.pair", requestId: crypto.randomUUID() }), /permission|role|admin/i);
+  const first = await f.doCommand("provider.pair", input);
+  assert.equal(publicText("BITBAY_PAIR_CODE=" + first.code), "BITBAY_PAIR_CODE=[redacted]");
+  assert.ok(first.expires > Date.now() && first.expires <= Date.now() + 600_000);
+  const pending = (await f.api("/api/state")).value.state.providers[0];
+  assert.equal(pending.awaitingPairing, true);
+  assert.ok(!pending.hash && !pending.pairing);
+  assert.ok(!JSON.stringify((await readState(f.storage)).state).includes(first.code.split(".").at(-1)));
+  assert.equal((await status(first.code)).status, 401);
+  assert.equal((await status(first.code.replace(/^rdc/, "rdp"))).status, 401);
+  const { code, id } = await f.doCommand("provider.pair", { id: first.id });
+  assert.equal(id, first.id);
+  assert.equal((await exchange(first.code)).status, 401);
+  const results = await Promise.all([exchange(code), exchange(code)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 401]);
+  const { token } = results.find((r) => r.status === 200).value;
+  assert.match(token, /^rdp\./);
+  assert.notEqual(token.split(".").at(-1), code.split(".").at(-1));
+  assert.equal((await status(token)).value.identity, input.name);
+  assert.equal((await f.api("/api/provider/claim", { protocol: 5 }, auth(token))).status, 200);
+  const linked = (await f.api("/api/state")).value.state.providers[0];
+  assert.ok(linked.seen && !linked.awaitingPairing && !linked.hash);
+  assert.equal((await f.api("/api/command", {
+    type: "provider.pair", id, requestId: crypto.randomUUID(),
+  })).status, 409);
+  const other = await f.doCommand("provider.pair", { ...input, name: "Laptop" });
+  await transact(f.storage, null, (s) => {
+    s.providers.find((p) => p.id === other.id).pairing.expires = Date.now() - 1;
+    return {};
+  });
+  assert.equal((await exchange(other.code)).status, 401);
+  const replacement = await f.doCommand("provider.pair", { id: other.id });
+  await f.doCommand("provider.revoke", { id: other.id });
+  assert.equal((await exchange(replacement.code)).status, 401);
+});
+
+test("one-command installers start the selected provider and reject damaged updates", {
   skip: !["linux", "darwin"].includes(process.platform) || !["arm64", "x64"].includes(process.arch),
 }, async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bitbay-install-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const exec = promisify(execFile);
   const expected = `bitbay_${version}_${process.platform}_${process.arch === "arm64" ? "arm64" : "amd64"}.tar.gz`;
-  await writeFile(path.join(dir, "bitbay"), "verified binary");
+  const binary = `#!/bin/sh
+set -eu
+[ -z "\${BITBAY_PAIR_CODE:-}" ]
+printf 'started %s\\n' "$*"
+if [ "$#" = 6 ]; then
+  read -r code
+  [ "$code" = test-code ]
+  echo paired
+fi
+`;
+  await writeFile(path.join(dir, "bitbay"), binary);
   await exec("tar", ["-czf", "test.tar.gz", "bitbay"], { cwd: dir });
   const archive = await readFile(path.join(dir, "test.tar.gz"));
   const checksum = createHash("sha256").update(archive).digest("hex");
@@ -2183,19 +2237,22 @@ test("anonymous installers use the workspace origin and reject damaged updates",
     const res = await fetch(f.origin + p + "?workspace=private-id");
     assert.equal(res.status, 200);
     const script = await res.text();
-    assert.ok(script.includes("bitbay auth login --url " + f.origin));
+    assert.ok(script.includes(`provider start --login --url "${f.origin}"`));
     assert.doesNotMatch(script, /__BITBAY_|private-id|github\.com/i);
   }
   const dest = path.join(dir, "destination with spaces");
-  const run = () => exec("sh", ["-c", 'curl -fsSL "$1/install.sh" | sh', "sh", f.origin], {
-    env: { ...process.env, BITBAY_INSTALL_DIR: dest },
+  const run = (code = "", only = "") => exec("sh", ["-c", 'curl -fsSL "$1/install.sh" | BITBAY_PAIR_CODE="$2" sh', "sh", f.origin, code], {
+    env: { ...process.env, BITBAY_INSTALL_DIR: dest, BITBAY_INSTALL_ONLY: only },
   });
-  await run();
+  const start = "started provider start --login --url " + f.origin;
+  assert.ok((await run()).stdout.endsWith(start + "\n"));
+  assert.ok((await run("test-code")).stdout.endsWith(start + " --token-stdin\npaired\n"));
+  assert.ok(!(await run("", "1")).stdout.includes("started"));
   const installed = path.join(dest, "bitbay");
-  assert.equal(await readFile(installed, "utf8"), "verified binary");
+  assert.equal(await readFile(installed, "utf8"), binary);
   damaged = true;
   await assert.rejects(run(), /Checksum verification failed/);
-  assert.equal(await readFile(installed, "utf8"), "verified binary");
+  assert.equal(await readFile(installed, "utf8"), binary);
 });
 
 test("template choices require a single provider with the selected model, effort and tools", async (t) => {

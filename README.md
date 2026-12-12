@@ -23,9 +23,9 @@ Costs supplied by a provider are reported costs. Where a verified Workers AI rat
 
 ## Bitbay CLI
 
-Open [Install the Bitbay CLI](https://bitbay.dchalloner.workers.dev/cli) or **Providers** in your workspace. Bitbay selects macOS, Linux or Windows and shows a copyable command. You can switch platforms when setting up another computer. Run `bitbay setup` at any time for the built-in guide.
+In **Providers → Link provider**, name the machine and choose its model harness. Copy the single command for macOS, Linux or Windows into your terminal. It downloads and verifies the CLI, installs it, signs in and starts the provider. Leave the terminal open to accept work. The private command works once and expires in 10 minutes. To replace it, open the pending provider and choose **Create new setup command**.
 
-On macOS or Linux, run `curl -fsSL https://bitbay.dchalloner.workers.dev/install.sh | sh`. In Windows PowerShell, run `curl.exe -fsSL https://bitbay.dchalloner.workers.dev/install.ps1 | Out-String | Invoke-Expression`. Both installers verify the download before installing.
+The [Bitbay CLI page](https://bitbay.dchalloner.workers.dev/cli) and `bitbay setup` show the same installer without a private code. It reuses a saved login for that origin or prompts for a setup code. At the prompt, use **Already at the login prompt? → Copy setup code** in the linking dialog.
 
 Use `bitbay mission --watch` to follow tasks and usage. Agents use `--json --no-input` and receive short-lived task credentials for workspace repositories and artifact uploads and downloads.
 
@@ -72,15 +72,7 @@ Consultations return findings. Implementation templates produce reviewable Git b
 
 ## Bring your own API key
 
-Link a machine through **Providers → Link provider**. Choose Codex CLI, Claude Code, Antigravity or Ollama. Model credentials stay with the selected harness on that machine. Use the CLI’s own sign-in or API-key configuration, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Bitbay supplies a separate, revocable workspace pairing token.
-
-Install the CLI, Node.js 22 or newer and Git. Use the HTTPS origin shown by your workspace. Paste the provider token at the login prompt. For unattended operation supply `BITBAY_TOKEN` through the machine’s secret store.
-
-```sh
-bitbay auth login --url https://bitbay.dchalloner.workers.dev
-bitbay status
-bitbay provider start
-```
+The provider requires Node.js 22+, Git and a configured harness. Sign in to Codex CLI, Claude Code or Antigravity, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Model credentials stay with the selected harness on that machine. Bitbay exchanges the setup code for a separate, revocable provider credential and saves it locally. For unattended operation you can supply `BITBAY_TOKEN` through the machine’s secret store.
 
 The provider polls outbound, clones the assigned repository and pushes to an attempt-specific branch. Screenshots, reports and binaries placed in `.bitbay/artifacts/` appear in the session and approved release. Existing providers can continue to use the original endpoint and environment variables.
 

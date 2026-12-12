@@ -111,7 +111,7 @@ function execute(cmd, args, { cwd, env = childEnv, input = "", signal, onLine } 
                 c +
                 ". " +
                 stderr
-                  .replace(/(?:rd[pgr])\.[\w.-]+/g, "[credential]")
+                  .replace(/rd[cpgr]\.[\w.-]+/g, "[credential]")
                   .slice(-1200),
             ),
           ),
@@ -1158,7 +1158,7 @@ async function work(job) {
       await finish({
         failed: true,
         summary: redactLocal(e.message)
-          .replace(/rd[pgr]\.[\w.-]+/g, "[credential]")
+          .replace(/rd[cpgr]\.[\w.-]+/g, "[credential]")
           .slice(0, 1500),
       });
   } finally {
@@ -1169,7 +1169,8 @@ async function work(job) {
     await rm(root, { recursive: true, force: true });
   }
 }
-console.log("Provider connected to " + origin + ". Waiting for work.");
+let connected = false;
+console.log("Connecting provider to " + origin + "…");
 while (true) {
   try {
     const { job, harness } = await api("claim", {
@@ -1179,6 +1180,10 @@ while (true) {
       mcpServers: Object.keys(localMcp),
       deployCapable: !!(adapterPath("deploy") && adapterPath("monitor")),
     });
+    if (!connected) {
+      console.log("Provider connected. Leave this terminal open to accept work.");
+      connected = true;
+    }
     if (!reported && harness && Date.now() >= nextDiscovery) {
       nextDiscovery = Date.now() + 300000;
       void refreshCatalog(harness).catch(() => {

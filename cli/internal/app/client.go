@@ -93,10 +93,28 @@ func newClient(origin, token string) (*client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(token, "rdp.") && !strings.HasPrefix(token, "rdr.") {
+	if !strings.HasPrefix(token, "rdp.") && !strings.HasPrefix(token, "rdr.") && !strings.HasPrefix(token, "rdc.") {
 		return nil, errors.New("connect with `bitbay auth login`, or set BITBAY_AGENT_TOKEN for an active task")
 	}
 	return &client{origin, token, &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+func (c *client) pair(ctx context.Context) error {
+	res, err := c.request(ctx, "POST", "/api/provider/pair", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var result struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&result); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(result.Token, "rdp.") {
+		return errors.New("Bitbay did not issue a provider credential")
+	}
+	c.Token = result.Token
+	return nil
 }
 func (a *application) workspace() (string, config, error) {
 	c, err := readConfig()

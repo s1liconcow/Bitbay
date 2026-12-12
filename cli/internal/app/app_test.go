@@ -123,10 +123,60 @@ func TestTerminalTextCannotInjectControlSequences(t *testing.T) {
 	}
 }
 
+func TestSetupCodeIsExchangedOnceAndOnlyProviderTokenIsSaved(t *testing.T) {
+	const code = "rdc.workspace.provider.one-time"
+	const token = "rdp.workspace.provider.durable"
+	var redeemed bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			t.Error("expected POST")
+		}
+		switch r.URL.Path {
+		case "/api/provider/pair":
+			if r.Header.Get("Authorization") != "Bearer "+code || redeemed {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			redeemed = true
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": token})
+		case "/api/cli":
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				t.Error("wrong credential used for status")
+			}
+			_, _ = w.Write([]byte(`{"workspace":"QA"}`))
+		default:
+			t.Error("unexpected endpoint")
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("BITBAY_CONFIG", filepath.Join(t.TempDir(), "login.json"))
+	t.Setenv("BITBAY_URL", "https://old.example")
+	t.Setenv("BITBAY_TOKEN", "rdp.workspace.other.stale")
+	for i, input := range []string{code + "\r\n", code, ""} {
+		cmd := New("test")
+		var out bytes.Buffer
+		cmd.SetIn(strings.NewReader(input))
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"auth", "login", "--url", srv.URL, "--no-input", "--token-stdin", "--json"})
+		err := cmd.ExecuteContext(context.Background())
+		if (err == nil) != (i == 0) || strings.Contains(out.String(), token) || strings.Contains(out.String(), code) {
+			t.Fatalf("unexpected login result on attempt %d", i)
+		}
+		if saved, err := readConfig(); err != nil || saved.URL != srv.URL || saved.Token != token {
+			t.Fatal("provider login wasn't preserved")
+		}
+	}
+}
+
 func TestSetupIsOfflineAndUsesTheSelectedWorkspace(t *testing.T) {
 	t.Setenv("BITBAY_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
 	t.Setenv("BITBAY_URL", "https://old.example")
 	t.Setenv("BITBAY_TOKEN", "rdp.workspace.provider.secret")
+	guideText, err := runCLI(t, "setup", "--url", "https://new.example/")
+	if err != nil || strings.Count(guideText, "curl") != 1 || strings.Contains(guideText, "bitbay auth") || strings.Contains(guideText, "bitbay provider") {
+		t.Fatal(guideText, err)
+	}
 	out, err := runCLI(t, "setup", "--url", "https://new.example/", "--json", "--no-input")
 	var guide map[string]string
 	if err != nil || json.Unmarshal([]byte(out), &guide) != nil ||

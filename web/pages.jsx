@@ -121,14 +121,14 @@ export function Runs({ data, open }) {
 export function Providers({ data, open, cliPlatform, user }) {
   return (
     <>
-      <CliSetup platform={cliPlatform} user={user} compact />
+      <CliSetup platform={cliPlatform} user={user} onLink={() => open("linkProvider")} />
       <div class="cards">
         {data.providers.map((p) => (
           <button class="panel repo-card" onClick={() => open("provider", p.id)}>
             <span class="card-line">
               <AgentMark harness={p.harness} />
               <Pill tone={p.sample || Date.now() - p.seen < 110000 ? "mint" : ""}>
-                {p.sample || Date.now() - p.seen < 110000 ? "Online" : "Offline"}
+                {p.awaitingPairing ? "Awaiting setup" : p.sample || Date.now() - p.seen < 110000 ? "Online" : "Offline"}
               </Pill>
             </span>
             <h2>{p.name}</h2>

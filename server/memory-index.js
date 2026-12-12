@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 // tool arguments/results, prompts, model responses or credentials into memory.
 export function publicText(text) {
   return String(text)
-    .replace(/\brd[grp]\.[\w-]+\.[\w-]+\.[\w-]+/gi, "[redacted]")
+    .replace(/\brd[cgrp]\.[\w-]+\.[\w-]+\.[\w-]+/gi, "[redacted]")
     .replace(/\b(Bearer|Basic)\s+[^\s,;"]+/gi, "$1 [redacted]")
     .replace(/\b([\w-]*(?:password|secret|token|api[_-]?key|cookie))["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1=[redacted]")
     .replace(/\b(?:gh[pousr]_|github_pat_|sk-)[\w-]{12,}/g, "[redacted]")

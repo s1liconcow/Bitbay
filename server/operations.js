@@ -65,7 +65,7 @@ export async function command(
   hostedModel,
 ) {
   const type = b.type,
-    admin = ["workspace.rename", "provider.create", "provider.revoke"];
+    admin = ["workspace.rename", "provider.create", "provider.pair", "provider.revoke"];
   check(
     hasRole(
       user,
@@ -118,7 +118,10 @@ export async function command(
   const secret = issuance?.secret || randomToken(),
     id = issuance?.id || crypto.randomUUID(),
     now = Date.now();
-  const issued = ["provider.create", "repo.key"].includes(type);
+  const issued = ["provider.create", "provider.pair", "repo.key"].includes(type);
+  const pairing = type === "provider.pair"
+    ? { hash: tokenHash(secret), expires: now + 10 * 60_000 }
+    : null;
   const out = await transact(
     storage,
     issued && !issuance ? null : receipt,
@@ -417,12 +420,19 @@ export async function command(
           });
           return { id };
         }
+        case "provider.pair":
         case "provider.create": {
           check(
             !storage.demo,
             "Create a private workspace to link a local provider.",
             403,
           );
+          if (pairing && b.id) {
+            const p = byId(s.providers, b.id, "Provider");
+            check(p.pairing && !p.hash, "This provider has already been linked.", 409);
+            p.pairing = pairing;
+            return { id: p.id };
+          }
           check(s.providers.length < 40, "Provider limit reached.");
           s.providers.push({
             id,
@@ -430,7 +440,7 @@ export async function command(
             harness: choice(b.harness, harnesses, "harness"),
             machine: "",
             seen: 0,
-            hash: tokenHash(secret),
+            ...(pairing ? { pairing } : { hash: tokenHash(secret) }),
           });
           return { id };
         }
@@ -573,7 +583,13 @@ export async function command(
       }
     },
   );
-  if (issued)
+  if (pairing)
+    out.result = {
+      id: out.result.id,
+      code: `rdc.${storage.workspaceId}.${out.result.id}.${secret}`,
+      expires: pairing.expires,
+    };
+  else if (issued)
     out.result = {
       ...out.result,
       token:
@@ -658,6 +674,22 @@ export async function providerWork(storage, cred, action, b) {
   let registeredHarness;
   const token = randomToken(),
     now = Date.now();
+  if (action === "pair") {
+    // Consume the setup code and mint a different, durable credential in one
+    // conditional write. A concurrent redemption must see the consumed code.
+    await transact(storage, null, (s) => {
+      const p = s.providers.find((p) => p.id === cred.id);
+      check(
+        p?.pairing?.hash === cred.hash && p.pairing.expires > Date.now() && !p.hash,
+        "Setup code expired or already used. Get a new command from Providers.",
+        401,
+      );
+      delete p.pairing;
+      p.hash = tokenHash(token);
+      return {};
+    });
+    return { token: `rdp.${storage.workspaceId}.${cred.id}.${token}` };
+  }
   if (action === "claim") {
     const { state } = await readState(storage);
     const p = state.providers.find(
