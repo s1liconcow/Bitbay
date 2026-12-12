@@ -226,6 +226,100 @@ function Search({ data, go, open }) {
     </div>
   );
 }
+function ReleaseSettings({ data, repo, finish, open, selectCloudflare }) {
+  const connection = data.integrations.find((c) => c.kind === "cloudflare");
+  const [target, setTarget] = useState(
+    selectCloudflare || repo.cloudflare
+      ? "cloudflare"
+      : repo.deliveryProvider || "",
+  );
+  const cloudflare = target === "cloudflare";
+  return (
+    <Form
+      label="Save release target"
+      disabled={cloudflare && !connection}
+      submit={(b) =>
+        finish(
+          "repo.delivery",
+          {
+            repo: repo.id,
+            ...(cloudflare
+              ? { cloudflare: connection.id, directory: b.directory }
+              : { provider: target }),
+          },
+          "Release target updated.",
+        )
+      }
+    >
+      <Field label={"Ship approved releases from " + repo.name + " to"}>
+        <select
+          value={target}
+          onChange={(e) => setTarget(e.currentTarget.value)}
+        >
+          <option value="">Workspace release registry</option>
+          {!repo.skillLibrary && (
+            <option value="cloudflare">Cloudflare MCP · Workers</option>
+          )}
+          {data.providers
+            .filter((p) => p.deployCapable)
+            .map((p) => (
+              <option value={p.id}>{p.name}</option>
+            ))}
+        </select>
+      </Field>
+      {cloudflare ? (
+        connection ? (
+          <>
+            <Field label="Public folder">
+              <input
+                name="directory"
+                required
+                maxLength={160}
+                defaultValue={repo.cloudflare?.directory || "public"}
+                placeholder="public"
+              />
+            </Field>
+            <p class="note launch-note">
+              Choose a committed folder with an index.html, such as{" "}
+              <code>public</code> or <code>dist</code>. Use <code>.</code> for a
+              site at the repository root. Bitbay publishes up to 2 MiB of
+              static web files. Build the site before committing.
+            </p>
+            <p class="note launch-note">
+              Each approval, including LGTM in chat, will make these files
+              public on <strong>{connection.subdomain}.workers.dev</strong>.
+              Keep credentials and private files out of this folder.
+              {repo.latestRelease &&
+                " To launch an existing release, open its issue after saving."}
+            </p>
+          </>
+        ) : (
+          <div>
+            <p class="note">
+              Connect a Cloudflare account to publish this repository.
+            </p>
+            <Button
+              type="button"
+              icon="link"
+              onClick={() =>
+                open("integration", "cloudflare", { repo: repo.id })
+              }
+            >
+              Connect Cloudflare MCP
+            </Button>
+          </div>
+        )
+      ) : (
+        <p class="note">
+          The registry publishes a versioned ZIP. Providers configured with
+          deployment and impact commands can also ship to your deployment
+          target.
+        </p>
+      )}
+    </Form>
+  );
+}
+
 export function Dialog({
   modal: m,
   cliPlatform,
@@ -307,7 +401,66 @@ export function Dialog({
     if (connection)
       body = <GitHubSync {...{ connection, data, isAdmin, mutate, go, finish, notify }} />;
   }
-  if (m.kind === "integration") {
+  if (m.kind === "integration" && m.id === "cloudflare") {
+    body = user.demo ? (
+      <Access why="Create a private workspace to launch sites through Cloudflare MCP." />
+    ) : (
+      isAdmin && (
+        <Form
+          label="Connect Cloudflare MCP"
+          icon="cloud"
+          submit={async (b) => {
+            const result = await mutate("integration.connect", {
+              ...b,
+              kind: "cloudflare",
+            });
+            if (m.repo)
+              open("releaseSettings", m.repo, { selectCloudflare: true });
+            else open("connected", result.id);
+            notify("Cloudflare connected.");
+          }}
+        >
+          <p class="note">
+            Set up a workers.dev subdomain in Workers &amp; Pages. Create an{" "}
+            <a
+              class="external-link"
+              href="https://dash.cloudflare.com/profile/api-tokens"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              API token <I n="up" size={12} />
+            </a>{" "}
+            with Workers Scripts edit access for this account only.
+          </p>
+          <Field label="Cloudflare account ID">
+            <input
+              data-focus
+              name="accountId"
+              required
+              pattern="[0-9a-fA-F]{32}"
+              placeholder="32 hexadecimal characters"
+              autoComplete="off"
+            />
+          </Field>
+          <Field label="Cloudflare API token">
+            <input
+              type="password"
+              name="secret"
+              minLength={16}
+              maxLength={500}
+              required
+              autoComplete="off"
+            />
+          </Field>
+          <p class="note">
+            Bitbay encrypts the token and uses it only with Cloudflare’s
+            official MCP server. Choose which repositories can launch after
+            connecting.
+          </p>
+        </Form>
+      )
+    );
+  } else if (m.kind === "integration") {
     const slack = m.id === "slack",
       name = slack ? "Slack" : "Linear",
       url =
@@ -413,13 +566,56 @@ export function Dialog({
       body = (
         <div class="dialog-body">
           <h3>{c.name}</h3>
-          <p class="note">
-            {c.lastEvent
-              ? "Last event " + ago(c.lastEvent)
-              : "Waiting for the first signed event."}
-          </p>
-          <code class="secret-code">{url}</code>
-          <Copy value={url} label="Copy webhook URL" />
+          {c.kind === "cloudflare" ? (
+            <>
+              <p class="note launch-note">
+                Connected to <strong>{c.subdomain}.workers.dev</strong>.{" "}
+                {isAdmin
+                  ? "Choose a repository to set its public folder."
+                  : "An admin can enable launches for each repository."}
+              </p>
+              {isAdmin &&
+                projectRepos(data).map((repo) => (
+                  <button
+                    class="commit-row"
+                    key={repo.id}
+                    onClick={() =>
+                      open("releaseSettings", repo.id, {
+                        selectCloudflare: true,
+                      })
+                    }
+                  >
+                    <I n="git" />
+                    <span class="grow">{repo.name}</span>
+                    <small>
+                      {repo.cloudflare?.directory || "Set up launch"}
+                    </small>
+                    <I n="next" size={14} />
+                  </button>
+                ))}
+              {isAdmin && !projectRepos(data).length && (
+                <Button icon="plus" onClick={() => open("newRepo")}>
+                  Create repository
+                </Button>
+              )}
+              {isAdmin && (
+                <p class="note">
+                  Disconnecting removes Cloudflare release targets. Published
+                  sites stay online until you disable them in Cloudflare.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p class="note">
+                {c.lastEvent
+                  ? "Last event " + ago(c.lastEvent)
+                  : "Waiting for the first signed event."}
+              </p>
+              <code class="secret-code">{url}</code>
+              <Copy value={url} label="Copy webhook URL" />
+            </>
+          )}
           {c.kind === "slack" && (
             <>
               {data.deliveries
@@ -703,38 +899,9 @@ export function Dialog({
       )}
     </select>
   );
-  if (m.kind === "releaseSettings") {
+  if (m.kind === "releaseSettings" && isAdmin) {
     const repo = data.repos.find((r) => r.id === m.id);
-    body = (
-      <Form
-        label="Save release target"
-        submit={(b) =>
-          finish(
-            "repo.delivery",
-            { repo: repo.id, ...b },
-            "Release target updated.",
-          )
-        }
-      >
-        <Field label="Ship approved releases to">
-          <select name="provider">
-            <option value="">Workspace release registry</option>
-            {data.providers
-              .filter((p) => p.deployCapable)
-              .map((p) => (
-                <option value={p.id} selected={repo.deliveryProvider === p.id}>
-                  {p.name}
-                </option>
-              ))}
-          </select>
-        </Field>
-        <p class="note">
-          The registry publishes a versioned ZIP. Providers configured with
-          deployment and impact commands can also ship to your deployment
-          target.
-        </p>
-      </Form>
-    );
+    body = repo && <ReleaseSettings {...{ data, repo, finish, open }} selectCloudflare={m.selectCloudflare} />;
   }
   if (m.kind === "newIssue")
     body = (
@@ -808,7 +975,7 @@ export function Dialog({
         <p class="prose">{issue.description || "No description provided."}</p>
         <Delivery
           initialRevise={!!m.revise}
-          {...{ issue, data, user, mutate, open, go, notify }}
+          {...{ issue, data, user, mutate, open, go, notify, api }}
         />
         <section class="issue-delegates">
           <header>

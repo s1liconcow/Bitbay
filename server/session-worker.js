@@ -7,6 +7,8 @@ import { recall, memoryGuidance } from "./memory.js";
 import { requiredFiles, missingFiles } from "./requirements.js";
 import { captureCandidate, reviewEvidence } from "./visual-review.js";
 import { byIdJob } from "./chief.js";
+import { launchCloudflare, probeCloudflare } from "./cloudflare.js";
+import { cloudflareCredentials } from "./integrations.js";
 import { Buffer } from "node:buffer";
 import { byId, check, Problem } from "./domain.js";
 import { GitStore, ensureRepo, validPath } from "./git.js";
@@ -19,6 +21,7 @@ import {
   published,
   schedule,
   observeImpact,
+  finishAdapter,
 } from "./delivery.js";
 import { packageRelease, putEvidence, sampleImpact } from "./evidence.js";
 import { agentName } from "../public/team.js";
@@ -124,6 +127,22 @@ export async function executeSession(ctx, storage, job, guard) {
     const { r, i, valid } = scope(s);
     if (!valid) return;
     r.status = "Running";
+    const release = s.releases?.find((x) => x.id === r.releaseId);
+    if (r.role === "deploy") {
+      const current = byId(s.repos, r.repo, "Repository");
+      check(
+        release?.cloudflare &&
+          release.id === current.latestRelease &&
+          release.id === i.flow.published &&
+          i.flow.deploy === r.id &&
+          release.head === r.head &&
+          i.flow.approval?.head === r.head &&
+          release.cloudflare.id === current.cloudflare?.id,
+        "The release or Cloudflare target changed. Confirm the latest release to launch.",
+        409,
+      );
+      release.deployStatus = "Running";
+    }
     r.started ||= Date.now();
     if (r.template)
       r.runtime = {
@@ -139,11 +158,15 @@ export async function executeSession(ctx, storage, job, guard) {
       r,
       r.role === "developer" || r.role === "delegate"
         ? "Reading repository and issue context."
-        : r.role === "monitor"
-          ? "Checking the published archive and release traffic."
-          : r.role === "release"
-            ? "Packaging the approved Git tree and build artifacts."
-            : "Inspecting the candidate diff and artifact evidence.",
+        : r.role === "deploy"
+          ? "Publishing approved web files through Cloudflare MCP."
+          : r.role === "monitor"
+            ? release?.cloudflare
+              ? "Checking the public Cloudflare site."
+              : "Checking the published archive and release traffic."
+            : r.role === "release"
+              ? "Packaging the approved Git tree and build artifacts."
+              : "Inspecting the candidate diff and artifact evidence.",
     );
     return {
       r: { ...r },
@@ -156,7 +179,11 @@ export async function executeSession(ctx, storage, job, guard) {
               byId(s.runs, id, "Review"),
             )
           : [],
-      release: (s.releases || []).find((x) => x.id === i.flow?.published),
+      release,
+      connection:
+        r.role === "deploy"
+          ? s.integrations?.find((c) => c.id === release.cloudflare.connection)
+          : undefined,
     };
   });
   if (!inputs) return;
@@ -178,6 +205,19 @@ export async function executeSession(ctx, storage, job, guard) {
       }
       return fn(s, active.i, active.r) || {};
     });
+  }
+  if (r.role === "deploy" || (r.role === "monitor" && release?.cloudflare)) {
+    const result =
+      r.role === "deploy"
+        ? await launchCloudflare(
+            ctx,
+            cloudflareCredentials(ctx, storage, inputs.connection),
+            db,
+            release,
+          )
+        : await probeCloudflare(ctx, release);
+    await commit((s, i, run) => finishAdapter(s, i, run, result));
+    return;
   }
   const instructions = (r.steers || []).map((t) => t.text);
   const identity = await templateInstructions(storage, r.template);

@@ -1643,6 +1643,19 @@
 .release-link strong {
   font-size: 12px;
 }
+.launch-note {
+  overflow-wrap: anywhere;
+}
+.launch-note summary {
+  cursor: pointer;
+  font-weight: 550;
+  margin-bottom: 10px;
+}
+.launch-note pre {
+  max-height: 10rem;
+  overflow: auto;
+  font: 11px/1.6 var(--mono);
+}
 .session-top {
   gap: 12px;
 }

@@ -99,6 +99,7 @@ function build(s, i, opts = {}) {
   f.reviews = {};
   delete f.approval;
   delete f.approvalMessage;
+  delete f.reviewTarget;
   delete f.error;
   delete f.published;
   delete f.deploy;
@@ -131,7 +132,12 @@ function build(s, i, opts = {}) {
       : {}),
     base: repo.refs.main || null,
     start: opts.start || repo.refs.main || null,
-    prompt: opts.prompt || i.description,
+    prompt: repo.cloudflare
+      ? (opts.prompt || i.description) +
+        "\nThe approved site will launch on Cloudflare. Commit browser-ready static files (up to 2 MiB) including index.html in " +
+        JSON.stringify(repo.cloudflare.directory) +
+        ". Keep private data out of the site."
+      : opts.prompt || i.description,
   });
   f.builder = r.id;
   f.candidate = null;
@@ -370,11 +376,19 @@ export function completeReview(s, i, r, report) {
   const blocking = all.filter((x) => x.verdict !== "pass");
   f.phase = blocking.length ? "changes" : "approval";
   f.reviewToken = crypto.randomUUID();
+  const site = byId(s.repos, f.repo, "Repository").cloudflare;
+  f.reviewTarget = site?.id;
   const message = blocking.length
     ? "Changes requested by " +
       blocking.map((x) => agentName(x.role)).join(", ") +
       ". Reply with revision instructions."
-    : "Security, design and QA have signed off. React :lgtm: to this message to ship, or reply with revisions.";
+    : "Security, design and QA have signed off. React :lgtm: to this message to ship, or reply with revisions." +
+      (site
+        ? " Approval will publish web files from " +
+          site.directory +
+          " to " +
+          site.url
+        : "");
   f.approvalMessage = flowPost(s, i, "chief", i.id + " · " + message, {
     decision: true,
     head: r.head,
@@ -462,6 +476,14 @@ export function approve(s, i, user, b) {
     409,
   );
   const repo = byId(s.repos, f.repo, "Repository");
+  // A chat reaction confirms the destination shown in the review message.
+  // The issue dialog can explicitly confirm a newer configuration.
+  const targetId = b.targetId === undefined ? f.reviewTarget : b.targetId;
+  check(
+    (targetId ?? null) === (repo.cloudflare?.id ?? null),
+    "The Cloudflare release target changed. Confirm the destination in the issue.",
+    409,
+  );
   check(
     repo.refs.main === c.base && repo.refs[c.branch] === c.head,
     "The reviewed Git heads changed. Request a revision.",
@@ -474,6 +496,7 @@ export function approve(s, i, user, b) {
     head: c.head,
     cycle: f.cycle,
     targetProvider: repo.deliveryProvider || null,
+    ...(repo.cloudflare ? { cloudflare: repo.cloudflare } : {}),
   };
   f.phase = "shipping";
   const r = newRun(s, i, "release", {
@@ -504,6 +527,10 @@ export function markFailure(s, r, reason) {
     return;
   }
   r.status = "Failed";
+  if (r.role === "deploy" && r.executor === "hosted") {
+    const release = s.releases?.find((x) => x.id === r.releaseId);
+    if (release) release.deployStatus = "Failed";
+  }
   r.completed = Date.now();
   r.summary = String(reason).slice(0, 1500);
   logRun(r, r.summary, "error");
@@ -541,7 +568,9 @@ export function published(s, i, r, release) {
   r.summary =
     "Published " + release.files + " files at " + r.head.slice(0, 10) + ".";
   logRun(r, r.summary, "result");
-  if (f.approval.targetProvider) {
+  if (f.approval.cloudflare) {
+    queueCloudflare(s, i, release, f.approval.cloudflare, f.approval.name);
+  } else if (f.approval.targetProvider) {
     const p = byId(s.providers, f.approval.targetProvider, "Release provider");
     release.targetProvider = p.id;
     release.target = "provider";
@@ -563,9 +592,86 @@ export function published(s, i, r, release) {
       i,
       "release",
       i.id + " is packaged. " + p.name + " is deploying the approved commit.",
-      { run: deploy.id, release: release.id },
+      {
+        run: deploy.id,
+        release: release.id,
+      },
     );
   } else startMonitor(s, i, r, release);
+}
+function queueCloudflare(s, i, release, target, name) {
+  const f = i.flow;
+  check(
+    !s.runs.some(
+      (r) =>
+        r.repo === release.repo &&
+        r.role === "deploy" &&
+        r.executor === "hosted" &&
+        ["Queued", "Running", "Paused"].includes(r.status),
+    ),
+    "A Cloudflare launch is already in progress for this repository.",
+    409,
+  );
+  release.target = "cloudflare";
+  release.cloudflare = target;
+  release.deployStatus = "Queued";
+  f.phase = "shipping";
+  delete f.error;
+  i.stage = "In review";
+  const deploy = newRun(s, i, "deploy", {
+    harness: "Cloudflare MCP",
+    base: release.head,
+    start: release.head,
+    head: release.head,
+    releaseId: release.id,
+  });
+  f.deploy = deploy.id;
+  flowPost(
+    s,
+    i,
+    "release",
+    name + " queued " + i.id + " for public launch at " + target.url,
+    {
+      run: deploy.id,
+      release: release.id,
+    },
+  );
+  return { id: deploy.id };
+}
+
+// Also allow a previously archived release or a failed launch to ship without
+// rebuilding it. A newer issue cycle or publication invalidates this action.
+export function launchRelease(s, i, user, b) {
+  check(
+    hasRole(user, "operator") && !user.chief && !user.agent && !user.demo,
+    "A workspace operator must launch the release.",
+    403,
+  );
+  const f = i.flow;
+  const release = byId(s.releases || [], b.release, "Release");
+  const repo = byId(s.repos, release.repo, "Repository");
+  check(
+    repo.cloudflare && repo.cloudflare.id === b.targetId,
+    "Confirm the Cloudflare release target.",
+    409,
+  );
+  check(
+    f?.published === release.id &&
+      f.approval?.head === release.head &&
+      f.cycle === release.cycle &&
+      repo.latestRelease === release.id &&
+      f.repo === repo.id &&
+      !release.targetProvider &&
+      !release.deploymentId &&
+      ["shipped", "monitoring", "blocked"].includes(f.phase),
+    "Choose the latest approved, undeployed release.",
+    409,
+  );
+  const monitor = s.runs.find((r) => r.id === f.monitor);
+  if (monitor && ["Queued", "Running", "Paused"].includes(monitor.status))
+    monitor.status = "Cancelled";
+  f.monitor = null;
+  return queueCloudflare(s, i, release, repo.cloudflare, user.name);
 }
 function startMonitor(s, i, r, release) {
   const f = i.flow;
@@ -579,7 +685,12 @@ function startMonitor(s, i, r, release) {
     base: r.head,
     start: r.head,
     releaseId: release.id,
-    harness: p ? p.harness : "Release monitor",
+    harness: p
+      ? p.harness
+      : release.cloudflare
+        ? "Cloudflare site monitor"
+        : "Release monitor",
+    ...(release.cloudflare ? { notBefore: Date.now() + 30000 } : {}),
     ...(p ? { executor: "local", targetProvider: p.id } : {}),
     samples: [],
   });
@@ -591,7 +702,7 @@ function startMonitor(s, i, r, release) {
     i.id +
       " shipped at " +
       r.head.slice(0, 10) +
-      ". Impact monitoring is live.",
+      (release.cloudflare ? " on Cloudflare. " + release.url : ".") + " Impact monitoring is live.",
     { run: m.id, release: release.id },
   );
 }

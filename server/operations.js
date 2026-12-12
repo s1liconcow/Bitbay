@@ -7,12 +7,14 @@ import {
   templateInstructions,
 } from "./templates.js";
 import { declaredFiles, requiredFiles } from "./requirements.js";
+import { cloudflareTarget } from "./cloudflare.js";
 import {
   delegateTemplates,
   finishDelegation,
   startFlow,
   resumeWaiting,
   approve,
+  launchRelease,
   revision,
   sessionControl,
   completeBuild,
@@ -265,6 +267,8 @@ export async function command(
           return startFlow(s, byId(s.issues, b.id, "Issue"), b, user);
         case "delivery.approve":
           return approve(s, byId(s.issues, b.id, "Issue"), user, b);
+        case "delivery.launch":
+          return launchRelease(s, byId(s.issues, b.id, "Issue"), user, b);
         case "delivery.revise":
           return revision(s, byId(s.issues, b.id, "Issue"), user, b);
         case "session.pause":
@@ -341,6 +345,8 @@ export async function command(
               "Start the provider with deployment and impact adapters.",
             );
           }
+          if (b.cloudflare) repo.cloudflare = cloudflareTarget(storage, s, repo, b);
+          else delete repo.cloudflare;
           repo.deliveryProvider = b.provider || null;
           return { id: repo.id };
         }
@@ -531,6 +537,8 @@ export async function command(
             }
           }
           r.status = "Cancelled";
+          if (r.role === "deploy" && r.executor === "hosted")
+            byId(s.releases, r.releaseId, "Release").deployStatus = "Cancelled";
           delete r.lease;
           delete r.expires;
           r.log.push({ at: now, text: "Cancelled by " + user.name + "." });

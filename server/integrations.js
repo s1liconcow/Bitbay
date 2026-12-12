@@ -17,6 +17,7 @@ import { readState, transact, event } from "./state.js";
 import { jsonResponse } from "./http.js";
 import { boundedBytes } from "./git.js";
 import { configureGitHub } from "./github.js";
+import { verifyCloudflare } from "./cloudflare.js";
 
 function key(context, tenant, id) {
   check(
@@ -59,7 +60,10 @@ export async function configureIntegration(ctx, storage, user, b) {
   );
   if (b.type === "integration.disconnect")
     return transact(storage, receipt, (s) => {
-      byId(s.integrations || [], b.id, "Integration");
+      const item = byId(s.integrations || [], b.id, "Integration");
+      if (item.kind === "cloudflare") {
+        for (const repo of s.repos) if (repo.cloudflare?.connection === item.id) delete repo.cloudflare;
+      }
       s.integrations = s.integrations.filter((x) => x.id !== b.id);
       return {};
     });
@@ -169,6 +173,33 @@ export async function configureIntegration(ctx, storage, user, b) {
     });
   }
   check(b.type === "integration.connect", "Unknown integration action.");
+  if (b.kind === "cloudflare") {
+    const credentials = {
+      accountId: field(b.accountId, "a Cloudflare account ID", 32).toLowerCase(),
+      token: field(b.secret, "a Cloudflare API token", 500),
+    };
+    const connectionId = crypto.randomUUID();
+    const secret = seal(JSON.stringify(credentials), key(ctx, storage.workspaceId, connectionId));
+    const subdomain = await verifyCloudflare(ctx, credentials);
+    return transact(storage, receipt, (s) => {
+      s.integrations ||= [];
+      check(
+        !s.integrations.some((c) => c.kind === "cloudflare"),
+        "Disconnect the existing Cloudflare account first.",
+        409,
+      );
+      check(s.integrations.length < 20, "Workspace integration limit reached.");
+      s.integrations.push({
+        id: connectionId,
+        kind: "cloudflare",
+        name: "Cloudflare MCP",
+        created: Date.now(),
+        subdomain,
+        secret,
+      });
+      return { id: connectionId };
+    });
+  }
   const kind = choice(b.kind, ["slack", "linear"], "integration"),
     secret = field(b.secret, "a signing secret", 200);
   check(secret.length >= 16, "Enter the full signing secret.");
@@ -414,6 +445,15 @@ export async function receiveIntegration(ctx, storage, id, kind) {
     return {};
   });
   return jsonResponse({ received: true });
+}
+
+export function cloudflareCredentials(ctx, storage, connection) {
+  check(
+    !storage.demo && connection?.kind === "cloudflare",
+    "Reconnect Cloudflare and set the repository release target.",
+    409,
+  );
+  return JSON.parse(unseal(connection.secret, key(ctx, storage.workspaceId, connection.id)).toString());
 }
 
 export function botToken(ctx, storage, connection) {

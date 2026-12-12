@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { runInNewContext } from "node:vm";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
@@ -1595,6 +1596,261 @@ test("a linked build accepts live steering, denies expired uploads and retains b
       ),
     /not found/,
   );
+});
+
+// Run Bitbay's Code Mode program against a fake Cloudflare API, including
+// the asset upload and the separate workers.dev routing request.
+function cloudflareFixture() {
+  const accountId = "a".repeat(32);
+  const secret = "test-cloudflare-token-123456789";
+  const root = "/accounts/" + accountId + "/workers";
+  const calls = [], uploads = new Map(), probes = [];
+  const remote = {
+    credentials: { kind: "cloudflare", accountId, secret },
+    calls, uploads, probes,
+    async cloudflareFetch(url, options) {
+      if (options.method === "HEAD") {
+        probes.push({ url, options });
+        return new Response(null, { status: 200 });
+      }
+      assert.equal(url, "https://mcp.cloudflare.com/mcp");
+      assert.equal(options.headers.Authorization, "Bearer " + secret);
+      assert.equal(options.redirect, "manual");
+      const rpc = JSON.parse(options.body);
+      assert.equal(rpc.method, "tools/call");
+      assert.equal(rpc.params.name, "execute");
+      assert.equal(rpc.params.arguments.account_id, accountId);
+      assert.ok(!rpc.params.arguments.code.includes(secret));
+      if (remote.redirect) return Response.redirect("https://other.example/", 307);
+      if (remote.denied) return new Response(secret, { status: 401 });
+      const cloudflare = {
+        async request({ method, path, body, headers, query }) {
+          calls.push(method + " " + path);
+          if (path === root + "/subdomain") return { result: { subdomain: "example" } };
+          if (path.endsWith("/settings")) {
+            if (remote.settings) return { result: remote.settings };
+            throw Error("HTTP 404 error code 10007");
+          }
+          if (path.endsWith("/assets-upload-session")) {
+            remote.manifest = body.manifest;
+            const hashes = new Set(Object.values(body.manifest).map((entry) => entry.hash));
+            return { result: { jwt: "upload-only", buckets: [...hashes].map((k) => [k]) } };
+          }
+          if (path === root + "/assets/upload") {
+            assert.equal(headers.Authorization, "Bearer upload-only");
+            assert.equal(query.base64, true);
+            for (const [key, part] of body)
+              uploads.set(key, { type: part.type, bytes: Buffer.from(await part.text(), "base64") });
+            return { result: { jwt: "complete" } };
+          }
+          if (method === "PUT") {
+            assert.match(path, /\/workers\/scripts\/bitbay-site-[a-f0-9]{12}$/);
+            assert.deepEqual([...body.keys()], ["metadata"]);
+            remote.settings = JSON.parse(await body.get("metadata").text());
+            assert.equal(remote.settings.assets.jwt, "complete");
+            return { result: { id: "site" } };
+          }
+          if (path.endsWith("/subdomain")) {
+            if (remote.interrupt) {
+              remote.interrupt = false;
+              throw Error("lost response");
+            }
+            return { result: { enabled: body.enabled } };
+          }
+          assert.ok(path.endsWith("/deployments"));
+          return { result: { deployments: [{ id: "eb6c52de-3c99-4ddf-ab60-22e6dba56459" }] } };
+        },
+      };
+      const value = await runInNewContext("(" + rpc.params.arguments.code + ")()", {
+        accountId, cloudflare, Blob, FormData,
+      });
+      const reply = { jsonrpc: "2.0", id: rpc.id, result: {
+        resultType: "complete", content: [{ type: "text", text: JSON.stringify(value) }],
+      } };
+      return remote.sse
+        ? new Response("event: message\ndata: " + JSON.stringify(reply) + "\n\n", {
+            headers: { "Content-Type": "text/event-stream" },
+          })
+        : Response.json(reply);
+    },
+  };
+  return remote;
+}
+
+async function cloudflareWorkspace(t) {
+  const remote = cloudflareFixture();
+  const model = deliveryModel();
+  const f = await fixture({
+    cloudflareFetch: remote.cloudflareFetch,
+    AI: { async run(name, input) {
+      if (!input.response_format.json_schema.properties.files) return model.run(name, input);
+      return { response: { summary: "Added a game.", files: [
+        { path: "public/index.html", content: "<title>Play</title>" },
+        { path: 'public/assets/game".js', content: "throw new Error('site code must stay data')" },
+        { path: "public/.env.js", content: "private" },
+        { path: "public/credentials.json", content: "private" },
+        { path: "private.js", content: "private" },
+        { path: "public/data.js.map", content: "private" },
+      ] } };
+    } },
+  });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "site" });
+  const state = async () => (await readState(f.storage)).state;
+  const build = async () => {
+    const { id } = await f.doCommand("issue.create", { title: "Build a game", repo: "site", automate: true });
+    const { flow } = (await state()).issues[0];
+    return { id, cycle: flow.cycle, head: flow.candidate.head, reviewToken: flow.reviewToken };
+  };
+  const connect = async () => {
+    const { id } = await f.doCommand("integration.connect", remote.credentials);
+    await f.doCommand("repo.delivery", { repo: "site", cloudflare: id, directory: "public" });
+    return id;
+  };
+  return { ...f, state, build, connect, remote };
+}
+
+test("Cloudflare MCP launches only approved web files, then probes the public site without credentials", async (t) => {
+  const { state, connect, build, doCommand, api, remote, storage } = await cloudflareWorkspace(t);
+  const connection = await connect();
+  const approval = await build();
+  assert.equal(remote.calls.length, 1);
+  const first = await state();
+  assert.equal(first.issues[0].flow.phase, "approval");
+  assert.ok(first.messages.some((m) => m.body.includes(first.repos[0].cloudflare.url)));
+  assert.ok(!JSON.stringify(first).includes(remote.credentials.secret));
+  const visible = (await api("/api/state")).value.state;
+  assert.equal(visible.integrations[0].secret, undefined);
+  assert.ok(!JSON.stringify(visible).includes(remote.credentials.accountId));
+  const preview = await api("/api/cloudflare/preview?issue=" + approval.id);
+  assert.deepEqual(preview.value.paths, ['public/assets/game".js', "public/index.html"]);
+  assert.equal(preview.value.head, approval.head);
+  remote.sse = true;
+  await doCommand("delivery.approve", approval);
+  const s = await state(), release = s.releases[0];
+  assert.equal(release.head, approval.head);
+  assert.equal(release.deployStatus, "Shipped", s.issues[0].flow.error);
+  assert.match(release.url, /^https:\/\/bitbay-site-[a-f0-9]{12}\.example\.workers\.dev\/$/);
+  assert.deepEqual(Object.keys(remote.manifest).sort(), ['/assets/game".js', "/index.html"]);
+  const entry = remote.uploads.get(remote.manifest["/index.html"].hash);
+  assert.equal(entry.type, "text/html");
+  assert.equal(entry.bytes.toString(), "<title>Play</title>");
+  assert.ok(remote.settings.annotations["workers/tag"].startsWith(release.id + "-"));
+  assert.ok(!JSON.stringify(s).includes("upload-only"));
+  await doCommand("delivery.approve", approval);
+  assert.equal(remote.calls.filter((x) => x.startsWith("PUT ")).length, 1);
+  const { performWork } = await import("../server/background.js");
+  for (let n = 0; n < 3; n++) {
+    const { result } = await transact(storage, null, (s) => {
+      const work = s.work.find((w) => w.run === s.issues[0].flow.monitor && w.status === "queued");
+      work.notBefore = 0;
+      return work.key;
+    });
+    await performWork({ cloudflareFetch: remote.cloudflareFetch }, storage, result);
+  }
+  assert.equal((await state()).issues[0].flow.phase, "shipped");
+  assert.equal(remote.probes.length, 3);
+  assert.ok(remote.probes.every((p) => p.url === release.url && !p.options.headers && p.options.redirect === "manual"));
+  await doCommand("integration.disconnect", { id: connection });
+  assert.equal((await state()).repos[0].cloudflare, undefined);
+  assert.equal((await state()).releases[0].url, release.url);
+});
+
+test("a prior archive can launch, rejects stale targets and recovers a lost MCP response without publishing twice", async (t) => {
+  const { state, connect, build, doCommand, api, remote } = await cloudflareWorkspace(t);
+  const approval = await build();
+  await doCommand("delivery.approve", approval);
+  await connect();
+  const s = await state();
+  const launch = { id: approval.id, release: s.releases[0].id, targetId: s.repos[0].cloudflare.id };
+  const postLaunch = (targetId) => api("/api/command", { type: "delivery.launch",
+    requestId: crypto.randomUUID(), ...launch, targetId });
+  assert.equal((await postLaunch("old")).status, 409);
+  remote.interrupt = true;
+  await doCommand("delivery.launch", launch);
+  assert.equal((await state()).issues[0].flow.phase, "shipping");
+  // A subsequent request wakes the interrupted job with a fresh queue lease.
+  await doCommand("channel.read", { channel: "engineering" });
+  assert.equal((await state()).releases[0].deployStatus, "Shipped");
+  assert.equal(remote.calls.filter((x) => x.startsWith("PUT ")).length, 1);
+  assert.equal((await postLaunch(launch.targetId)).status, 409);
+});
+
+test("disconnecting Cloudflare before dispatch prevents a queued publication", async (t) => {
+  const { state, connect, build, doCommand, remote, storage } = await cloudflareWorkspace(t);
+  const connection = await connect();
+  const approval = await build();
+  const operator = { role: "operator", id: "human", name: "Operator" };
+  await command(storage, operator, { ...approval, type: "delivery.approve", requestId: crypto.randomUUID() });
+  await doCommand("integration.disconnect", { id: connection });
+  const s = await state();
+  assert.equal(s.releases[0].deployStatus, "Failed");
+  assert.equal(s.issues[0].flow.phase, "blocked");
+  assert.equal(s.repos[0].cloudflare, undefined);
+  assert.equal(remote.calls.length, 1);
+});
+
+test("root sites exclude backend files and symlinks, and oversized sites fail locally", async () => {
+  const { launchCloudflare } = await import("../server/cloudflare.js");
+  const remote = cloudflareFixture();
+  const release = {
+    id: "rel-example", head: "approved",
+    cloudflare: { directory: ".", worker: "bitbay-site-112233445566",
+      url: "https://bitbay-site-112233445566.example.workers.dev/" },
+  };
+  const files = ["index.html", "config.js", "server.js", "server/keys.js", "secrets.json",
+    ".private/index.html", "node_modules/mod/index.js", "assets/logo.png", "shortcut.js"];
+  const db = {
+    files: async (head) => {
+      assert.equal(head, "approved");
+      return Object.fromEntries(files.map((path) => [path, { oid: path, mode: path === "shortcut.js" ? "120000" : "100644" }]));
+    },
+    object: async () => ({ body: Buffer.from([0, 255, 1, 2]) }),
+  };
+  const auth = { accountId: remote.credentials.accountId, token: remote.credentials.secret };
+  await launchCloudflare(remote, auth, db, release);
+  assert.deepEqual(Object.keys(remote.manifest), ["/index.html", "/assets/logo.png"]);
+  assert.deepEqual(remote.uploads.get(remote.manifest["/assets/logo.png"].hash).bytes, Buffer.from([0, 255, 1, 2]));
+  db.object = async () => ({ body: Buffer.alloc(2100000) });
+  await assert.rejects(() => launchCloudflare(remote, auth, db, release), /2 MiB/);
+});
+
+test("Cloudflare refuses foreign Workers, invalid folders, unconfirmed target changes and unauthorized connections", async (t) => {
+  const { state, connect, build, doCommand, api, remote, storage } = await cloudflareWorkspace(t);
+  const post = (type, args) => api("/api/command", { type, requestId: crypto.randomUUID(), ...args });
+  const { configureIntegration } = await import("../server/integrations.js");
+  const b = { type: "integration.connect", requestId: crypto.randomUUID(), ...remote.credentials };
+  for (const role of ["viewer", "operator"])
+    await assert.rejects(() => configureIntegration({}, storage, { role }, b), /admin/);
+  await assert.rejects(() => configureIntegration({}, { demo: true }, { role: "owner" }, b), /admin/);
+  assert.equal((await post(b.type, { ...b, accountId: "a/b" })).status, 400);
+  remote.denied = true;
+  const denied = await post(b.type, b);
+  assert.equal(denied.status, 422);
+  assert.ok(!JSON.stringify(denied).includes(remote.credentials.secret));
+  remote.denied = false;
+  remote.redirect = true;
+  assert.equal((await post(b.type, b)).status, 502);
+  remote.redirect = false;
+  const approval = await build();
+  const cloudflare = await connect();
+  const target = { repo: "site", cloudflare, directory: "public" };
+  for (const directory of ["../", "/public", ".git", "src/../public", ".private"])
+    assert.equal((await post("repo.delivery", { ...target, directory })).status, 400);
+  await assert.rejects(() => command(storage, { role: "operator" },
+    { type: "repo.delivery", requestId: crypto.randomUUID(), ...target }), /admin/);
+  assert.equal((await post("delivery.approve", approval)).status, 409);
+  await doCommand("repo.delivery", { ...target, directory: "dist" });
+  await doCommand("delivery.approve", { ...approval, targetId: (await state()).repos[0].cloudflare.id });
+  const failed = await state();
+  assert.equal(failed.releases[0].deployStatus, "Failed");
+  assert.match(failed.issues[0].flow.error, /dist\/index.html/);
+  await doCommand("repo.delivery", target);
+  remote.settings = { tags: ["unrelated"] };
+  await doCommand("delivery.launch", { id: approval.id, release: failed.releases[0].id,
+    targetId: (await state()).repos[0].cloudflare.id });
+  assert.match((await state()).issues[0].flow.error, /unrelated Worker/);
+  assert.ok(!remote.calls.some((x) => x.startsWith("PUT ")));
 });
 
 test("an approved release can deploy through a bound provider and poll its measured target health", async (t) => {

@@ -131,13 +131,24 @@ Public pulls work without a token. For private repositories or pushes, create a 
 
 Sync is manual and fast-forward only. If both sides changed, merge them with a Git client, push the merge to one side and sync again. Each link covers one branch pair. Other branches, tags, Git LFS data and submodule repositories stay separate. Agent review branches are reserved. Bitbay supports up to 1,200 Git objects and 16 MiB of expanded history per branch, with an 8 MiB limit per GitHub pack and per object.
 
+## Launch a site with Cloudflare MCP
+
+1. In a private workspace, open **Integrations → Connect Cloudflare MCP** as an admin or owner. Enter the Cloudflare account ID and a [user API token](https://dash.cloudflare.com/profile/api-tokens) with **Account → Workers Scripts → Edit** scoped to that account. Set up a workers.dev subdomain in Cloudflare first. [Cloudflare MCP](https://github.com/cloudflare/mcp#option-2-api-token) also supports account tokens with **Account Resources → Read**. Use a token without IP filtering.
+2. Choose a project in the connection details or open **Repositories → Release target → Cloudflare MCP · Workers**. Set the public folder to a committed, browser-ready site containing `index.html`, for example `public` or `dist`. Build framework apps before committing the output. Bitbay runs no repository build command.
+3. An operator can inspect the destination and expand the public file list in the issue. **Approve and launch** or a valid LGTM in the delivery thread publishes the approved commit to a stable, public `workers.dev` address for that workspace and repository. To publish the latest approved archive after connecting, open its issue and choose **Launch on Cloudflare**.
+4. Use **Open site** or **Copy link** on the release. The ZIP stays available. The impact monitor checks the public homepage and records HTTP status and latency. If deployment fails, correct the target or credentials and choose **Retry launch** on the issue.
+
+The public folder supports up to 2 MiB of static web files in one MCP request, including HTML, CSS, JavaScript, JSON, WebAssembly, images, media and fonts. Keep secrets and private data outside it. Bitbay skips dotfiles, dependency directories, symlinks, source maps and common package and credential files. For a root-level site, use `.` and put nested assets in `assets`, `static`, `images`, `fonts`, `css`, `js`, `media`, `audio` or `img`. Root-level JSON is limited to `manifest.json`. A dedicated public folder is safest.
+
+Bitbay sends fixed deployment operations to [Cloudflare’s MCP server](https://mcp.cloudflare.com/mcp) from the backend. It keeps the token out of models and linked providers. No local MCP configuration is needed. Disconnecting clears repository targets and removes the stored credential. Previously published sites remain online until disabled in Cloudflare.
+
 ## Slack and Linear
 
 Chat, threads, mentions, attachments, reactions and the issue board share the same workspace. To connect external services, open **Integrations** in a private workspace. Slack supports signed events, linked channels and native mentions. Linear’s signed issue webhooks update linked work. Each integration has its own tenant-scoped URL. Keep the signing and API credentials private.
 
 ## Where data lives
 
-On Cloudflare, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for GitHub, Slack and Linear are encrypted with the installation’s auth secret. The workspace Durable Object delivers live updates and stores shared agent memory in SQLite. Cloudflare Queues dispatch background work.
+On Cloudflare, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for Cloudflare MCP, GitHub, Slack and Linear are encrypted with the installation’s auth secret. The workspace Durable Object delivers live updates and stores shared agent memory in SQLite. Cloudflare Queues dispatch background work.
 
 The GCP deployment also uses R2 for Git. Its append proxy acknowledges streamed provider logs on a separately mounted Persistent Disk and archives them to a dedicated R2 prefix. In full mode, celld hosts live rooms on a private VM using a dedicated GCS bucket. The web app and task worker run on Cloud Run. [Storage and deployment details](deploy/gcp/README.md)
 

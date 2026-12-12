@@ -2479,6 +2479,7 @@ blockquote p {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  overflow-wrap: anywhere;
 }
 .integration-card .btn {
   margin-top: auto;
@@ -2498,8 +2499,10 @@ blockquote p {
 .integration-list {
   margin-top: 16px;
 }
-.integration-list .commit-row {
+.integration-list .commit-row,
+.dialog-body > .commit-row {
   width: 100%;
+  text-align: left;
   overflow-wrap: anywhere;
 }
 .github-sync {

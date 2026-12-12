@@ -3,7 +3,7 @@ import { WorkStatus, UsageDetails } from "./activity.jsx";
 import { templateRoster } from "../public/templates.js";
 import { h } from "preact";
 import { useState, useEffect } from "preact/hooks";
-import { I, Button, Pill, ago } from "./ui.jsx";
+import { I, Button, CopyButton, Pill, ago } from "./ui.jsx";
 import { Form, Field, Diff } from "./pages.jsx";
 import { agentName, phaseNames, reviewers, team } from "../public/team.js";
 function link(path, user, q) {
@@ -74,6 +74,9 @@ export function ReleaseLink({ release, user }) {
           {release.downloads}{" "}
           {release.downloads === 1 ? "download" : "downloads"}
         </small>
+        {release.cloudflare && (
+          <small>Cloudflare · {release.deployStatus}</small>
+        )}
       </div>
       <a
         class="btn small"
@@ -90,14 +93,65 @@ export function ReleaseLink({ release, user }) {
           target="_blank"
           rel="noopener noreferrer"
         >
-          Deployment <I n="up" size={12} />
+          {release.cloudflare ? "Open site" : "Deployment"}{" "}
+          <I n="up" size={12} />
         </a>
+      )}
+      {release.cloudflare && release.url && (
+        <CopyButton value={release.url} label="Copy link" />
+      )}
+    </div>
+  );
+}
+function LaunchNotice({ site, issue, api }) {
+  const [files, setFiles] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api("/api/cloudflare/preview?issue=" + encodeURIComponent(issue.id))
+      .then(({ head, targetId, paths }) => {
+        if (!active) return;
+        if (head === issue.flow.candidate.head && targetId === site.id)
+          setFiles(paths);
+        else
+          setError(
+            "The release changed. Reopen this issue to check the public files.",
+          );
+      })
+      .catch((e) => active && setError(e.message));
+    return () => {
+      active = false;
+    };
+  }, [site.id, issue.flow.candidate.head]);
+  return (
+    <div class="note launch-note">
+      <p>
+        Web files from{" "}
+        <strong>
+          {site.directory === "."
+            ? "the repository root"
+            : site.directory + "/"}
+        </strong>{" "}
+        will be public at <strong>{site.url}</strong>
+      </p>
+      {error ? (
+        <p class="form-error">{error}</p>
+      ) : files ? (
+        <details>
+          <summary>
+            Review {files.length} public {files.length === 1 ? "file" : "files"}
+          </summary>
+          <pre>{files.join("\n")}</pre>
+        </details>
+      ) : (
+        "Checking public files…"
       )}
     </div>
   );
 }
 export function Delivery({
   issue: i,
+  api,
   data,
   user,
   mutate,
@@ -165,6 +219,16 @@ export function Delivery({
     .filter((r) => r.issue === i.id && r.cycle === f.cycle)
     .sort((a, b) => a.created - b.created);
   const release = data.releases.find((r) => r.id === f.published);
+  const repo = data.repos.find((r) => r.id === f.repo);
+  const site = repo?.cloudflare;
+  const canLaunch =
+    editable &&
+    site &&
+    release &&
+    !release.deploymentId &&
+    !release.targetProvider &&
+    repo.latestRelease === release.id &&
+    ["shipped", "monitoring", "blocked"].includes(f.phase);
   const steps = ["Build", "Review", "Approve", "Ship", "Monitor"];
   const rank =
     {
@@ -243,7 +307,31 @@ export function Delivery({
         </p>
       )}
       <ReleaseLink release={release} user={user} />
+      {site && (canLaunch || f.phase === "approval") && (
+        <LaunchNotice
+          key={site.id + f.candidate.head}
+          {...{ site, issue: i, api }}
+        />
+      )}
       <div class="inline-actions">
+        {canLaunch && (
+          <Button
+            primary
+            icon="cloud"
+            disabled={busy}
+            onClick={() =>
+              act(
+                "delivery.launch",
+                { id: i.id, release: release.id, targetId: site.id },
+                "Cloudflare launch queued.",
+              )
+            }
+          >
+            {release.deployStatus === "Failed"
+              ? "Retry launch"
+              : "Launch on Cloudflare"}
+          </Button>
+        )}
         {editable && f.phase === "approval" && (
           <Button
             primary
@@ -257,12 +345,13 @@ export function Delivery({
                   cycle: f.cycle,
                   head: f.candidate.head,
                   reviewToken: f.reviewToken,
+                  targetId: site?.id || null,
                 },
                 "Release approved.",
               )
             }
           >
-            LGTM and ship
+            {site ? "Approve and launch" : "LGTM and ship"}
           </Button>
         )}
         {editable && !["waiting", "shipping"].includes(f.phase) && (

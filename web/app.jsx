@@ -28,7 +28,7 @@ const pages = {
   ],
   integrations: [
     "Integrations",
-    "Connect GitHub repositories, Slack conversations and Linear issues.",
+    "Connect GitHub, Slack and Linear, or launch approved sites on Cloudflare.",
   ],
   overview: ["Mission control", "A live view of your engineering workspace."],
   channels: ["Channels", "Team conversations and engineering handoffs."],

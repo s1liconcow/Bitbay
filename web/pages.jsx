@@ -192,7 +192,9 @@ export function Repository({ data, id, api, open, editable, user, initialBranch 
     [tab, T] = useState("files"),
     [v, V] = useState(null),
     [error, E] = useState("");
-  const rev = data.repos.find((r) => r.id === id)?.refs?.[branch];
+  const repo = data.repos.find((r) => r.id === id);
+  const rev = repo?.refs?.[branch];
+  const latest = data.releases.find((r) => r.id === repo?.latestRelease);
   const github = data.integrations?.find(c =>
     c.kind === "github" && c.repo === id && c.localBranch === branch);
   useEffect(() => {
@@ -238,6 +240,26 @@ export function Repository({ data, id, api, open, editable, user, initialBranch 
               : open("github", id, { branch })}>
               {github ? "Sync with GitHub" : "Connect GitHub"}
             </Button>
+          )}
+          {latest?.cloudflare && latest.url ? (
+            <a
+              class="btn"
+              href={latest.url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open site <I n="up" size={14} />
+            </a>
+          ) : (
+            repo?.cloudflare &&
+            latest &&
+            !latest.targetProvider && (
+              <Button icon="cloud" onClick={() => open("issue", latest.issue)}>
+                {latest.deployStatus || !editable
+                  ? "View launch"
+                  : "Review launch"}
+              </Button>
+            )
           )}
           {["admin", "owner"].includes(user?.role) && (
             <Button icon="cloud" onClick={() => open("releaseSettings", id)}>
@@ -422,6 +444,30 @@ export function Diff({ api, repo, branch, session }) {
 
 export function Integrations({ data, open, user }) {
   const admin = user.demo || ["owner", "admin"].includes(user.role);
+  const cloudflare = data.integrations.find((c) => c.kind === "cloudflare");
+  const services = [
+    [
+      "slack",
+      "Slack",
+      "blue",
+      "hash",
+      "Sync channels and threads in both directions. Mention the channel chief from Slack to create issues and dispatch agents.",
+    ],
+    [
+      "linear",
+      "Linear",
+      "violet",
+      "issue",
+      "Import issue creations and updates from a Linear team webhook, including priority and status.",
+    ],
+    [
+      "cloudflare",
+      "Cloudflare MCP",
+      "amber",
+      "cloud",
+      "Launch approved sites and browser apps on Cloudflare Workers. Share a public workers.dev link and track site health.",
+    ],
+  ];
   return (
     <>
       <div class="cards">
@@ -436,23 +482,26 @@ export function Integrations({ data, open, user }) {
             <Button icon="link" onClick={() => open("github")}>Connect GitHub</Button>
           )}
         </section>
-        {["slack", "linear"].map((kind) => (
-          <section class="panel integration-card">
-            <span
-              class={"event-icon " + (kind === "slack" ? "blue" : "violet")}
-            >
-              <I n={kind === "slack" ? "hash" : "issue"} size={21} />
+        {services.map(([kind, name, tone, icon, description]) => (
+          <section class="panel integration-card" key={kind}>
+            <span class={"event-icon " + tone}>
+              <I n={icon} size={21} />
             </span>
-            <h2>{kind === "slack" ? "Slack" : "Linear"}</h2>
-            <p>
-              {kind === "slack"
-                ? "Sync channels and threads in both directions. Mention the channel chief from Slack to create issues and dispatch agents."
-                : "Import issue creations and updates from a Linear team webhook, including priority and status."}
-            </p>
-            {admin && (
-              <Button icon="link" onClick={() => open("integration", kind)}>
-                Connect {kind === "slack" ? "Slack" : "Linear"}
+            <h2>{name}</h2>
+            <p>{description}</p>
+            {kind === "cloudflare" && cloudflare ? (
+              <Button
+                icon="check"
+                onClick={() => open("connected", cloudflare.id)}
+              >
+                {admin ? "Manage Cloudflare" : "View connection"}
               </Button>
+            ) : (
+              admin && (
+                <Button icon="link" onClick={() => open("integration", kind)}>
+                  Connect {name}
+                </Button>
+              )
             )}
           </section>
         ))}
@@ -460,7 +509,7 @@ export function Integrations({ data, open, user }) {
       {data.integrations?.length > 0 && (
         <section class="panel integration-list">
           <header class="panel-heading">
-            <h2>Connected sources</h2>
+            <h2>Connected services</h2>
           </header>
           {data.integrations.map((c) => (
             <button class="commit-row" onClick={() => open(c.kind === "github" ? "githubSync" : "connected", c.id)}>
@@ -475,9 +524,11 @@ export function Integrations({ data, open, user }) {
                   {c.kind === "github"
                     ? c.branch + " ↔ " + c.localBranch + " · " +
                       (c.lastEvent ? "Last sync " + ago(c.lastEvent) : "Ready to sync")
-                    : c.lastEvent
-                    ? "Last event " + ago(c.lastEvent)
-                    : "Waiting for first event"}
+                    : c.kind === "cloudflare"
+                      ? c.subdomain + ".workers.dev"
+                      : c.lastEvent
+                        ? "Last event " + ago(c.lastEvent)
+                        : "Waiting for first event"}
                 </small>
               </div>
               <I n="next" size={14} />

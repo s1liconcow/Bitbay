@@ -23,6 +23,7 @@ import { bodyOf, jsonResponse, mutationOrigin } from "./http.js";
 import { readState, publicState } from "./state.js";
 import { repoView, transport } from "./git.js";
 import { configureIntegration, receiveIntegration } from "./integrations.js";
+import { launchPreview } from "./cloudflare.js";
 import {
   command,
   credentials,
@@ -89,6 +90,7 @@ async function main(request, env, execution) {
     trace: env.TRACE_URL ? env : null,
     slackFetch: env.slackFetch,
     githubFetch: env.githubFetch,
+    cloudflareFetch: env.cloudflareFetch,
     origin,
     storage,
     emailSecret: env.AUTH_SECRET || env.BITBAY_AUTH_SECRET,
@@ -239,6 +241,10 @@ async function main(request, env, execution) {
         url.searchParams.get("repo"),
         request.method,
       );
+    if (p === "/api/cloudflare/preview" && request.method === "GET") {
+      const { state } = await readState(current.storage);
+      return jsonResponse(await launchPreview(current.storage, state, url.searchParams.get("issue")));
+    }
     if (p === "/api/live") {
       check(
         env.LIVE && request.headers.get("Origin") === origin,
