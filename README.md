@@ -11,7 +11,7 @@ Bitbay is a shared engineering workspace for conversations, issues, coding agent
 3. The developer produces a candidate commit. Security, design and QA review that commit and attach their findings. A requested revision starts another review cycle. An operator can approve the reviewed candidate with `:lgtm:` in the thread or **LGTM and ship**.
 4. The release agent promotes the approved commit and publishes its manifest and artifacts. With a deployment target configured, the agent deploys the candidate and the impact monitor records the target’s health and metrics. The built-in archive target measures availability, checksum and download activity.
 
-Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. The public board opens a separate demo for each browser. Under **Appearance**, workspace admins can choose Atelier, Graphite or Bitbay Terminal and customize the name, accent and logo. Atelier is the default appearance.
+Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. The public board opens a separate demo for each browser. Workspaces use Bitbay Terminal by default. Under **Appearance**, workspace admins can switch to Atelier or Graphite and customize the name, accent and logo.
 
 When the chief creates an issue, it uses the board's label list. If the model suggests an unsupported label, the chief leaves the issue unlabeled and mentions the omission in the thread. Direct issue submissions and edits still enforce the board's label list.
 
@@ -206,6 +206,6 @@ npx cf deploy --secrets-file /secure/path/bitbay.env
 
 To serve your own CLI archives, run `npm run build:cli` before `npm run build`. The combined `npm run deploy` command includes both steps. This requires Go 1.26+, tar and Python. Node-only builds fetch CLI binaries from the official Bitbay host and keep login on your own workspace.
 
-For a direct Workers API version upload that preserves an existing asset set with `keep_assets`, use `BITBAY_EMBED_UI=1 npm run build` to include the updated workspace JavaScript and CSS in `dist/worker.mjs`. This requires worker-first asset routing. Use a full asset deployment when other public files change.
+For a direct Workers API version upload that preserves an existing asset set with `keep_assets`, use `BITBAY_EMBED_UI=1 npm run build` to include the workspace JavaScript and CSS, shared branding script, and workspace, account and CLI HTML in `dist/worker.mjs`. This requires worker-first asset routing. Use a full asset deployment when other public files change.
 
 **Google Cloud.** Terraform and cloud-init support a standalone append-proxy pilot for an existing Cloudflare workspace, or a full deployment with Cloud Run, Cloud Tasks, Vertex AI, celld and R2. The guide covers image publication, secrets, rollout, restart recovery and the single-zone availability tradeoff. [Deploy on GCP](deploy/gcp/README.md)

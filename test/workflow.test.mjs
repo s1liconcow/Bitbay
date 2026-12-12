@@ -210,7 +210,7 @@ test("workspace branding persists, merges independent edits and keeps logos tena
   const state = async (id) => (await f.api(scoped("/api/state", id))).value.state.branding;
   const save = (patch, requestId = crypto.randomUUID()) =>
     f.api(scoped("/api/command"), { type: "workspace.branding", requestId, ...patch });
-  const defaults = { theme: "atelier", name: "", accent: "", logo: "" };
+  const defaults = { theme: "bitbay", name: "", accent: "", logo: "" };
   assert.deepEqual(await state(), defaults);
   const { value: second } = await f.api("/api/workspaces", { operationId: crypto.randomUUID() });
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jr0kAAAAASUVORK5CYII=";
@@ -233,7 +233,7 @@ test("workspace branding persists, merges independent edits and keeps logos tena
   assert.equal((await save({ accent: "paper" })).status, 400);
   assert.equal((await save({ logo: "photo.jpg" })).status, 400);
   assert.deepEqual(await state(), current);
-  await save({ theme: "atelier", name: "", accent: "", logo: "" });
+  await save(defaults);
   await save(changes, id);
   assert.deepEqual(await state(), defaults);
   assert.equal((await f.request(scoped(logo))).status, 404);
@@ -244,13 +244,17 @@ test("workspace branding persists, merges independent edits and keeps logos tena
     assert.equal((await save({ name: "Shared branding" })).status, role === "admin" ? 200 : 403);
   }
 });
+const publicAssets = {
+  async fetch(req) {
+    const path = new URL(req.url).pathname;
+    return new Response(await readFile(new URL("../public" + path, import.meta.url)));
+  },
+};
 test("workspace branding reaches the initial HTML, account, access and valid invitation", async (t) => {
   let mail;
   const f = await fixture({
     EMAIL: { send: async (msg) => { mail = msg; } },
-    ASSETS: { fetch: async (req) => new Response(await readFile(
-      new URL("../public" + new URL(req.url).pathname, import.meta.url),
-    )) },
+    ASSETS: publicAssets,
   });
   t.after(f.close);
   await f.doCommand("workspace.rename", { name: "Workshop" });
@@ -279,19 +283,20 @@ test("workspace branding reaches the initial HTML, account, access and valid inv
   await f.api("/api/workspace/invitations/revoke", { id: invite.value.id });
   assert.equal((await view()).status, 404);
 });
-test("Bitbay Terminal is an opt-in preset with its own initial HTML and workspace overrides", async (t) => {
-  const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
-  const f = await fixture({ ASSETS: { fetch: async () => new Response(html) } });
+test("Bitbay Terminal is the default before sign-in and respects workspace overrides", async (t) => {
+  const f = await fixture({ ASSETS: publicAssets });
   t.after(f.close);
-  const initial = await f.request("/app");
-  assert.match(await initial.text(), /data-theme="atelier"/);
-
-  await f.doCommand("workspace.branding", { theme: "bitbay" });
-  const selected = await f.request("/app");
-  const page = await selected.text();
+  for (const path of ["/app", "/login", "/cli"]) {
+    const html = await (await f.request(path, undefined, { Cookie: "" })).text();
+    assert.match(html, /data-theme="bitbay"/);
+    assert.match(html, /name="theme-color" content="#0a1012"/);
+    assert.match(html, /rel="icon" href="\/bitbay-mark.png"/);
+    assert.match(html, /<img src="\/bitbay-mark.png"/);
+  }
+  const page = await (await f.request("/app")).text();
   assert.match(page, /data-theme="bitbay"/);
   assert.match(page, /<title>Issue board · Bitbay<\/title>/);
-  assert.match(page, /rel="icon" href="\/bitbay-mark.png"/);
+  assert.match(page, /--accent:#ffb665/);
   const { value } = await f.api("/api/state");
   assert.equal(value.state.branding.theme, "bitbay");
 
@@ -300,6 +305,13 @@ test("Bitbay Terminal is an opt-in preset with its own initial HTML and workspac
   assert.match(customized, /data-theme="bitbay" data-custom-accent/);
   assert.match(customized, /data-brand-name="Patch Room"/);
   assert.match(customized, /--accent:#86ddfa/);
+
+  await f.doCommand("workspace.branding", { theme: "atelier", accent: "" });
+  const atelier = await (await f.request("/app")).text();
+  assert.match(atelier, /data-theme="atelier"/);
+  assert.match(atelier, /name="theme-color" content="#f8f6ef"/);
+  assert.match(atelier, /rel="icon" href="\/atelier-mark.png"/);
+  assert.match(atelier, /--accent:#ac4027/);
 });
 test("R2 compare-and-swap keeps concurrent mutations and applies retries once", async () => {
   const s = tenantStorage(r2Storage(bucket()), crypto.randomUUID()),

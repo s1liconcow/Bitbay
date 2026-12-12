@@ -446,7 +446,11 @@ async function main(request, env, execution) {
   const embedded = typeof BITBAY_EMBEDDED_UI !== "undefined" && BITBAY_EMBEDDED_UI[page];
   const asset = embedded
     ? new Response(request.method === "HEAD" ? null : embedded, {
-        headers: { "Content-Type": page.endsWith(".css") ? "text/css" : "text/javascript" },
+        headers: {
+          "Content-Type": page.endsWith(".html")
+            ? "text/html; charset=utf-8"
+            : page.endsWith(".css") ? "text/css" : "text/javascript",
+        },
       })
     : await env.ASSETS.fetch(new Request(assetURL, { method: request.method }));
   const h = new Headers(asset.headers);

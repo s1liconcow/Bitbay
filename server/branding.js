@@ -103,7 +103,7 @@ export function brandHtml(html, settings, workspaceId) {
     .map(([k, v]) => k + ":" + v)
     .join(";");
   const replacements = {
-    'data-theme="atelier"':
+    'data-theme="bitbay"':
       'data-theme="' +
       brand.theme +
       '"' +
@@ -113,12 +113,12 @@ export function brandHtml(html, settings, workspaceId) {
       ' style="' +
       vars +
       '"',
-    "/atelier-mark.png": escapeHtml(brand.mark),
-    "#f8f6ef": brand.paper,
+    "/bitbay-mark.png": escapeHtml(brand.mark),
+    "#0a1012": brand.paper,
     Bitbay: escapeHtml(brand.name),
   };
   return html.replace(
-    /data-theme="atelier"|\/atelier-mark\.png|#f8f6ef|Bitbay/g,
+    /data-theme="bitbay"|\/bitbay-mark\.png|#0a1012|Bitbay/g,
     (v) => replacements[v],
   );
 }

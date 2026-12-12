@@ -24,7 +24,7 @@ export const themes = {
 
 export function brandingSettings(stored = {}) {
   return {
-    theme: Object.hasOwn(themes, stored.theme) ? stored.theme : "atelier",
+    theme: Object.hasOwn(themes, stored.theme) ? stored.theme : "bitbay",
     name: stored.name || "",
     accent: stored.accent || "",
     logo: stored.logo || "",
