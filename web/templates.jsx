@@ -3,8 +3,7 @@ import { useState } from "preact/hooks";
 import { Button, I, Pill } from "./ui.jsx";
 import { Field, Form } from "./pages.jsx";
 import {
-  cloudModels,
-  effortChoices,
+  templateOptions,
   mcpHarness,
   templateHarnesses,
   templateHandle,
@@ -167,29 +166,39 @@ export function TemplateEditor({
         }
       : template || blank,
   );
-  const [aliases, setAliases] = useState(v.mcpServers.join(", "));
   const update = (key, val) => set((prev) => ({ ...prev, [key]: val }));
-  const devices = data.providers.filter(
-    (p) => p.harness === v.harness && !p.sample,
+  const { devices, models, efforts, mcpServers, valid } = templateOptions(
+    data,
+    v,
   );
-  const catalogs = devices
-    .filter((p) => !v.providerId || p.id === v.providerId)
-    .map((p) => p.catalog)
-    .filter(Boolean);
-  const models =
-      v.harness === "Hosted"
-        ? (data.hostedModel ? [data.hostedModel] : cloudModels).map(
-            (model) => ({ model, efforts: ["default"] }),
-          )
-        : catalogs.flatMap((c) => c.models),
-    known = models.filter((r) => r.model === v.model);
-  const efforts = effortChoices[v.harness].filter(
-    (e) =>
-      e === "default" ||
-      !known.length ||
-      known.some((r) => r.efforts.includes(e)),
-  );
-  const options = [...new Set(catalogs.flatMap((c) => c.mcpServers))];
+  const missingProvider =
+    v.providerId && !devices.some((p) => p.id === v.providerId);
+  const needsUpdate =
+    v.kind === "chief" &&
+    devices.length > 0 &&
+    !devices.some(
+      (p) => (!v.providerId || p.id === v.providerId) && p.protocol >= 5,
+    );
+  const missingModel = v.model && !models.includes(v.model);
+  const missingEffort = !efforts.includes(v.effort);
+  function selectRuntime(change) {
+    const next = { ...v, ...change };
+    let choices = templateOptions(data, next);
+    if (next.model && !choices.models.includes(next.model)) {
+      next.model = "";
+      choices = templateOptions(data, next);
+    }
+    if (!choices.efforts.includes(next.effort))
+      next.effort = choices.efforts[0];
+    const supported = templateOptions(data, {
+      ...next,
+      mcpServers: [],
+    }).mcpServers;
+    next.mcpServers = next.mcpServers.filter((name) =>
+      supported.includes(name),
+    );
+    set(next);
+  }
   function setSkill(index, key, value) {
     update(
       "skills",
@@ -199,16 +208,9 @@ export function TemplateEditor({
   return (
     <Form
       label="Save template"
+      disabled={!valid}
       submit={async () => {
-        const result = await mutate("template.save", {
-          ...v,
-          mcpServers: mcpHarness(v.harness)
-            ? aliases
-                .split(",")
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : [],
-        });
+        const result = await mutate("template.save", v);
         notify("Agent template saved.");
         open("template", result.id);
       }}
@@ -260,18 +262,15 @@ export function TemplateEditor({
         <Field label="Harness">
           <select
             value={v.harness}
-            disabled={v.kind === "chief"}
-            onChange={(e) => {
-              set({
-                ...v,
+            onChange={(e) =>
+              selectRuntime({
                 harness: e.target.value,
                 providerId: "",
                 model: "",
                 effort: "default",
                 mcpServers: [],
-              });
-              setAliases("");
-            }}
+              })
+            }
           >
             {templateHarnesses.map((h) => (
               <option>{h}</option>
@@ -282,7 +281,7 @@ export function TemplateEditor({
           <select
             disabled={v.harness === "Hosted"}
             value={v.providerId}
-            onChange={(e) => update("providerId", e.target.value)}
+            onChange={(e) => selectRuntime({ providerId: e.target.value })}
           >
             <option value="">
               {v.harness === "Hosted"
@@ -291,6 +290,11 @@ export function TemplateEditor({
                   : "Cloudflare Workers AI"
                 : "Any compatible machine"}
             </option>
+            {missingProvider && (
+              <option value={v.providerId} disabled>
+                Provider removed
+              </option>
+            )}
             {devices.map((p) => (
               <option value={p.id}>{p.name}</option>
             ))}
@@ -299,46 +303,99 @@ export function TemplateEditor({
       </div>
       <div class="field-grid">
         <Field label="Model">
-          <input
-            list="template-models"
+          <select
             value={v.model}
-            placeholder="Provider default"
-            maxLength={120}
-            onInput={(e) =>
-              set({ ...v, model: e.target.value.trim(), effort: "default" })
+            disabled={!models.length && !missingModel}
+            onChange={(e) =>
+              selectRuntime({ model: e.target.value, effort: "default" })
             }
-          />
-          <datalist id="template-models">
-            {[...new Set(models.map((r) => r.model))].map((m) => (
-              <option value={m} />
+          >
+            <option value="">Provider default</option>
+            {missingModel && (
+              <option value={v.model} disabled>
+                {v.model} (unavailable)
+              </option>
+            )}
+            {models.map((model) => (
+              <option key={model} value={model}>
+                {model}
+              </option>
             ))}
-          </datalist>
+          </select>
         </Field>
         <Field label="Thinking effort">
           <select
             value={v.effort}
-            disabled={!v.model || efforts.length === 1}
-            onChange={(e) => update("effort", e.target.value)}
+            disabled={
+              !v.model ||
+              !efforts.length ||
+              (efforts.length === 1 && !missingEffort)
+            }
+            onChange={(e) => selectRuntime({ effort: e.target.value })}
           >
+            {missingEffort && (
+              <option value={v.effort} disabled>
+                {v.effort} (unavailable)
+              </option>
+            )}
             {efforts.map((e) => (
-              <option>{e}</option>
+              <option key={e} value={e}>
+                {e === "default" ? "Provider default" : e}
+              </option>
             ))}
           </select>
         </Field>
       </div>
+      {!valid && (
+        <p class="form-error" role="alert">
+          This configuration is unavailable. Choose a supported combination or
+          use provider defaults.
+        </p>
+      )}
+      {!models.length && (
+        <p class="note">
+          Link and run a {v.harness} provider to see available models and
+          thinking efforts.
+        </p>
+      )}
+      {v.kind === "chief" && v.harness !== "Hosted" && (
+        <p class="note">
+          The selected machine receives channel context and proposes actions.
+          {needsUpdate
+            ? "Download and restart the latest Bitbay provider before asking the chief."
+            : "Use a trusted machine running the latest Bitbay provider."}
+        </p>
+      )}
       {mcpHarness(v.harness) && (
-        <Field label="MCP servers">
-          <input
-            value={aliases}
-            onInput={(e) => setAliases(e.target.value)}
-            placeholder="Comma-separated provider aliases"
-          />
-          <small>
-            {options.length
-              ? "Available on linked machines: " + options.join(", ")
-              : "Enter aliases from the provider’s local MCP configuration."}
-          </small>
-        </Field>
+        <fieldset class="template-select">
+          <legend>MCP servers</legend>
+          <div class="template-choices">
+            {[...new Set([...mcpServers, ...v.mcpServers])].map((name) => (
+              <label key={name}>
+                <input
+                  type="checkbox"
+                  checked={v.mcpServers.includes(name)}
+                  disabled={
+                    v.mcpServers.length >= 8 && !v.mcpServers.includes(name)
+                  }
+                  onChange={(e) =>
+                    update(
+                      "mcpServers",
+                      e.target.checked
+                        ? [...v.mcpServers, name]
+                        : v.mcpServers.filter((n) => n !== name),
+                    )
+                  }
+                />
+                {name}
+                {!mcpServers.includes(name) && " (unavailable)"}
+              </label>
+            ))}
+          </div>
+          {!mcpServers.length && !v.mcpServers.length && (
+            <p class="note">No MCP servers advertised for this selection.</p>
+          )}
+        </fieldset>
       )}
       <section class="template-skills">
         <h4>Git skills</h4>

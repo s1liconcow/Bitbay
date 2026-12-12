@@ -3,6 +3,7 @@ import {
   selectedTemplates,
   providerCatalog,
   canClaimTemplate,
+  providerRuntime,
   templateInstructions,
 } from "./templates.js";
 import { declaredFiles, requiredFiles } from "./requirements.js";
@@ -52,7 +53,14 @@ const slug = (value) => {
 };
 export const activeLease = (run, at = Date.now()) =>
   run.status === "Running" && run.expires > at;
-export async function command(storage, user, b, people = [], issuance = null) {
+export async function command(
+  storage,
+  user,
+  b,
+  people = [],
+  issuance = null,
+  hostedModel,
+) {
   const type = b.type,
     admin = ["workspace.rename", "provider.create", "provider.revoke"];
   check(
@@ -84,10 +92,14 @@ export async function command(storage, user, b, people = [], issuance = null) {
       "Admin access is required to edit agent templates.",
       403,
     );
-    return saveTemplate(storage, user, b, receipt);
+    return saveTemplate(storage, user, b, receipt, hostedModel);
   }
   if (type === "workspace.branding") {
-    check(storage.demo || hasRole(user, "admin"), "Only workspace owners and admins can change the appearance.", 403);
+    check(
+      storage.demo || hasRole(user, "admin"),
+      "Only workspace owners and admins can change the appearance.",
+      403,
+    );
     return saveBranding(storage, b, receipt);
   }
   if (type === "git.edit") {
@@ -422,6 +434,15 @@ export async function command(storage, user, b, people = [], issuance = null) {
           const p = byId(s.providers, b.id, "Provider");
           check(!p.sample, "Sample providers belong to the demo.");
           s.providers = s.providers.filter((x) => x.id !== p.id);
+          for (const w of s.work || []) {
+            if (w.planner?.provider !== p.id) continue;
+            if (w.template.providerId) {
+              delete w.planner;
+              w.plannerResult = { failed: true };
+              delete w.notBefore;
+              delete w.enqueued;
+            } else w.planner.expires = 0;
+          }
           for (const r of s.runs.filter(
             (r) => r.provider === p.id && r.status === "Running",
           )) {
@@ -574,6 +595,55 @@ export function credentials(value, kind) {
   );
   return { tenant, id, hash: tokenHash(secret) };
 }
+function claimPlanner(w, provider, token, now) {
+  const { planner, template } = w;
+  planner.provider = provider.id;
+  planner.claimed = now;
+  planner.lease = tokenHash(token);
+  planner.expires = now + 180000;
+  w.runtime = providerRuntime(provider, template);
+  // Planning is inference only. No repository, Git credential or action
+  // authority is issued to the provider.
+  return {
+    job: {
+      id: w.key,
+      role: "chief",
+      harness: template.harness,
+      template,
+      runtime: w.runtime,
+      systemInstructions: planner.systemInstructions,
+      prompt: planner.prompt,
+      lease: token,
+    },
+  };
+}
+function plannerWork(w, provider, action, b, proof, now) {
+  if (action === "finish" && w.finishedPlannerLease === proof)
+    return { status: "Submitted" };
+  const p = w.planner;
+  check(
+    w.status === "queued" &&
+      w.notBefore > now &&
+      p?.provider === provider.id &&
+      p.expires > now &&
+      p.lease === proof,
+    "The chief planning lease expired or was cancelled.",
+    409,
+  );
+  if (action === "heartbeat") {
+    p.expires = now + 180000;
+    return { status: "Running" };
+  }
+  check(action === "finish", "Unknown provider action.", 404);
+  w.plannerResult = b.failed
+    ? { failed: true }
+    : { answer: field(b.answer, "a chief plan", 20000) };
+  w.finishedPlannerLease = proof;
+  delete w.planner;
+  delete w.notBefore;
+  delete w.enqueued;
+  return { status: "Submitted" };
+}
 export async function providerWork(storage, cred, action, b) {
   let registeredHarness;
   const token = randomToken(),
@@ -601,16 +671,35 @@ export async function providerWork(storage, cred, action, b) {
     provider.seen = now;
     if (action === "claim") {
       registeredHarness = provider.harness;
+      const previousCatalog = JSON.stringify(provider.catalog);
+      const previousProtocol = provider.protocol;
       provider.protocol = Number(b.protocol) || 1;
       if (provider.protocol >= 4)
         provider.catalog = providerCatalog(b, provider.harness);
       else delete provider.catalog;
       provider.deployCapable = !!b.deployCapable;
       provider.machine = String(b.machine || "local").slice(0, 80);
-      const available = s.runs.find(
-        (r) => r.provider === provider.id && activeLease(r),
-      );
-      const job = available
+      const busy =
+        s.runs.some((r) => r.provider === provider.id && activeLease(r)) ||
+        s.work?.some(
+          (w) =>
+            w.planner?.provider === provider.id &&
+            w.planner.expires > now &&
+            w.notBefore > now,
+        );
+      if (!busy && provider.protocol >= 5) {
+        const pending = s.work?.find(
+          (w) =>
+            w.status === "queued" &&
+            w.planner &&
+            w.notBefore > now &&
+            !(w.planner.expires > now) &&
+            canClaimTemplate(provider, w.template) &&
+            s.messages.some((m) => m.id === w.message && !m.deleted),
+        );
+        if (pending) return claimPlanner(pending, provider, token, now);
+      }
+      const job = busy
         ? null
         : s.runs
             .filter(
@@ -627,9 +716,13 @@ export async function providerWork(storage, cred, action, b) {
             )
             .sort((a, b) => a.created - b.created)[0];
       if (!job) {
-        if (now - (provider.lastSaved || 0) < 30000) return undefined;
+        const changed =
+          previousProtocol !== provider.protocol ||
+          previousCatalog !== JSON.stringify(provider.catalog);
+        if (!changed && now - (provider.lastSaved || 0) < 30000)
+          return undefined;
         provider.lastSaved = now;
-        return { job: null };
+        return { job: null, catalogChanged: changed };
       }
       const issue = byId(s.issues, job.issue, "Issue");
       job.base ||= byId(s.repos, job.repo, "Repository").refs.main;
@@ -640,20 +733,7 @@ export async function providerWork(storage, cred, action, b) {
       job.attempt = (job.attempt || 0) + 1;
       job.branch = "runs/" + job.id + "-" + job.attempt;
       job.provider = provider.id;
-      if (job.template) {
-        const model =
-          job.template.model ||
-          provider.catalog.models.find((m) => m.isDefault)?.model;
-        const known = provider.catalog.models.find((m) => m.model === model);
-        job.runtime = {
-          provider: provider.name,
-          model: model || "",
-          effort:
-            job.template.effort === "default"
-              ? known?.defaultEffort || "default"
-              : job.template.effort,
-        };
-      }
+      if (job.template) job.runtime = providerRuntime(provider, job.template);
       if (b.streamed) job.streamed = true;
       job.lease = tokenHash(token);
       job.expires = now + 180000;
@@ -699,8 +779,10 @@ export async function providerWork(storage, cred, action, b) {
         },
       };
     }
-    const r = byId(s.runs, b.run, "Run"),
-      proof = tokenHash(String(b.lease || ""));
+    const proof = tokenHash(String(b.lease || ""));
+    const chief = s.work?.find((w) => w.kind === "chief" && w.key === b.run);
+    if (chief) return plannerWork(chief, provider, action, b, proof, now);
+    const r = byId(s.runs, b.run, "Run");
     if (
       action === "finish" &&
       r.finishedLease === proof &&
@@ -852,7 +934,11 @@ export async function providerWork(storage, cred, action, b) {
     );
     return { status: r.status };
   });
-  if (action === "claim" && result?.job?.template)
+  if (
+    action === "claim" &&
+    result?.job?.template &&
+    result.job.role !== "chief"
+  )
     result.job.systemInstructions = await templateInstructions(
       storage,
       result.job.template,

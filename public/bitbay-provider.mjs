@@ -311,6 +311,8 @@ if (
         (e) =>
           ![
             "default",
+            "none",
+            "minimal",
             "low",
             "medium",
             "high",
@@ -356,7 +358,17 @@ async function refreshCatalog(harness) {
     Ollama: ollamaCatalog,
   }[harness];
   if (!discover) return;
-  const efforts = ["default", "low", "medium", "high", "xhigh", "max", "ultra"];
+  const efforts = [
+    "default",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+  ];
   models = (await discover())
     .filter((r) => /^[@a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,119}$/.test(r.model))
     .map((r) => ({
@@ -419,6 +431,7 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
       [
         "exec",
         "--ignore-user-config",
+        ...(job.role === "chief" ? ["--skip-git-repo-check"] : []),
         "-c",
         "mcp_servers={}",
         ...model,
@@ -512,10 +525,58 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
   throw Error("Unsupported template harness.");
 }
 
-async function ollama(job, cwd, signal) {
+async function ollamaGenerate(job, system, prompt, format, signal) {
+  const effort = job.runtime?.effort || job.template?.effort;
   const url = new URL(process.env.OLLAMA_HOST || "http://127.0.0.1:11434");
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
     throw Error("Set OLLAMA_HOST to a loopback address.");
+  const response = await fetch(new URL("/api/generate", url), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(effort && effort !== "default" ? { think: effort } : {}),
+      model:
+        job.runtime?.model ||
+        job.template?.model ||
+        process.env.OLLAMA_MODEL ||
+        "qwen2.5-coder:7b",
+      stream: true,
+      format,
+      system,
+      prompt,
+      options: { temperature: 0.15 },
+    }),
+    signal,
+  });
+  if (!response.ok) throw Error("Ollama failed: " + response.status);
+  let generated = "";
+  if (response.headers.get("Content-Type")?.includes("ndjson")) {
+    const lines = createInterface({
+      input: Readable.fromWeb(response.body),
+      crlfDelay: Infinity,
+    });
+    let complete = false;
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      const part = JSON.parse(line);
+      if (part.error)
+        throw Error(
+          "Ollama generation failed: " + String(part.error).slice(0, 300),
+        );
+      generated += part.response || "";
+      if (generated.length > 6500000)
+        throw Error("Ollama output exceeds the file limit.");
+      if (part.done) complete = true;
+    }
+    if (!complete)
+      throw Error("Ollama disconnected before completing the response.");
+  } else {
+    generated = (await response.json()).response;
+  }
+  return generated;
+}
+
+async function ollama(job, cwd, signal) {
   const names = (await execute("git", ["ls-files", "-z"], { cwd }))
     .split("\0")
     .filter(Boolean);
@@ -567,51 +628,13 @@ async function ollama(job, cwd, signal) {
       (wanted.join(", ") || "as specified in the task") +
       ". Return the implementation as a JSON object with summary and files, each with path and content.";
   const generate = async (instructions) => {
-    const response = await fetch(new URL("/api/generate", url), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...(job.template?.effort && job.template.effort !== "default"
-          ? { think: job.template.effort }
-          : {}),
-        model:
-          job.runtime?.model ||
-          job.template?.model ||
-          process.env.OLLAMA_MODEL ||
-          "qwen2.5-coder:7b",
-        stream: true,
-        format: schema,
-        system,
-        prompt: instructions,
-        options: { temperature: 0.15 },
-      }),
+    const generated = await ollamaGenerate(
+      job,
+      system,
+      instructions,
+      schema,
       signal,
-    });
-    if (!response.ok) throw Error("Ollama failed: " + response.status);
-    let generated = "";
-    if (response.headers.get("Content-Type")?.includes("ndjson")) {
-      const lines = createInterface({
-        input: Readable.fromWeb(response.body),
-        crlfDelay: Infinity,
-      });
-      let complete = false;
-      for await (const line of lines) {
-        if (!line.trim()) continue;
-        const part = JSON.parse(line);
-        if (part.error)
-          throw Error(
-            "Ollama generation failed: " + String(part.error).slice(0, 300),
-          );
-        generated += part.response || "";
-        if (generated.length > 6500000)
-          throw Error("Ollama output exceeds the file limit.");
-        if (part.done) complete = true;
-      }
-      if (!complete)
-        throw Error("Ollama disconnected before completing the response.");
-    } else {
-      generated = (await response.json()).response;
-    }
+    );
     const result = JSON.parse(generated);
     if (advice && typeof result.summary === "string" && result.summary.trim())
       return result;
@@ -827,6 +850,23 @@ async function work(job) {
     }
   }
   try {
+    if (job.role === "chief") {
+      await mkdir(cwd);
+      const answer =
+        job.harness === "Ollama"
+          ? await ollamaGenerate(
+              job,
+              job.systemInstructions,
+              job.prompt,
+              "json",
+              ctrl.signal,
+            )
+          : await nativeTemplate(job, job.prompt, cwd, root, ctrl.signal, true);
+      if (!answer?.trim() || answer.length > 20000)
+        throw Error("The chief returned an empty or oversized plan.");
+      await finish({ answer: redactLocal(answer.trim()) });
+      return;
+    }
     const url = origin + "/git/" + tenant + "/" + job.repo + ".git";
     await execute("git", ["clone", "--no-checkout", url, cwd], {
       env: gitEnv,
@@ -1072,7 +1112,7 @@ while (true) {
   try {
     const { job, harness } = await api("claim", {
       machine: os.hostname(),
-      protocol: 4,
+      protocol: 5,
       models,
       mcpServers: Object.keys(localMcp),
       deployCapable: !!(adapterPath("deploy") && adapterPath("monitor")),

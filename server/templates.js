@@ -3,18 +3,19 @@ import { byId, check, choice, field } from "./domain.js";
 import { GitStore, ensureRepo, validPath } from "./git.js";
 import { readState, transact } from "./state.js";
 import {
-  cloudModels,
+  hostedCatalog,
   effortChoices,
   mcpHarness,
   templateHarnesses,
   templateHandle,
+  templateOptions,
+  supportsModel,
   templateRoster,
 } from "../public/templates.js";
 
 const oid = /^[a-f0-9]{40}$/;
 const modelId = /^[@a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,119}$/;
 const mcpId = /^[a-z][a-z0-9_-]{0,47}$/;
-const hostedDefault = cloudModels[0];
 
 function names(list, pattern, limit, label) {
   check(
@@ -84,7 +85,7 @@ async function pinSkill(storage, ref) {
     bytes: body.length,
   };
 }
-export async function saveTemplate(storage, user, b, receipt) {
+export async function saveTemplate(storage, user, b, receipt, hostedModel) {
   const before = (await readState(storage)).state;
   const priorReceipt = before.receipts.find((r) => r.id === receipt);
   if (priorReceipt) return { state: before, result: priorReceipt.result };
@@ -98,23 +99,19 @@ export async function saveTemplate(storage, user, b, receipt) {
       409,
     );
   const chief = id === "chief";
-  const harness = choice(
-    b.harness,
-    chief ? ["Hosted"] : templateHarnesses,
-    "harness",
-  );
+  const harness = choice(b.harness, templateHarnesses, "harness");
   const kind = choice(
     b.kind,
     chief ? ["chief"] : ["advice", "implementation"],
     "session type",
   );
-  const model = b.model || "";
+  const model = b.model ?? "";
   check(
     typeof model === "string" && (!model || modelId.test(model)),
-    "Enter a valid model identifier.",
+    "Choose an available model.",
   );
   const effort = choice(
-    b.effort || "default",
+    b.effort ?? "default",
     effortChoices[harness],
     "thinking effort",
   );
@@ -193,6 +190,10 @@ export async function saveTemplate(storage, user, b, receipt) {
         "Choose a linked provider for this harness.",
       );
     }
+    check(
+      templateOptions({ providers: s.providers, hostedModel }, template).valid,
+      "Choose a model, thinking effort and MCP servers available together on the selected provider.",
+    );
     s.agentTemplates = current
       ? roster.map((t) => (t.id === id ? template : t))
       : [...roster, template];
@@ -238,17 +239,58 @@ export async function templateInstructions(storage, t) {
   );
   return [t.systemPrompt, ...sections].join("\n\n");
 }
-export function hostedModel(ctx, t, fallback = hostedDefault) {
-  if (!t?.model) return ctx.hostedModel || fallback;
-  const valid = ctx.hostedModel
-    ? /^gemini-[a-z0-9.-]+$/
-    : /^@(cf|hf)\/[a-zA-Z0-9._/-]+$/;
+export function hostedModel(ctx, t) {
+  const catalog = hostedCatalog(ctx.hostedModel);
+  const row = t?.model ? catalog.find((r) => r.model === t.model) : catalog[0];
   check(
-    valid.test(t.model),
-    "The template model is unavailable on this hosted backend.",
+    row && row.efforts.includes(t?.effort || "default"),
+    "The template model or thinking effort is unavailable on this hosted backend.",
     422,
   );
-  return t.model;
+  return row;
+}
+export async function hostedInference(ctx, template, input) {
+  const { model, api } = hostedModel(ctx, template);
+  const effort = template?.effort !== "default" && template?.effort;
+  if (api === "responses") {
+    const result = await ctx.ai.run(model, {
+      input: [
+        {
+          role: "system",
+          content:
+            input.messages[0].content +
+            "\nReturn only JSON matching this schema: " +
+            JSON.stringify(input.response_format.json_schema),
+        },
+        input.messages[1],
+      ],
+      max_output_tokens: input.max_tokens + 8192,
+      response_format: input.response_format,
+      ...(effort && { reasoning: { effort } }),
+    });
+    return (
+      result.output
+        ?.find((item) => item.type === "message")
+        ?.content?.find((part) => part.type === "output_text")?.text ??
+      result.response
+    );
+  }
+  if (api === "chat") {
+    const result = await ctx.ai.run(model, {
+      messages: input.messages,
+      max_completion_tokens: input.max_tokens + 8192,
+      ...(effort && { reasoning_effort: effort }),
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          name: "bitbay",
+          schema: input.response_format.json_schema,
+        },
+      },
+    });
+    return result.choices?.[0]?.message?.content ?? result.response;
+  }
+  return (await ctx.ai.run(model, input)).response;
 }
 export function providerCatalog(b, harness) {
   const rows = b.models || [];
@@ -265,8 +307,8 @@ export function providerCatalog(b, harness) {
       );
       const efforts = names(
         r.efforts || ["default"],
-        /^(default|low|medium|high|xhigh|max|ultra)$/,
-        8,
+        /^(default|none|minimal|low|medium|high|xhigh|max|ultra)$/,
+        9,
         "model efforts",
       );
       return {
@@ -288,14 +330,23 @@ export function providerCatalog(b, harness) {
 export function canClaimTemplate(p, t) {
   if (!t) return true;
   return (
-    p.protocol >= 4 &&
+    p.harness === t.harness &&
+    p.protocol >= (t.kind === "chief" ? 5 : 4) &&
     (!t.providerId || t.providerId === p.id) &&
-    (!t.model ||
-      p.catalog?.models.some(
-        (row) =>
-          row.model === t.model &&
-          (t.effort === "default" || row.efforts.includes(t.effort)),
-      )) &&
+    (!t.model || p.catalog?.models.some((row) => supportsModel(row, t))) &&
     t.mcpServers.every((name) => p.catalog?.mcpServers.includes(name))
   );
+}
+export function providerRuntime(provider, template) {
+  const row = provider.catalog.models.find((m) =>
+    template.model ? supportsModel(m, template) : m.isDefault,
+  );
+  return {
+    provider: provider.name,
+    model: template.model || row?.model || "",
+    effort:
+      template.effort === "default"
+        ? row?.defaultEffort || "default"
+        : template.effort,
+  };
 }

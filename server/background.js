@@ -39,6 +39,7 @@ export async function performWork(env, storage, key, options = {}) {
     const j = work[i];
     if (["done", "failed"].includes(j.status)) return;
     if (j.notBefore > now) {
+      if (j.planner) return;
       const e = new Problem("Scheduled check is not due.", 409);
       e.retryAfter = Math.ceil((j.notBefore - now) / 1000);
       throw e;
@@ -87,8 +88,27 @@ export async function performWork(env, storage, key, options = {}) {
       ),
     ctx = { ...appContext(env), ...options };
   try {
-    if (j.kind === "chief") await runChief(ctx, storage, j, guard);
-    else if (j.kind === "session") await executeSession(ctx, storage, j, guard);
+    if (j.kind === "chief") {
+      const planner = await runChief(ctx, storage, j, guard);
+      if (planner) {
+        // Release the queue lease between model turns. The provider's finish
+        // wakes the same job, and the delayed delivery bounds offline waits.
+        await transact(storage, null, (s) => {
+          const w = byIdJob(s, key);
+          guard(w);
+          w.planner = planner;
+          w.status = "queued";
+          w.notBefore = Date.now() + 600000;
+          w.attempt = 0;
+          delete w.enqueued;
+          delete w.owner;
+          delete w.until;
+          return {};
+        });
+        return;
+      }
+    } else if (j.kind === "session")
+      await executeSession(ctx, storage, j, guard);
     else if (j.kind === "address") await handleAddress(ctx, storage, j, guard);
     else {
       const { state } = await readState(storage),
@@ -108,6 +128,8 @@ export async function performWork(env, storage, key, options = {}) {
       w.status = "done";
       delete w.owner;
       delete w.plans;
+      delete w.planner;
+      delete w.plannerResult;
       if (w.results)
         w.results = w.results.map((r) => ({
           ...r,
@@ -157,6 +179,10 @@ export async function performWork(env, storage, key, options = {}) {
         );
       }
       w.status = retry ? "queued" : "failed";
+      if (!retry) {
+        delete w.planner;
+        delete w.plannerResult;
+      }
       w.error = detail;
       delete w.owner;
       delete w.until;
@@ -174,7 +200,14 @@ export async function wake(env, storage, context, options = {}) {
   if (!jobs.length) return;
   if (env.WORK) {
     // Mark dispatches only after the broker has accepted them. A retry can safely deliver a duplicate.
+    const firstChief = new Set();
     const ready = jobs
+      .filter((w) => {
+        if (w.kind !== "chief") return true;
+        if (firstChief.has(w.channel)) return false;
+        firstChief.add(w.channel);
+        return true;
+      })
       .filter(
         (w) =>
           !w.enqueued || Math.max(w.enqueued, w.notBefore || 0) < now - 120000,
@@ -194,9 +227,11 @@ export async function wake(env, storage, context, options = {}) {
             : {}),
         })),
       );
-      const ids = new Set(ready.map((w) => w.key));
+      const scheduled = new Map(ready.map((w) => [w.key, w.notBefore]));
       await transact(storage, null, (s) => {
-        for (const w of s.work || []) if (ids.has(w.key)) w.enqueued = now;
+        for (const w of s.work || [])
+          if (scheduled.has(w.key) && scheduled.get(w.key) === w.notBefore)
+            w.enqueued = now;
         return {};
       });
     }

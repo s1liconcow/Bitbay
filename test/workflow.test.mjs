@@ -14,6 +14,7 @@ import { editAuth, randomToken, tokenHash } from "../server/auth-store.js";
 import { command, providerWork, credentials } from "../server/operations.js";
 import { transact, publicState, readState } from "../server/state.js";
 import { repoView } from "../server/git.js";
+import { templateOptions, starterTemplates } from "../public/templates.js";
 
 function bucket() {
   const objects = new Map();
@@ -2071,6 +2072,378 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.equal(await (await f.request("/relaydeck-provider.mjs")).text(), await (await f.request("/bitbay-provider.mjs")).text());
 });
 
+test("template choices require a single provider with the selected model, effort and tools", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const harness = "Codex CLI";
+  const link = async (name, effort) => {
+    const provider = await f.doCommand("provider.create", { name, harness });
+    await providerWork(f.storage, credentials(provider.token, "rdp"), "claim", {
+      protocol: 5,
+      models: [
+        { harness, model: "shared", efforts: [effort] },
+        { harness, model: name, efforts: ["minimal"] },
+      ],
+      mcpServers: [name],
+    });
+    return provider.id;
+  };
+  const first = await link("first", "high");
+  await link("second", "low");
+  const data = (await f.api("/api/state")).value.state;
+  const draft = { ...starterTemplates[1], model: "shared", effort: "high" };
+  const choices = templateOptions(data, draft);
+  assert.deepEqual(choices.models, ["shared", "first", "second"]);
+  assert.deepEqual(choices.efforts, ["default", "low", "high"]);
+  assert.deepEqual(choices.mcpServers, ["first"]);
+  const pinned = templateOptions(data, { ...draft, providerId: first });
+  assert.deepEqual(pinned.models, ["shared", "first"]);
+  assert.deepEqual(pinned.efforts, ["default", "high"]);
+  assert.deepEqual(templateOptions(data, { ...draft, model: "" }).efforts, [
+    "default",
+  ]);
+  for (const change of [
+    { model: "invented" },
+    { model: "", effort: "low" },
+    { providerId: first, model: "second", effort: "minimal" },
+    { providerId: first, effort: "low" },
+    { mcpServers: ["second"] },
+    { harness: "Hosted", model: "@cf/fake/model", effort: "default" },
+    { harness: "Hosted", model: "@cf/zai-org/glm-5.3", effort: "medium" },
+  ]) {
+    const result = await f.api("/api/command", {
+      ...draft,
+      ...change,
+      type: "template.save",
+      requestId: crypto.randomUUID(),
+    });
+    assert.equal(result.status, 400, JSON.stringify(change));
+  }
+  await f.doCommand("template.save", {
+    ...draft,
+    providerId: first,
+    mcpServers: ["first"],
+  });
+});
+
+test("hosted chief uses the selected Workers AI model, effort and output format", async (t) => {
+  const calls = [];
+  const f = await fixture({
+    AI: {
+      async run(model, input) {
+        calls.push({ model, input });
+        const text = JSON.stringify({ reply: "From " + model, actions: [] });
+        return model.includes("gpt-oss")
+          ? {
+              output: [
+                { type: "reasoning" },
+                { type: "message", content: [{ type: "output_text", text }] },
+              ],
+            }
+          : { choices: [{ message: { content: text } }] };
+      },
+    },
+  });
+  t.after(f.close);
+  for (const [model, effort] of [
+    ["@cf/openai/gpt-oss-120b", "high"],
+    ["@cf/zai-org/glm-5.3", "max"],
+  ]) {
+    const chief = (await f.api("/api/state")).value.state.agentTemplates[0];
+    await f.doCommand("template.save", { ...chief, model, effort });
+    const root = await f.doCommand("message.post", {
+      channel: "engineering",
+      body: "@chief What is next?",
+    });
+    const reply = (await readState(f.storage)).state.messages.find(
+      (m) => m.parent === root.id,
+    );
+    assert.equal(reply.body, "From " + model);
+    const call = calls.shift();
+    assert.equal(call.model, model);
+    if (model.includes("gpt-oss")) {
+      assert.equal(call.input.reasoning.effort, effort);
+      assert.ok(call.input.input[0].content.includes(chief.systemPrompt));
+      assert.equal(
+        JSON.parse(call.input.input[1].content).channel,
+        "engineering",
+      );
+    } else {
+      assert.equal(call.input.reasoning_effort, effort);
+      assert.ok(
+        call.input.response_format.json_schema.schema.properties.actions,
+      );
+    }
+  }
+  const vertex = await fixture({ HOSTED_MODEL: "gemini-example" });
+  t.after(vertex.close);
+  const data = (await vertex.api("/api/state")).value.state;
+  assert.deepEqual(templateOptions(data, starterTemplates[0]).models, [
+    "gemini-example",
+  ]);
+  const invalid = await vertex.api("/api/command", {
+    ...starterTemplates[0],
+    type: "template.save",
+    requestId: crypto.randomUUID(),
+    model: "gemini-invented",
+  });
+  assert.equal(invalid.status, 400);
+  await vertex.doCommand("template.save", {
+    ...starterTemplates[0],
+    model: "gemini-example",
+  });
+});
+
+test("a linked chief plans multiple turns without Git access, preserves its revision and rechecks permissions", async (t) => {
+  let hosted = 0;
+  const f = await fixture({
+    AI: {
+      async run() {
+        hosted++;
+        throw Error("Unexpected hosted inference");
+      },
+    },
+  });
+  t.after(f.close);
+  const harness = "Codex CLI";
+  const p = await f.doCommand("provider.create", { name: "Planner", harness });
+  const other = await f.doCommand("provider.create", {
+    name: "Other",
+    harness,
+  });
+  const caps = {
+    protocol: 5,
+    models: [{ harness, model: "test-model", efforts: ["xhigh"] }],
+  };
+  const api = (action, body, provider = p) =>
+    f.api("/api/provider/" + action, body, {
+      Authorization: "Bearer " + provider.token,
+    });
+  await api("claim", caps);
+  const draft = {
+    ...starterTemplates[0],
+    harness,
+    providerId: p.id,
+    model: "test-model",
+    effort: "xhigh",
+  };
+  await f.doCommand("template.save", draft);
+  const ask = () =>
+    f.doCommand("message.post", {
+      channel: "engineering",
+      body: "@chief Check workspace activity",
+    });
+  const root = await ask();
+  const claim = async () => (await api("claim", caps)).value.job;
+  assert.equal((await api("claim", caps, other)).value.job, null);
+  assert.equal((await api("claim", { ...caps, protocol: 4 })).value.job, null);
+  assert.equal((await api("claim", { ...caps, models: [] })).value.job, null);
+  const job = await claim();
+  assert.equal(job.id, "chief-" + root.id);
+  assert.equal(job.role, "chief");
+  assert.ok(!job.gitToken && !job.repo);
+  assert.ok(job.systemInstructions.includes(draft.systemPrompt));
+  assert.equal(
+    JSON.parse(job.prompt).request,
+    "@chief Check workspace activity",
+  );
+  assert.equal(await claim(), null);
+  const lease = { run: job.id, lease: job.lease };
+  assert.equal((await api("heartbeat", lease)).status, 200);
+  const state = async () => (await f.api("/api/state")).value.state;
+  const session = (await state()).chiefSessions[0];
+  assert.equal(session.status, "Running");
+  assert.equal(session.harness, harness);
+  assert.deepEqual(session.runtime, {
+    provider: "Planner",
+    model: draft.model,
+    effort: "xhigh",
+  });
+  assert.ok(!JSON.stringify(session).includes(job.lease));
+  await f.doCommand("template.save", {
+    ...draft,
+    revision: 2,
+    systemPrompt: "New prompt",
+  });
+  const request = {
+    ...lease,
+    answer: JSON.stringify({
+      actions: [{ type: "workspace.activity", args: {} }],
+      reply: "",
+    }),
+  };
+  assert.equal((await api("finish", request, other)).status, 409);
+  assert.equal((await api("finish", request)).status, 200);
+  const next = await claim();
+  assert.equal(next.template.revision, 2);
+  assert.equal(
+    JSON.parse(next.prompt).previousResults[0].type,
+    "workspace.activity",
+  );
+  assert.notEqual(next.lease, job.lease);
+  assert.equal((await api("finish", request)).status, 200);
+  const finish = {
+    run: next.id,
+    lease: next.lease,
+    answer: JSON.stringify({ actions: [], reply: "Local answer" }),
+  };
+  assert.equal((await api("finish", finish)).status, 200);
+  assert.equal((await api("finish", finish)).status, 200);
+  const done = await state();
+  assert.equal(done.chiefSessions[0].status, "Completed");
+  assert.deepEqual(
+    done.messages.filter((m) => m.parent === root.id).map((m) => m.body),
+    ["Local answer"],
+  );
+  await ask();
+  const last = await claim();
+  assert.equal(last.template.revision, 3);
+  await editAuth({ storage: f.root }, (s) => {
+    s.memberships.find((m) => m.workspaceId === f.tenant).role = "viewer";
+    return {};
+  });
+  await api("finish", {
+    run: last.id,
+    lease: last.lease,
+    answer: JSON.stringify({
+      actions: [{ type: "channel.create", args: { name: "unauthorized" } }],
+      reply: "",
+    }),
+  });
+  const final = await state();
+  assert.equal(final.chiefSessions[0].status, "Failed");
+  assert.ok(!final.channels.some((c) => c.name === "unauthorized"));
+  assert.equal(hosted, 0);
+});
+
+test("a local chief rejects expired leases, times out and releases the next channel request", async (t) => {
+  const jobs = [];
+  const env = {
+    WORK: {
+      async sendBatch(batch) {
+        jobs.push(...batch);
+      },
+    },
+  };
+  const f = await fixture(env);
+  t.after(f.close);
+  const { performWork, wake } = await import("../server/background.js");
+  const perform = (key) =>
+    performWork(env, f.storage, key, { storage: f.root, origin: f.origin });
+  const harness = "Claude Code";
+  const p = await f.doCommand("provider.create", { name: "Remote", harness });
+  const cred = credentials(p.token, "rdp");
+  const claim = () => providerWork(f.storage, cred, "claim", { protocol: 5 });
+  await claim();
+  await f.doCommand("template.save", { ...starterTemplates[0], harness });
+  const ask = (body) =>
+    f.doCommand("message.post", { channel: "engineering", body });
+  const first = await ask("@chief Summarize changes");
+  const key = "chief-" + first.id;
+  assert.equal(jobs.shift().body.key, key);
+  await perform(key);
+  await wake(env, f.storage);
+  const timeout = jobs.shift();
+  assert.equal(timeout.body.key, key);
+  assert.ok(timeout.delaySeconds > 0);
+  const second = await ask("/brief");
+  assert.equal(jobs.length, 0);
+  const { job } = await claim();
+  await transact(f.storage, null, (s) => {
+    s.work.find((w) => w.key === key).planner.expires = 0;
+    return {};
+  });
+  const fresh = (await claim()).job;
+  assert.notEqual(fresh.lease, job.lease);
+  await assert.rejects(
+    providerWork(f.storage, cred, "finish", {
+      run: key,
+      lease: job.lease,
+      answer: '{"actions":[]}',
+    }),
+    /expired/,
+  );
+  await transact(f.storage, null, (s) => {
+    s.work.find((w) => w.key === key).notBefore = Date.now() - 1;
+    return {};
+  });
+  await perform(key);
+  await wake(env, f.storage);
+  assert.equal(jobs.shift().body.key, "chief-" + second.id);
+  await perform("chief-" + second.id);
+  const { state } = await readState(f.storage);
+  assert.match(
+    state.messages.find((m) => m.parent === first.id).body,
+    /timed out/,
+  );
+  assert.ok(state.messages.some((m) => m.parent === second.id && m.chief));
+  assert.ok(!state.work.some((w) => w.planner));
+});
+
+test("the downloadable provider runs an Ollama chief without a repository", async (t) => {
+  const calls = [];
+  const ollama = await server(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    calls.push(JSON.parse(raw));
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        response: JSON.stringify({ reply: "Plan ready", actions: [] }),
+      }),
+    );
+  });
+  t.after(ollama.close);
+  const f = await fixture();
+  t.after(f.close);
+  const harness = "Ollama",
+    model = "planner:8b";
+  const p = await f.doCommand("provider.create", {
+    name: "Local Ollama",
+    harness,
+  });
+  const models = [{ harness, model, efforts: ["high"] }];
+  await providerWork(f.storage, credentials(p.token, "rdp"), "claim", {
+    protocol: 5,
+    models,
+  });
+  await f.doCommand("template.save", {
+    ...starterTemplates[0],
+    harness,
+    providerId: p.id,
+    model,
+    effort: "high",
+  });
+  const root = await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@chief Summarize the channel",
+  });
+  const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+    env: {
+      ...process.env,
+      BITBAY_URL: f.origin,
+      BITBAY_TOKEN: p.token,
+      BITBAY_CAPABILITIES: JSON.stringify(models),
+      OLLAMA_HOST: ollama.origin,
+    },
+    stdio: "ignore",
+  });
+  t.after(() => child.kill());
+  let reply;
+  for (let i = 0; i < 100 && !reply; i++) {
+    await delay(40);
+    reply = (await readState(f.storage)).state.messages.find(
+      (m) => m.parent === root.id,
+    );
+  }
+  assert.equal(reply?.body, "Plan ready");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model, model);
+  assert.equal(calls[0].think, "high");
+  assert.equal(calls[0].format, "json");
+  assert.ok(calls[0].system.includes(starterTemplates[0].systemPrompt));
+});
+
 test("Git skills pin to an immutable commit and template claims enforce provider, model, effort and MCP", async (t) => {
   const f = await fixture();
   t.after(f.close);
@@ -2097,6 +2470,14 @@ test("Git skills pin to an immutable commit and template claims enforce provider
     name: "Other laptop",
     harness: "Claude Code",
   });
+  const caps = {
+    protocol: 4,
+    mcpServers: ["design-kit"],
+    models: [{ harness: "Claude Code", model: "sonnet", efforts: ["high"] }],
+  };
+  const claim = (provider, args) =>
+    providerWork(f.storage, credentials(provider.token, "rdp"), "claim", args);
+  await claim(p, caps);
   const draft = {
     ...roster.find((t) => t.id === "design"),
     providerId: p.id,
@@ -2159,13 +2540,6 @@ test("Git skills pin to an immutable commit and template claims enforce provider
     systemPrompt: "Later system prompt",
     skills: [{ ...design.skills[0], commit: "main" }],
   });
-  const caps = {
-    protocol: 4,
-    mcpServers: ["design-kit"],
-    models: [{ harness: "Claude Code", model: "sonnet", efforts: ["high"] }],
-  };
-  const claim = (provider, args) =>
-    providerWork(f.storage, credentials(provider.token, "rdp"), "claim", args);
   for (const [provider, args] of [
     [other, caps],
     [p, { ...caps, protocol: 3 }],
@@ -2453,6 +2827,11 @@ test(
       const provider = await f.doCommand("provider.create", {
         name: bin + " workstation",
         harness,
+      });
+      await providerWork(f.storage, credentials(provider.token, "rdp"), "claim", {
+        protocol: 5,
+        models: [{ harness, model: "fixture-model", efforts: ["high"] }],
+        mcpServers: bin === "agy" ? [] : ["design"],
       });
       const template = await f.doCommand("template.save", {
         name: bin + " design",

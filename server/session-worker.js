@@ -1,4 +1,8 @@
-import { templateInstructions, hostedModel } from "./templates.js";
+import {
+  templateInstructions,
+  hostedModel,
+  hostedInference,
+} from "./templates.js";
 import { requiredFiles, missingFiles } from "./requirements.js";
 import { captureCandidate, reviewEvidence } from "./visual-review.js";
 import { byIdJob } from "./chief.js";
@@ -17,7 +21,6 @@ import {
 } from "./delivery.js";
 import { packageRelease, putEvidence, sampleImpact } from "./evidence.js";
 import { agentName } from "../public/team.js";
-const model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const type = { type: "string" },
   array = (items) => ({ type: "array", items }),
   object = (properties) => ({
@@ -48,7 +51,7 @@ async function inference(
     "Hosted inference is unavailable. Link a local provider for implementation or enable Workers AI.",
     503,
   );
-  const response = await ctx.ai.run(hostedModel(ctx, template, model), {
+  let out = await hostedInference(ctx, template, {
     messages: [
       {
         role: "system",
@@ -60,7 +63,6 @@ async function inference(
     max_tokens: tokens,
     response_format: { type: "json_schema", json_schema: schema },
   });
-  let out = response.response;
   try {
     if (typeof out === "string") out = JSON.parse(out);
   } catch {
@@ -125,8 +127,8 @@ export async function executeSession(ctx, storage, job, guard) {
     if (r.template)
       r.runtime = {
         provider: ctx.hostedModel ? "Vertex AI" : "Cloudflare Workers AI",
-        model: hostedModel(ctx, r.template),
-        effort: "default",
+        model: hostedModel(ctx, r.template).model,
+        effort: r.template.effort,
       };
     r.base ||= repo.refs.main;
     r.start ||= r.base;

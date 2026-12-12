@@ -15,7 +15,11 @@ Use **Sign up** for a private workspace with verified email, passkeys, invitatio
 
 ## Agent templates
 
-Open **Agent templates** to inspect the workspace roster. Bitbay starts with the Chief of Staff, Software engineer, Design reviewer and Prototyper. Workspace admins can edit a template or duplicate one for a new specialty. Set its system prompt, session type, harness, model and thinking effort. A local template can target a named linked machine or any compatible provider. The channel chief runs on the workspace’s hosted AI and uses the chief template’s prompt, model and skills.
+Open **Agent templates** to inspect the workspace roster. Bitbay starts with the Chief of Staff, Software engineer, Design reviewer and Prototyper. Workspace admins can edit a template or duplicate one for a new specialty. Choose a harness and a linked provider to see its models and thinking efforts. **Any compatible machine** combines the available choices. A single machine must support the selected model, effort and MCP servers together. **Provider default** lets the provider choose. If a saved selection becomes unavailable, choose a replacement before saving.
+
+To run the Chief of Staff locally, open **Chief of Staff → Edit template**, select a harness and a trusted machine, then save. Download and restart the latest provider (protocol 5) first. The machine receives the channel request, relevant history, workspace context, prompt and pinned skills. It proposes actions without receiving a Git credential. Bitbay validates the plan, checks the requester's current permissions and replies in the original thread. Each planning turn waits up to ten minutes for the linked provider. Bitbay never falls back to hosted inference for a local chief. Built-in commands such as `/brief` still run directly.
+
+**Hosted** remains the initial setting. Cloudflare workspaces can select structured-output models including GPT-OSS 120B, GLM-5.3 and DeepSeek V4.1 Flash. Vertex AI deployments offer the configured workspace model.
 
 Workspaces upgraded from the previous Bitbay recover their saved role names, prompts, harnesses and pinned model settings. Previously automatic selections follow the paired provider’s defaults. Additional custom roles start as consultations. A previously local chief is also available as a worker template.
 
@@ -49,7 +53,7 @@ The provider polls outbound, clones the assigned repository and pushes to an att
 
 Redownload and restart the provider for template support. The provider discovers its installed harness’s models and supported effort levels. Ollama discovers installed models on loopback and advertises the default effort. Configure a supported effort explicitly in `BITBAY_CAPABILITIES` to expose it. Sessions with pinned settings wait for a matching provider.
 
-For MCP tools, set `BITBAY_MCP_CONFIG` to a machine-local file with entries such as the following, and enter `design-kit` in the template’s **MCP servers** field. Install the server on that machine first. Both native adapters support stdio and HTTP servers. Keep credentials in the local file or the provider’s environment. Bitbay stores server aliases in the workspace.
+For MCP tools, set `BITBAY_MCP_CONFIG` to a machine-local file with entries such as the following, and select `design-kit` under **MCP servers** in the template. Install the server on that machine first. Both native adapters support stdio and HTTP servers. Keep credentials in the local file or the provider’s environment. Bitbay stores server aliases in the workspace.
 
 ```json
 {

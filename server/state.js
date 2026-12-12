@@ -118,10 +118,14 @@ export function publicState(s, user, people = [], hostedModel) {
         channel: w.channel,
         thread: w.thread,
         message: w.message,
-        harness: "Hosted AI",
+        harness:
+          !w.template || w.template.harness === "Hosted"
+            ? "Hosted AI"
+            : w.template.harness,
+        runtime: w.runtime,
         template: w.template,
         status: {
-          queued: "Queued",
+          queued: w.planner?.expires > Date.now() ? "Running" : "Queued",
           working: "Running",
           done: "Completed",
           failed: "Failed",
@@ -139,6 +143,19 @@ export function publicState(s, user, people = [], hostedModel) {
         summary: w.error || s.messages.find((m) => m.jobKey === w.key)?.body,
         log: [
           { at: w.at, text: "Received a channel request." },
+          ...(w.planner
+            ? [
+                {
+                  at: w.planner.claimed || w.at,
+                  text:
+                    w.planner.expires > Date.now()
+                      ? "Planning on " + w.runtime.provider + "."
+                      : "Waiting for a compatible " +
+                        w.template.harness +
+                        " provider.",
+                },
+              ]
+            : []),
           ...(w.results || []).map((r) => ({
             at: w.at,
             text: r.type + (r.value?.id ? " · " + r.value.id : ""),

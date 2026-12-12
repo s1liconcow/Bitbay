@@ -1,4 +1,3 @@
-import { hostedModel } from "./templates.js";
 import { appendTrace, readTrace, traceEnabled } from "./run-trace.js";
 import {
   providerArtifact,
@@ -167,7 +166,7 @@ async function main(request, env, execution) {
         await providerArtifact(tenant, c, request, url, verifyProviderSession),
         201,
       );
-    const body = await bodyOf(request, action === "claim" ? 65536 : 24000);
+    const body = await bodyOf(request, ["claim", "finish"].includes(action) ? 65536 : 24000);
     if (action === "trace")
       return jsonResponse(await appendTrace(env, tenant, c, body));
     if (action === "claim")
@@ -175,7 +174,8 @@ async function main(request, env, execution) {
     const result = await providerWork(tenant, c, action, body);
     const update = async () => {
       if (action === "finish") await wake(env, tenant, execution);
-      if (action !== "claim" || result.job) await signal(env, tenant);
+      if (action !== "claim" || result.job || result.catalogChanged)
+        await signal(env, tenant);
     };
     if (execution) execution.waitUntil(update());
     else await update();
@@ -334,8 +334,6 @@ async function main(request, env, execution) {
           429,
         );
       }
-      if (payload.type === "template.save" && payload.harness === "Hosted")
-        hostedModel({ hostedModel: env.HOSTED_MODEL }, payload);
       const v =
         typeof payload.type === "string" &&
         payload.type.startsWith("integration.")
@@ -345,7 +343,7 @@ async function main(request, env, execution) {
               current.user,
               payload,
             )
-          : await command(current.storage, current.user, payload, people);
+          : await command(current.storage, current.user, payload, people, null, env.HOSTED_MODEL);
       if ((v.state.work || []).some((w) => w.status === "queued"))
         await wake(env, current.storage, execution, { origin });
       if (payload.type !== "channel.read") {
