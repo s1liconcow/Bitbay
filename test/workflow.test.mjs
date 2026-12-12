@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
@@ -4063,4 +4063,160 @@ test("trace catch-up makes progress with many live runs and preserves checkout b
   assert.equal(tail.entries.length, 36);
   assert.equal(tail.next, null);
   assert.ok(tail.entries.every(e => e.kind === "trace" && e.text.startsWith("café")));
+});
+
+// Only the HTTP boundary is substituted. Git advertises refs, compresses real
+// packs and enforces compare-and-swap with its normal stateless RPC commands.
+async function gitHubFixture(t) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bitbay-github-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (args, input) => execFileSync("git", ["-C", dir, ...args], { input, stdio: ["pipe", "pipe", "pipe"] });
+  git(["init", "--bare", "--initial-branch=trunk"]);
+  git(["config", "user.name", "GitHub author"]);
+  git(["config", "user.email", "author@example.test"]);
+  const calls = [];
+  const remote = {
+    calls, git,
+    async githubFetch(url, options) {
+      const { method, headers, body, redirect } = options;
+      const service = new URL(url).searchParams.get("service") || url.split("/").at(-1);
+      const advertise = method === "GET";
+      assert.equal(redirect, "manual");
+      assert.equal(url, "https://github.com/example/site.git/" + (advertise ? "info/refs?service=" : "") + service);
+      assert.match(service, /^git-(upload|receive)-pack$/);
+      calls.push({ service, method, auth: headers.Authorization });
+      if (remote.respond) return remote.respond();
+      const banner = "# service=" + service + "\n";
+      const data = git([service.slice(4), "--stateless-rpc", ...(advertise ? ["--advertise-refs"] : []), "."], body);
+      const result = advertise ? Buffer.concat([
+        Buffer.from((banner.length + 4).toString(16).padStart(4, "0") + banner + "0000"), data,
+      ]) : data;
+      return new Response(result, { headers: { "Content-Type": "application/x-" + service + (advertise ? "-advertisement" : "-result") } });
+    },
+    commit(text, parent) {
+      const hash = (args, input) => git(args, input).toString().trim();
+      const blob = hash(["hash-object", "-w", "--stdin"], text);
+      const binary = hash(["hash-object", "-w", "--stdin"], Buffer.from([0, 1, 0, 255]));
+      const tree = hash(["mktree"], "100755 blob " + blob + "\trun.sh\n100644 blob " + binary + "\tphoto.bin\n");
+      const head = hash(["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", text.slice(0, 100)]);
+      git(["update-ref", "refs/heads/trunk", head]);
+      return head;
+    },
+  };
+  const app = await fixture({ githubFetch: remote.githubFetch });
+  t.after(app.close);
+  return { ...app, remote };
+}
+
+test("GitHub imports and round trips exact Git history, rejects divergence and keeps credentials private", async t => {
+  const f = await gitHubFixture(t);
+  const first = f.remote.commit("hello");
+  const token = "github_pat_synthetic_example";
+  const link = await f.doCommand("integration.connect", {
+    kind: "github", remote: "https://github.com/example/site.git", name: "my-site", token,
+  });
+  assert.equal(link.head, first);
+  const repo = link.repo, id = link.id;
+  const raw = (await readState(f.storage)).state;
+  assert.ok(raw.integrations[0].secret);
+  assert.ok(!JSON.stringify(raw).includes(token));
+  const view = (await f.api("/api/state")).value.state;
+  assert.equal(view.integrations[0].branch, "trunk");
+  assert.equal(view.integrations[0].secret, undefined);
+  assert.equal(view.integrations[0].hasToken, true);
+  assert.equal((await repoView(f.storage, repo, "main", "photo.bin")).content, null);
+  const { head } = await f.doCommand("git.edit", {
+    repo, base: first, path: "run.sh", content: "#!/bin/sh\n", message: "Change script",
+  });
+  const push = { id, head, requestId: crypto.randomUUID() };
+  assert.equal((await f.doCommand("integration.githubPush", push)).changed, true);
+  const count = f.remote.calls.length;
+  assert.ok(f.remote.calls.every(c => c.auth === "Basic " + Buffer.from("x-access-token:" + token).toString("base64")));
+  assert.equal((await f.doCommand("integration.githubPush", push)).head, head);
+  assert.equal(f.remote.calls.length, count);
+  assert.equal(f.remote.git(["rev-parse", "trunk"]).toString().trim(), head);
+  assert.match(f.remote.git(["ls-tree", "trunk", "run.sh"]).toString(), /^100755/);
+  assert.deepEqual(f.remote.git(["show", "trunk:photo.bin"]), Buffer.from([0, 1, 0, 255]));
+  f.remote.git(["fsck", "--full"]);
+  const next = f.remote.commit("from GitHub", head);
+  assert.equal((await f.doCommand("integration.githubPull", { id, head })).head, next);
+  assert.equal((await repoView(f.storage, repo, "main", "run.sh")).content, "from GitHub");
+  assert.equal((await f.doCommand("integration.githubPull", { id, head: next })).changed, false);
+  const local = await f.doCommand("git.edit", {
+    repo, base: next, path: "file", content: "x", message: "Bitbay commit",
+  });
+  const other = f.remote.commit("concurrent", next);
+  for (const type of ["integration.githubPush", "integration.githubPull"]) {
+    const conflict = await f.api("/api/command", { type, id, head: local.head, requestId: crypto.randomUUID() });
+    assert.equal(conflict.status, 409, conflict.value.error);
+    assert.match(conflict.value.error, /overwrite/);
+  }
+  assert.equal((await repoView(f.storage, repo, "main")).head, local.head);
+  assert.equal(f.remote.git(["rev-parse", "trunk"]).toString().trim(), other);
+  await f.doCommand("integration.disconnect", { id });
+  assert.equal((await readState(f.storage)).state.integrations.length, 0);
+  assert.equal((await repoView(f.storage, repo, "main")).head, local.head);
+});
+
+test("GitHub link can publish to an empty remote, blocks anonymous pushes and respects the selected branch", async t => {
+  const f = await gitHubFixture(t);
+  const repo = (await f.doCommand("repo.create", { name: "website" })).id;
+  const { id } = await f.doCommand("integration.connect", {
+    kind: "github", repo, remote: "example/site", branch: "exports/site",
+  });
+  assert.equal(f.remote.calls.length, 1);
+  assert.equal(f.remote.calls[0].auth, undefined);
+  const { head } = await repoView(f.storage, repo, "main");
+  const act = type => f.api("/api/command", { type, id, head, requestId: crypto.randomUUID() });
+  assert.equal((await act("integration.githubPush")).status, 403);
+  assert.equal((await act("integration.githubPull")).status, 404);
+  await f.doCommand("integration.githubToken", { id, token: "github_pat_publish_fixture" });
+  assert.equal((await f.doCommand("integration.githubPush", { id, head })).changed, true);
+  assert.equal(f.remote.git(["rev-parse", "exports/site"]).toString().trim(), head);
+  assert.equal((await f.doCommand("integration.githubPush", { id, head })).changed, false);
+  assert.equal(f.remote.calls.filter(c => c.method === "POST").length, 1);
+});
+
+test("GitHub checks admin access, host, refs and credentials before publishing any import", async t => {
+  const f = await gitHubFixture(t);
+  const connect = (fields, headers) => f.api("/api/command", {
+    type: "integration.connect", kind: "github", remote: "example/site", name: "project",
+    requestId: crypto.randomUUID(), ...fields,
+  }, headers);
+  for (const remote of ["https://github.com@other.test/x/y", "git://example/site", "owner/..", "a/b?auth=x", "x/y/z"])
+    assert.equal((await connect({ remote })).status, 400);
+  assert.equal((await connect({}, { Cookie: "" })).status, 403);
+  assert.equal(f.remote.calls.length, 0);
+  assert.equal((await connect({ branch: "bad\nref" })).status, 400);
+  assert.equal((await connect({})).status, 404);
+  for (const status of [302, 401, 403, 404, 500]) {
+    f.remote.respond = () => new Response("private diagnostic", { status });
+    const res = await connect({ token: "github_pat_example_secret" });
+    assert.ok(res.status >= 400);
+    assert.doesNotMatch(JSON.stringify(res.value), /private diagnostic|example_secret/);
+  }
+  assert.ok(!(await readState(f.storage)).state.repos.some(r => r.id === "project"));
+  const count = f.remote.calls.length;
+  for (const role of ["operator", "viewer"]) {
+    await editAuth({ storage: f.root }, s => { s.memberships[0].role = role; });
+    assert.equal((await connect({})).status, 403);
+    for (const type of ["integration.githubPush", "integration.githubPull", "integration.githubToken"])
+      assert.equal((await f.api("/api/command", { type, requestId: crypto.randomUUID() })).status, 403);
+  }
+  assert.equal(f.remote.calls.length, count);
+});
+
+test("GitHub accepts compact revisions within the expanded history limit and leaves oversized pulls unpublished", async t => {
+  const f = await gitHubFixture(t);
+  let head;
+  const addRevision = n => f.remote.commit(String(n).repeat(3 * 1024 * 1024), head);
+  for (let i = 0; i < 3; i++) head = addRevision(i);
+  const first = await f.doCommand("integration.connect", { kind: "github", name: "history", remote: "example/site" });
+  assert.equal(first.head, head);
+  for (let i = 3; i < 6; i++) head = addRevision(i);
+  const pull = await f.api("/api/command", {
+    type: "integration.githubPull", id: first.id, head: first.head, requestId: crypto.randomUUID(),
+  });
+  assert.equal(pull.status, 413, pull.value.error);
+  assert.equal((await repoView(f.storage, first.repo, "main")).head, first.head);
 });

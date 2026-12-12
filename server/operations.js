@@ -54,6 +54,25 @@ const slug = (value) => {
   );
   return s;
 };
+export function newRepoName(s, value) {
+  const name = slug(value);
+  check(!s.repos.some((r) => r.id === name), "Repository already exists.", 409);
+  check(projectRepos(s).length < 40, "Repository limit reached.");
+  return name;
+}
+export function createRepository(s, value, description, created, refs = {}) {
+  const name = newRepoName(s, value);
+  s.repos.splice(projectRepos(s).length, 0, {
+    id: name,
+    name,
+    description: String(description || "").slice(0, 200),
+    refs,
+    keys: [],
+    created,
+  });
+  resumeWaiting(s, name);
+  return name;
+}
 export const activeLease = (run, at = Date.now()) =>
   run.status === "Running" && run.expires > at;
 export async function command(
@@ -383,23 +402,7 @@ export async function command(
           return { id: i.id };
         }
         case "repo.create": {
-          const name = slug(b.name);
-          check(
-            !s.repos.some((r) => r.id === name),
-            "Repository already exists.",
-            409,
-          );
-          const projects = projectRepos(s);
-          check(projects.length < 40, "Repository limit reached.");
-          s.repos.splice(projects.length, 0, {
-            id: name,
-            name,
-            description: String(b.description || "").slice(0, 200),
-            refs: {},
-            keys: [],
-            created: now,
-          });
-          resumeWaiting(s, name);
+          const name = createRepository(s, b.name, b.description, now);
           event(s, "git", user.name, "created a repository", name, name, name);
           return { id: name };
         }

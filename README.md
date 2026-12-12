@@ -119,13 +119,25 @@ For MCP tools, set `BITBAY_MCP_CONFIG` to a machine-local file with entries such
 }
 ```
 
+## GitHub
+
+In a private workspace, an owner or admin can open **Integrations → Connect GitHub**. Enter `owner/repository` or the GitHub.com HTTPS URL. Leave the branch blank to use GitHub’s default branch, with `main` as the fallback for an empty repository.
+
+- **Import repository** brings that branch and its history into a new Bitbay repository on `main`. All workspace members can read it.
+- **Link repository** connects an existing Bitbay branch without transferring commits. To publish a project for the first time, create an empty repository on GitHub or choose a new GitHub branch.
+- Open **Sync with GitHub** on the linked branch to **Pull from GitHub** or **Push to GitHub**. Confirm the commit and destination before pushing. **Disconnect** removes the connection and its stored credential while keeping both repositories.
+
+Public pulls work without a token. For private repositories or pushes, create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) scoped to the repository. Grant **Contents** read access for pulls or read and write for pushes. GitHub may require **Workflows** permission for workflow changes. Workspace admins can use the saved token on this connection and replace it when it expires.
+
+Sync is manual and fast-forward only. If both sides changed, merge them with a Git client, push the merge to one side and sync again. Each link covers one branch pair. Other branches, tags, Git LFS data and submodule repositories stay separate. Agent review branches are reserved. Bitbay supports up to 1,200 Git objects and 16 MiB of expanded history per branch, with an 8 MiB limit per GitHub pack and per object.
+
 ## Slack and Linear
 
 Chat, threads, mentions, attachments, reactions and the issue board share the same workspace. To connect external services, open **Integrations** in a private workspace. Slack supports signed events, linked channels and native mentions. Linear’s signed issue webhooks update linked work. Each integration has its own tenant-scoped URL. Keep the signing and API credentials private.
 
 ## Where data lives
 
-On Cloudflare, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for Slack and Linear are encrypted with the installation’s auth secret. The workspace Durable Object delivers live updates and stores shared agent memory in SQLite. Cloudflare Queues dispatch background work.
+On Cloudflare, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for GitHub, Slack and Linear are encrypted with the installation’s auth secret. The workspace Durable Object delivers live updates and stores shared agent memory in SQLite. Cloudflare Queues dispatch background work.
 
 The GCP deployment also uses R2 for Git. Its append proxy acknowledges streamed provider logs on a separately mounted Persistent Disk and archives them to a dedicated R2 prefix. In full mode, celld hosts live rooms on a private VM using a dedicated GCS bucket. The web app and task worker run on Cloud Run. [Storage and deployment details](deploy/gcp/README.md)
 

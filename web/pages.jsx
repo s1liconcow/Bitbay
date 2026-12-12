@@ -186,13 +186,15 @@ export function Repos({ data, go }) {
     </div>
   );
 }
-export function Repository({ data, id, api, open, editable, user }) {
-  const [branch, B] = useState("main"),
+export function Repository({ data, id, api, open, editable, user, initialBranch }) {
+  const [branch, B] = useState(initialBranch || "main"),
     [path, P] = useState(""),
     [tab, T] = useState("files"),
     [v, V] = useState(null),
     [error, E] = useState("");
   const rev = data.repos.find((r) => r.id === id)?.refs?.[branch];
+  const github = data.integrations?.find(c =>
+    c.kind === "github" && c.repo === id && c.localBranch === branch);
   useEffect(() => {
     let ignore = false;
     E("");
@@ -230,6 +232,13 @@ export function Repository({ data, id, api, open, editable, user }) {
           </select>
         </div>
         <div class="inline-actions">
+          {!branch.startsWith("runs/") && (github || ["admin", "owner"].includes(user?.role)) && (
+            <Button icon="github" onClick={() => github
+              ? open("githubSync", github.id)
+              : open("github", id, { branch })}>
+              {github ? "Sync with GitHub" : "Connect GitHub"}
+            </Button>
+          )}
           {["admin", "owner"].includes(user?.role) && (
             <Button icon="cloud" onClick={() => open("releaseSettings", id)}>
               Release target
@@ -257,7 +266,10 @@ export function Repository({ data, id, api, open, editable, user }) {
         </button>
       </div>
       {error ? (
-        <p class="form-error padded">{error}</p>
+        <div class="padded">
+          <p class="form-error">{error}</p>
+          {path && <Button onClick={() => P("")}>Back to files</Button>}
+        </div>
       ) : !v ? (
         <p class="subtle padded">Loading repository…</p>
       ) : tab === "commits" ? (
@@ -413,6 +425,17 @@ export function Integrations({ data, open, user }) {
   return (
     <>
       <div class="cards">
+        <section class="panel integration-card">
+          <span class="event-icon mint"><I n="github" size={21} /></span>
+          <h2>GitHub</h2>
+          <p>
+            Import a repository or link an existing branch. Pull commits from
+            GitHub and push Bitbay changes when you’re ready.
+          </p>
+          {admin && (
+            <Button icon="link" onClick={() => open("github")}>Connect GitHub</Button>
+          )}
+        </section>
         {["slack", "linear"].map((kind) => (
           <section class="panel integration-card">
             <span
@@ -440,15 +463,19 @@ export function Integrations({ data, open, user }) {
             <h2>Connected sources</h2>
           </header>
           {data.integrations.map((c) => (
-            <button class="commit-row" onClick={() => open("connected", c.id)}>
-              <I n="link" />
+            <button class="commit-row" onClick={() => open(c.kind === "github" ? "githubSync" : "connected", c.id)}>
+              <I n={c.kind === "github" ? "github" : "link"} />
               <div class="grow">
                 <strong>
                   {c.name}
+                  {c.kind === "github" && " · " + c.remote + " ↔ " + c.repo}
                   {c.channel ? " → #" + c.channel : ""}
                 </strong>
                 <small>
-                  {c.lastEvent
+                  {c.kind === "github"
+                    ? c.branch + " ↔ " + c.localBranch + " · " +
+                      (c.lastEvent ? "Last sync " + ago(c.lastEvent) : "Ready to sync")
+                    : c.lastEvent
                     ? "Last event " + ago(c.lastEvent)
                     : "Waiting for first event"}
                 </small>

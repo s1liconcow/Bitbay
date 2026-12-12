@@ -16,6 +16,7 @@ import { hasRole } from "../public/permissions.js";
 import { readState, transact, event } from "./state.js";
 import { jsonResponse } from "./http.js";
 import { boundedBytes } from "./git.js";
+import { configureGitHub } from "./github.js";
 
 function key(context, tenant, id) {
   check(
@@ -62,6 +63,16 @@ export async function configureIntegration(ctx, storage, user, b) {
       s.integrations = s.integrations.filter((x) => x.id !== b.id);
       return {};
     });
+  if (
+    (b.type === "integration.connect" && b.kind === "github") ||
+    ["integration.githubPush", "integration.githubPull", "integration.githubToken"].includes(b.type)
+  ) {
+    const tokenKey = (item) => key(ctx, storage.workspaceId, "github/" + item);
+    return configureGitHub(ctx, storage, user, b, receipt, id, {
+      seal: (item, token) => seal(token, tokenKey(item)),
+      open: (item, secret) => unseal(secret, tokenKey(item)).toString(),
+    });
+  }
   if (b.type === "integration.slackHistory")
     return transact(storage, receipt, (s) => {
       const c = byId(s.integrations || [], b.id, "Integration");

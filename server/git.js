@@ -6,9 +6,12 @@ import { event, readState, transact } from "./state.js";
 import { starterFiles } from "./seed.js";
 import { librarySkills } from "../public/skills.js";
 
-const zero = "0".repeat(40);
+export const zero = "0".repeat(40);
 const sha1 = (b) => createHash("sha1").update(b).digest("hex");
 const maxBytes = 8 * 1024 * 1024;
+// A GitHub pack can hold many revisions of the same files as compact deltas.
+// Bound the expanded history separately from the wire and single-object limits.
+const maxHistoryBytes = 16 * 1024 * 1024;
 const maxObjects = 1200;
 export const validPath = (p) =>
   typeof p === "string" &&
@@ -429,8 +432,8 @@ export async function editFile(storage, user, b) {
     return { head };
   });
 }
-export async function reachable(db, heads) {
-  const seen = new Set(),
+export async function reachable(db, heads, skip = []) {
+  const seen = new Set(skip),
     todo = heads.slice(),
     objects = [];
   let total = 0;
@@ -439,14 +442,14 @@ export async function reachable(db, heads) {
     if (seen.has(oid)) continue;
     seen.add(oid);
     check(
-      seen.size <= maxObjects,
-      "Repository exceeds the MVP object limit.",
+      objects.length < maxObjects,
+      "Git history exceeds 1,200 objects.",
       413,
     );
     const obj = await db.object(oid);
     total += obj.body.length;
-    check(total <= maxBytes, "Repository exceeds the MVP transfer limit.", 413);
-    objects.push(obj);
+    check(total <= maxHistoryBytes, "Git history exceeds 16 MiB.", 413);
+    objects.push({ oid, ...obj });
     if (obj.type === "commit") {
       const l = commitLinks(obj.body);
       todo.push(l.tree, ...l.parents);
@@ -473,15 +476,15 @@ async function ancestor(db, old, head) {
   }
   return false;
 }
-const pkt = (s) => {
+export const pkt = (s) => {
   const b = Buffer.from(s);
   return Buffer.concat([
     Buffer.from((b.length + 4).toString(16).padStart(4, "0")),
     b,
   ]);
 };
-const flush = Buffer.from("0000");
-function unpackLines(b) {
+export const flush = Buffer.from("0000");
+export function unpackLines(b) {
   let i = 0;
   const lines = [];
   while (i + 4 <= b.length) {
@@ -510,7 +513,7 @@ function makePack(objects) {
   let total = 0;
   for (const { type, body } of objects) {
     total += body.length;
-    check(total <= maxBytes, "Repository exceeds the MVP transfer limit.", 413);
+    check(total <= maxHistoryBytes, "Git history exceeds 16 MiB.", 413);
     let size = body.length,
       byte = (types.indexOf(type) << 4) | (size & 15);
     size = Math.floor(size / 16);
@@ -578,7 +581,7 @@ function applyDelta(base, delta) {
   check(at === target, "Invalid delta length.");
   return out;
 }
-async function readPack(db, b) {
+async function readPack(db, b, expandedLimit = maxBytes) {
   check(
     b.length >= 32 &&
       b.toString("ascii", 0, 4) === "PACK" &&
@@ -587,7 +590,7 @@ async function readPack(db, b) {
     "Invalid Git pack.",
   );
   const count = b.readUInt32BE(8);
-  check(count <= maxObjects, "Push has too many objects.", 413);
+  check(count <= maxObjects, "Git transfer exceeds 1,200 objects.", 413);
   let i = 12,
     total = 0;
   const entries = [],
@@ -607,8 +610,8 @@ async function readPack(db, b) {
       scale *= 128;
     }
     check(
-      length <= maxBytes - total,
-      "Push exceeds the MVP transfer limit.",
+      length <= maxBytes && length <= expandedLimit - total,
+      "Git data exceeds the object or transfer size limit.",
       413,
     );
     let base = null;
@@ -642,6 +645,8 @@ async function readPack(db, b) {
   }
   check(i === b.length - 20, "Invalid pack boundary.");
   const resolved = new Set();
+  // Count resolved object bytes independently of the encoded delta program.
+  total = 0;
   while (resolved.size < entries.length) {
     const prev = resolved.size;
     for (const e of entries) {
@@ -663,17 +668,66 @@ async function readPack(db, b) {
         if (!ref) continue;
         type = ref.type;
         body = applyDelta(ref.body, body);
-        total += body.length;
-        check(total <= maxBytes, "Expanded push exceeds the MVP limit.", 413);
       }
+      total += body.length;
+      check(total <= expandedLimit, "Expanded Git history exceeds " + expandedLimit / 1048576 + " MiB.", 413);
       const oid = await db.save(type, body);
-      e.value = { type, body };
+      e.value = db.cache.get(oid);
+      e.data = null;
       ids.set(oid, e.value);
       resolved.add(e);
     }
     check(resolved.size > prev, "Missing Git delta base.");
   }
 }
+// A full fetch (no "have" lines) needs no local delta bases. Validate the
+// entire advertised history before writing objects or publishing a ref.
+export async function importPack(storage, repo, pack, head, previous) {
+  const writes = new Map();
+  const db = new GitStore({
+    get: async () => null,
+    put: (key, ...args) => writes.set(key, args),
+  }, repo);
+  let objects, files;
+  try {
+    await readPack(db, pack, maxHistoryBytes);
+    objects = await reachable(db, [head]);
+    files = await db.files(head);
+  } catch (e) {
+    if (e instanceof Problem && e.status === 413) throw e;
+    throw new Problem("GitHub sent incomplete or unsupported Git data.", 422);
+  }
+  if (previous) {
+    check(await ancestor(db, previous, head),
+      "Pull would overwrite Bitbay commits. Push first or merge the branches in Git.", 409);
+    const known = new Set((await reachable(db, [previous])).map(o => o.oid));
+    objects = objects.filter(o => !known.has(o.oid));
+  }
+  for (let i = 0; i < objects.length; i += 6) {
+    await Promise.all(objects.slice(i, i + 6).map(({ oid }) => {
+      const key = objectKey(repo, oid);
+      return storage.put(key, ...writes.get(key));
+    }));
+  }
+  return files;
+}
+
+export async function exportPack(storage, repo, head, previous) {
+  const db = new GitStore(storage, repo);
+  const known = [];
+  if (previous) {
+    check(await ancestor(db, previous, head),
+      "Push would overwrite GitHub commits. Pull first or merge the branches in Git.", 409);
+    // Stop at GitHub's existing tip and skip unchanged files without loading
+    // the whole remote history or fetching every blob from R2.
+    const files = await db.files(previous);
+    known.push(previous, ...Object.values(files).map(f => f.oid));
+  }
+  const pack = makePack(await reachable(db, [head], known));
+  check(pack.length <= maxBytes, "GitHub push exceeds 8 MiB.", 413);
+  return pack;
+}
+
 export async function boundedBytes(request, limit = maxBytes) {
   const chunks = [];
   let size = 0;

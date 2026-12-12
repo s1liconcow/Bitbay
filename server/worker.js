@@ -88,6 +88,7 @@ async function main(request, env, execution) {
     ai: env.AI,
     trace: env.TRACE_URL ? env : null,
     slackFetch: env.slackFetch,
+    githubFetch: env.githubFetch,
     origin,
     storage,
     emailSecret: env.AUTH_SECRET || env.BITBAY_AUTH_SECRET,

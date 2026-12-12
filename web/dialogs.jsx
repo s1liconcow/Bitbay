@@ -7,6 +7,7 @@ import { templateRoster } from "../public/templates.js";
 import { projectRepos } from "../public/skills.js";
 import { Delivery, Session } from "./delivery.jsx";
 import { CliSetup } from "./cli-setup.jsx";
+import { GitHubConnect, GitHubSync } from "./github.jsx";
 import { agentDirectory } from "../public/team.js";
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -31,6 +32,8 @@ const names = {
   copyTemplate: "Duplicate agent template",
   delegate: "Delegate work",
   integration: "Connect an integration",
+  github: "Connect GitHub",
+  githubSync: "GitHub sync",
   connected: "Integration details",
   newIssue: "New issue",
   newDM: "New direct message",
@@ -293,6 +296,17 @@ export function Dialog({
         {...{ data, mutate, open, notify }}
       />
     );
+  if (m.kind === "github")
+    body = user.demo ? (
+      <Access why="Create a private workspace to import, pull and push GitHub repositories." />
+    ) : (
+      <GitHubConnect repo={m.id} branch={m.branch} {...{ data, integrationId, mutate, go, open, notify }} />
+    );
+  if (m.kind === "githubSync") {
+    const connection = data.integrations?.find(c => c.kind === "github" && c.id === m.id);
+    if (connection)
+      body = <GitHubSync {...{ connection, data, isAdmin, mutate, go, finish, notify }} />;
+  }
   if (m.kind === "integration") {
     const slack = m.id === "slack",
       name = slack ? "Slack" : "Linear",

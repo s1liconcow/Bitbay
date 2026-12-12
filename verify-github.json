@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "bitbay-github",
+  "adapter": ["node", "test/verify-github.mjs"],
+  "identity_files": ["test/verify-github.mjs", "server/github.js", "server/git.js", "server/integrations.js", "server/operations.js", "server/domain.js", "server/state.js", "server/seed.js", "server/skill-library.js", "public/permissions.js", "package-lock.json"],
+  "contract_files": ["test/verify-github.mjs"],
+  "required_properties": ["github.local_ref", "github.remote_ref", "github.outcome"],
+  "required_witnesses": ["pulled", "pushed", "diverged", "remote_race", "local_race", "lost_reply", "retried"],
+  "boundary": {
+    "controlled": ["One linked main branch and a linear parent per edit", "In-memory stores and Bitbay Git transport", "Competing edits between discovery and ref update", "Lost push reply followed by retry"],
+    "uncontrolled": ["GitHub authentication, policy and network", "Real R2 persistence and worker scheduling"]
+  }
+}

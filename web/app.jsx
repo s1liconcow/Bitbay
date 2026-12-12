@@ -28,7 +28,7 @@ const pages = {
   ],
   integrations: [
     "Integrations",
-    "Connect Slack conversations and Linear issues to this workspace.",
+    "Connect GitHub repositories, Slack conversations and Linear issues.",
   ],
   overview: ["Mission control", "A live view of your engineering workspace."],
   channels: ["Channels", "Team conversations and engineering handoffs."],
@@ -586,6 +586,11 @@ function App() {
                       <I n="down" size={12} />
                     </label>
                   )}
+                  {view === "repos" && (admin || user.demo) && (
+                    <Button icon="github" onClick={() => open("github")}>
+                      Import from GitHub
+                    </Button>
+                  )}
                   {action &&
                     (view === "providers" ? admin || user.demo : editable) && (
                       <Button
@@ -622,7 +627,8 @@ function App() {
             ) : view === "repo" ? (
               repo ? (
                 <Repository
-                  key={repo.id}
+                  key={repo.id + ":" + page.detail}
+                  initialBranch={page.detail}
                   {...{ data, open, editable, user }}
                   api={(path) =>
                     call(path, undefined, user.demo ? null : user.workspaceId)
