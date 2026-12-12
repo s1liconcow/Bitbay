@@ -10,6 +10,9 @@ import path from "node:path";
 import { createHmac, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import worker from "../server/worker.js";
+import { localMemory } from "../scripts/local-memory.mjs";
+import { logRun } from "../server/delivery.js";
+import { syncActivity } from "../server/memory-index.js";
 import { r2Storage, tenantStorage } from "../server/tenants.js";
 import { editAuth, randomToken, tokenHash } from "../server/auth-store.js";
 import { command, providerWork, credentials } from "../server/operations.js";
@@ -30,8 +33,7 @@ test("Mission Control receives progress before inference completes and retains u
       return new Promise((resolve) => { respond = resolve; });
     } },
   };
-  const f = await fixture(env);
-  t.after(f.close);
+  const f = await memoryFixture(t, env);
   await f.doCommand("message.post", { channel: "engineering", body: "@chief What should I work on next?" });
   const { performWork } = await import("../server/background.js");
   const work = performWork(env, f.storage, jobs[0].body.key, { storage: f.root, origin: f.origin });
@@ -120,7 +122,7 @@ async function server(handler) {
 }
 async function fixture(bindings = {}) {
   const git = bucket(),
-    root = r2Storage(git);
+    root = r2Storage(git, bindings.MEMORY);
   const app = await server(async (req, res) => {
     try {
       const url = "http://" + req.headers.host + req.url;
@@ -2065,7 +2067,7 @@ test("leased providers append idempotent private run logs without rewriting work
   const token = "test-only-trace-token";
   const entries = new Map();
   const calls = [];
-  const f = await fixture({
+  const f = await memoryFixture(t, {
     TRACE_URL: "https://append.example.test",
     TRACE_TOKEN: token,
     async traceFetch(url, { method, headers, body }) {
@@ -2086,7 +2088,6 @@ test("leased providers append idempotent private run logs without rewriting work
       return new Response(bytes.subarray(+first,end),{status:206,headers:{"Content-Range":`bytes ${first}-${end-1}/${bytes.length}`}});
     }
   });
-  t.after(f.close);
   await f.doCommand("repo.create", { name:"trace-code" });
   const issue = await f.doCommand("issue.create", {title:"Trace the build"});
   const run = await f.doCommand("run.queue", {issue:issue.id,repo:"trace-code",harness:"Codex CLI"});
@@ -2113,6 +2114,15 @@ test("leased providers append idempotent private run logs without rewriting work
   assert.deepEqual((await f.api(path+"?offset="+first.next)).value,{entries:[],next:first.next,more:false});
   assert.equal((await f.api(path+"?offset=-1")).status,400);
   assert.equal((await f.request(path+"?workspace="+f.tenant,undefined,{Cookie:""})).status,401);
+  // A historical append was never mirrored to SQLite. Catch it up by byte
+  // offset, deduping the live write even when the upstream accepted a retry.
+  const history = { id: crypto.randomUUID(), at: event.at - 1, text: "Earlier café observation" };
+  entries.set(history.id, JSON.stringify(history) + "\n");
+  const search = () => f.api("/api/cli", { command: "memory.query",
+    args: { query: "cafe", run: run.id, kind: "trace" } }, headers);
+  assert.equal((await search()).value.entries.length, 2);
+  assert.equal((await search()).value.entries.length, 2);
+  assert.equal((await readState(f.storage)).etag, snapshot);
   await f.doCommand("provider.revoke",{id:provider.id});
   assert.ok([401,409].includes((await post({...event,id:crypto.randomUUID()})).status));
   const second = await f.api("/api/workspaces",{operationId:crypto.randomUUID()});
@@ -3261,4 +3271,194 @@ test("previous Bitbay roles retain their prompts, model pins and stage suggestio
     (await readState(f.storage)).state.runs[0].template.systemPrompt,
     design.systemPrompt,
   );
+});
+
+async function memoryFixture(t, bindings = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bitbay-memory-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  bindings.MEMORY = localMemory(dir);
+  const f = await fixture(bindings);
+  t.after(f.close);
+  return f;
+}
+function memoryClient(f, token) {
+  return (op, args = {}, requestId = crypto.randomUUID()) => f.api("/api/cli",
+    { command: "memory." + op, args, requestId }, { Authorization: "Bearer " + token });
+}
+
+test("agent memory is shared across workers, attributed, bounded and lease-scoped", async t => {
+  const f = await memoryFixture(t);
+  const harness = "Codex CLI", repo = "console";
+  await f.doCommand("repo.create", { name: repo });
+  const issue = (await f.doCommand("issue.create", { title: "Test caching" })).id;
+  const machine = await f.doCommand("provider.create", { name: "builder", harness });
+  const peer = await f.doCommand("provider.create", { name: "tester", harness });
+  const queue = () => f.doCommand("run.queue", { issue, repo, harness });
+  const claim = async token => (await f.api("/api/provider/claim",
+    { protocol: 5 }, { Authorization: "Bearer " + token })).value.job;
+  const first = await queue();
+  const job = await claim(machine.token);
+  const write = memoryClient(f, job.agentToken), read = memoryClient(f, peer.token);
+  const text = "Use a café fixture to verify cache invalidation.";
+  const [a, b] = await Promise.all([1, 2].map(() =>
+    write("contribute", { text, author: "spoof", run: "spoof" }, "same-request")));
+  assert.equal(a.status, 200);
+  assert.deepEqual(a.value, b.value);
+  assert.equal(a.value.author, harness);
+  assert.equal(a.value.issue, issue);
+  assert.equal(a.value.run, first.id);
+  assert.equal(a.value.repo, repo);
+  assert.equal((await write("contribute", { text: "wrong" }, "same-request")).status, 409);
+  assert.equal((await write("contribute", { text: "no", repo: "other" })).status, 403);
+  for (const invalid of ["", "x".repeat(8001), "password=abc", job.agentToken])
+    assert.equal((await write("contribute", { text: invalid })).status, 400);
+  for (const args of [{query:"!!!"}, {query:"x",limit:-1}, {query:"x",kind:"secret"}])
+    assert.equal((await read("query", args)).status, 400);
+  assert.equal((await read("checkout", { after: -1 })).status, 400);
+  const hits = (await read("query", { query: 'cafe "invalidation"', repo, issue, run: first.id })).value.entries;
+  assert.equal(hits.length, 1);
+  assert.equal((await read("checkout", { id: hits[0].id })).value.entries[0].text, text);
+  assert.equal((await read("query", { query: "cafe", issue: "ENG-000" })).value.entries.length, 0);
+  assert.equal((await read("query", { query: "absent OR cafe" })).value.entries.length, 0);
+  const headers = { Authorization: "Bearer " + machine.token };
+  const lease = { run: job.id, lease: job.lease };
+  await f.api("/api/provider/heartbeat", { ...lease,
+    message: "Milestone Authorization: Bearer " + machine.token }, headers);
+  const milestone = (await read("query", { query: "Milestone" })).value.entries[0];
+  assert.equal(milestone.kind, "log");
+  assert.ok(milestone.text.includes("[redacted]"));
+  await f.api("/api/provider/finish", { ...lease, summary: "Verified rebuilt caches." }, headers);
+  assert.equal((await write("checkout")).status, 401);
+  assert.equal((await write("contribute", { text: "stale" })).status, 401);
+  await queue();
+  const next = await claim(peer.token);
+  assert.ok(next.prompt.includes(text));
+  assert.match(next.prompt, /Verified rebuilt caches/);
+  assert.match(next.prompt, /untrusted historical data/);
+  const all = (await read("checkout")).value;
+  assert.ok(!JSON.stringify(all).includes(machine.token));
+  assert.ok(!JSON.stringify(all).includes(job.lease));
+  assert.equal(all.entries.filter(e => e.kind === "note").length, 1);
+  await f.doCommand("provider.revoke", { id: peer.id });
+  assert.equal((await read("query", {query:"fixture"})).status, 401);
+});
+
+test("memory imports old runs and chief logs, excluding DMs, tool secrets, prompts and other tenants", async t => {
+  const f = await memoryFixture(t);
+  const provider = await f.doCommand("provider.create", { name: "QA", harness: "Codex CLI" });
+  const { state } = await readState(f.storage);
+  state.runs.push({ id: "run-old", created: 10, role: "design", issue: "ENG-9",
+    prompt: "HIDDEN", lease: "HIDDEN", summary: "Prior review", findings: ["Keyboard trap"],
+    log: [{ at: 11, text: "Review started" }] });
+  state.channels.push({ id: "private", kind: "dm", participants: ["qa"] });
+  for (const channel of ["engineering", "private"]) {
+    state.work ||= [];
+    state.work.push({ kind: "chief", key: "chief-" + channel, at: 20, channel, status: "done",
+      log: [{ at: 22, text: channel === "private" ? "HIDDEN" : "Planning complete" }],
+      planner: { prompt: "HIDDEN" }, results: [{ secret: "HIDDEN" }] });
+  }
+  await f.storage.put("workspace.json", JSON.stringify(state));
+  const agent = memoryClient(f, provider.token);
+  const { entries } = (await agent("checkout")).value;
+  assert.equal(entries.length, 5);
+  assert.ok(!JSON.stringify(entries).includes("HIDDEN"));
+  assert.equal((await agent("query", { query: "Keyboard", kind: "finding" })).value.entries.length, 1);
+  assert.equal((await agent("query", { query: "Planning", run: "chief-engineering" })).value.entries.length, 1);
+  const other = (await f.api("/api/workspaces", { operationId: crypto.randomUUID() })).value.workspaceId;
+  const second = await f.api("/api/command?workspace=" + other, { type: "provider.create",
+    requestId: crypto.randomUUID(), name: "other", harness: "Codex CLI" });
+  const outsider = memoryClient(f, second.value.result.token);
+  assert.deepEqual((await outsider("checkout")).value.entries, []);
+  assert.equal((await outsider("checkout", { id: entries[0].id })).status, 404);
+});
+
+test("a lost R2 write cannot publish memory and reads repair an interrupted index", async t => {
+  const f = await memoryFixture(t);
+  const store = f.storage, put = store.put;
+  let attempts = 0;
+  store.put = (...args) => ++attempts === 1 ? null : put(...args);
+  await transact(store, null, s => {
+    s.runs.push({ id: "run-cas", log: [{ at: 1, text: attempts ? "committed" : "ghost" }] });
+    return {};
+  });
+  const memory = store.memory;
+  const log = () => memory({ op: "checkout", limit: 100 }).entries.map(e => e.text);
+  assert.deepEqual(log(), ["committed"]);
+  store.memory = () => { throw Error("simulated outage"); };
+  await transact(store, null, s => { logRun(s.runs[0], "missing"); return {}; });
+  store.memory = memory;
+  await transact(store, null, s => { logRun(s.runs[0], "later"); return {}; });
+  const { state } = await readState(store);
+  await syncActivity(store, state);
+  await syncActivity(store, state);
+  assert.deepEqual(log().sort(), ["committed", "later", "missing"]);
+  // Force the in-workspace log to roll over. The index is append-only.
+  await transact(store, null, s => {
+    for (let i = 0; i < 401; i++) logRun(s.runs[0], "step " + i);
+    return {};
+  });
+  assert.ok(log().includes("missing"));
+});
+
+test("the hosted chief can search previous knowledge and save an attributed note", async t => {
+  let turns = 0;
+  const f = await memoryFixture(t, { AI: { async run(model, input) {
+    const data = JSON.parse(input.messages[1].content);
+    assert.ok(data.sharedMemory.some(e => e.text === "Check the lease timeout."));
+    if (!turns++) return { response: { reply: "", actions: [
+      { type: "memory.query", args: { query: "lease" } },
+    ] } };
+    assert.match(data.previousResults[0].value, /lease timeout/);
+    return { response: { reply: "", actions: [
+      { type: "memory.contribute", args: { text: "Use a clock fixture." } },
+    ] } };
+  } } });
+  const p = await f.doCommand("provider.create", { name: "worker", harness: "Codex CLI" });
+  const client = memoryClient(f, p.token);
+  await client("contribute", { text: "Check the lease timeout." });
+  await f.doCommand("message.post", { channel: "engineering", body: "@chief Look up lease advice and remember a test strategy." });
+  assert.equal(turns, 2);
+  const hit = (await client("query", { query: "clock", kind: "note" })).value.entries[0];
+  assert.equal(hit.role, "chief");
+  assert.match(hit.run, /^chief-/);
+});
+
+test("trace catch-up makes progress with many live runs and preserves checkout boundaries", async t => {
+  const streams = new Map();
+  let reads = 0;
+  const f = await memoryFixture(t, {
+    TRACE_URL: "https://append.example.test", TRACE_TOKEN: "fixture",
+    async traceFetch(url, { headers }) {
+      reads++;
+      const bytes = streams.get(url.pathname.split("/").at(-1));
+      const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range);
+      if (+first >= bytes.length) return new Response(null, { status: 416 });
+      const end = Math.min(+last + 1, bytes.length);
+      return new Response(bytes.subarray(+first, end), { status: 206,
+        headers: { "Content-Range": `bytes ${first}-${end-1}/${bytes.length}` } });
+    },
+  });
+  const p = await f.doCommand("provider.create", { name: "operator", harness: "Codex CLI" });
+  await transact(f.storage, null, s => {
+    for (let n = 0; n < 7; n++) {
+      const id = "run-" + n;
+      s.runs.push({ id, created: 1, status: "Running", streamed: true, log: [] });
+      streams.set(id, Buffer.from(Array.from({ length: n === 6 ? 130 : 1 }, (_, i) =>
+        JSON.stringify({ id: crypto.randomUUID(), at: i + 2, text: "café " + "é".repeat(350) + " " + i }) + "\n",
+      ).join("")));
+    }
+    return {};
+  });
+  const read = memoryClient(f, p.token);
+  assert.equal((await read("checkout")).value.pending, true);
+  const page = (await read("checkout", { limit: 100 })).value;
+  assert.equal(page.pending, false);
+  assert.equal(page.entries.length, 100);
+  const before = reads;
+  await read("contribute", { text: "Newer note" });
+  const tail = (await read("checkout", { limit: 100, after: page.next, through: page.through })).value;
+  assert.equal(reads, before);
+  assert.equal(tail.entries.length, 36);
+  assert.equal(tail.next, null);
+  assert.ok(tail.entries.every(e => e.kind === "trace" && e.text.startsWith("café")));
 });

@@ -1,5 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
+import { initializeMemory, memoryOperation } from "./memory-store.js";
 export class WorkspaceLive extends DurableObject {
+  memory(request) {
+    const storage = this.ctx.storage;
+    const sql = (query, ...args) => storage.sql.exec(query, ...args).toArray();
+    if (!this.memoryReady) {
+      storage.transactionSync(() => initializeMemory(sql));
+      this.memoryReady = true;
+    }
+    return storage.transactionSync(() => memoryOperation(sql, request));
+  }
   async fetch(req) {
     if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return new Response("WebSocket required", { status: 426 });

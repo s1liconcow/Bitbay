@@ -9,6 +9,7 @@ import { laneFor, defaultLanes } from "../public/workflow.js";
 export function logRun(r, text, kind = "event", actor) {
   r.log ||= [];
   r.log.push({
+    id: crypto.randomUUID(),
     at: Date.now(),
     kind,
     text: String(text).slice(0, 2000),

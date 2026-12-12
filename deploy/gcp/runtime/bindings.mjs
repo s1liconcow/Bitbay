@@ -234,6 +234,7 @@ export function realtime(base) {
         const root = "/rooms/" + encodeURIComponent(id);
         return {
           fetch: () => new Response(null, { status: 426 }),
+          memory: (request) => post(root + "/memory", request),
           changed: () => post(root + "/changed"),
           updateTyping: (channel, thread, user) =>
             post(root + "/typing", { channel, thread, user }),

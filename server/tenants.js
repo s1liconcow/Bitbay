@@ -6,8 +6,9 @@ export const validTenant = (id) =>
     /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|demo-[a-f0-9]{64})$/.test(
       id,
     ));
-export function r2Storage(bucket) {
+export function r2Storage(bucket, rooms) {
   return {
+    rooms,
     async get(key) {
       const o = await bucket.get(key);
       return o && { body: o.body, etag: o.httpEtag, size: o.size };
@@ -37,6 +38,9 @@ export function tenantStorage(storage, workspaceId) {
   return {
     workspaceId,
     demo,
+    memory: storage.rooms
+      ? (operation) => storage.rooms.getByName(workspaceId).memory(operation)
+      : null,
     get: (key) => storage.get(prefix + key),
     put: (key, data, options) => storage.put(prefix + key, data, options),
   };

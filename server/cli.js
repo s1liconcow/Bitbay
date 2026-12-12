@@ -1,3 +1,4 @@
+import { memoryCommand } from "./memory.js";
 import { credentials, activeLease, command } from "./operations.js";
 import { readState, publicState } from "./state.js";
 import { principal } from "./chief.js";
@@ -48,6 +49,9 @@ export async function handleCli(request, storage, ctx, cred) {
   }
   check(url.pathname === "/api/cli" && request.method === "POST", "CLI endpoint not found.", 404);
   const b = await bodyOf(request), a = b.args || {};
+  if (["memory.query", "memory.checkout", "memory.contribute"].includes(b.command)) {
+    return jsonResponse(await memoryCommand(ctx, storage, s, user, access.run, b.command, a, b.requestId));
+  }
   const visible = publicState(s, user);
   let result;
   switch (b.command) {

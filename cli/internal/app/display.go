@@ -93,6 +93,29 @@ func (a *application) output(c *cobra.Command, v any, kind string) error {
 	fmt.Fprintln(c.OutOrStdout(), "\n"+heading.Render("◈  BITBAY")+muted.Render("  /  "+strings.ReplaceAll(kind, ".", " "))+"\n")
 	var content string
 	switch kind {
+	case "memory.query", "memory.checkout":
+		page := object(v)
+		for _, item := range rows(page["entries"]) {
+			r := object(item)
+			content += heading.Render(safe(r["id"])) + "  " + safe(r["kind"]) + " · " + safe(r["author"])
+			for _, key := range []string{"run", "repo", "issue"} {
+				if r[key] != nil {
+					content += " · " + safe(r[key])
+				}
+			}
+			if at, ok := numeric(r["at"]); ok {
+				content += muted.Render("  " + time.UnixMilli(int64(at)).UTC().Format(time.RFC3339))
+			}
+			content += "\n" + safeMultiline(r["text"]) + "\n\n"
+		}
+		if content == "" {
+			content = muted.Render("  No matching entries.")
+		}
+		if page["pending"] == true {
+			content += "\nTrace import in progress. Repeat this command to continue."
+		} else if page["next"] != nil {
+			content += fmt.Sprintf("Continue with --after %.0f --through %.0f", page["next"], page["through"])
+		}
 	case "runs.list":
 		content = missionView(v, 100)
 	case "repos.list":

@@ -38,7 +38,7 @@ func New(version string) *cobra.Command {
 		return cmd.Help()
 	}
 	status := &cobra.Command{Use: "status", Short: "Show the connected workspace and identity", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "status", nil) }}
-	root.AddCommand(status, a.setup(), a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers())
+	root.AddCommand(status, a.setup(), a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers(), a.memory())
 	issues := &cobra.Command{Use: "issues", Short: "Inspect the issue board", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "issues.list", nil) }}
 	root.AddCommand(issues)
 	var watch bool
@@ -62,7 +62,7 @@ func New(version string) *cobra.Command {
 	mission.Flags().BoolVar(&watch, "watch", false, "Open the live Charm dashboard (q to leave)")
 	root.AddCommand(mission)
 	tools := &cobra.Command{Use: "tools", Short: "Print the agent command contract", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"version": 1, "commands": []string{"status", "repos list", "repos create NAME", "repos read REPO [PATH]", "repos clone REPO DIRECTORY", "repos push REPO [DIRECTORY]", "issues", "runs list", "runs inspect [ID]", "artifacts list [--run ID]", "artifacts upload FILE [--run ID]", "artifacts download ID --output FILE"}, "automation": "Use --json --no-input. BITBAY_AGENT_TOKEN expires with the active task. All repository access stays in the token's workspace. Task pushes use the assigned run branch; merges remain in the review workflow."})
+		return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"version": 1, "commands": []string{"status", "repos list", "repos create NAME", "repos read REPO [PATH]", "repos clone REPO DIRECTORY", "repos push REPO [DIRECTORY]", "issues", "runs list", "runs inspect [ID]", "memory query WORDS... [--repo ID] [--issue ID] [--run ID] [--kind KIND] [--limit N]", "memory checkout [ID] [--repo ID] [--issue ID] [--run ID] [--kind KIND] [--after N] [--through N] [--limit N] [--output FILE]", "memory contribute TEXT|--stdin [--issue ID] [--repo ID]", "artifacts list [--run ID]", "artifacts upload FILE [--run ID]", "artifacts download ID --output FILE"}, "automation": "Use --json --no-input. BITBAY_AGENT_TOKEN expires with the active task. All repository access stays in the token's workspace. Task pushes use the assigned run branch; merges remain in the review workflow."})
 	}}
 	root.AddCommand(tools)
 	return root

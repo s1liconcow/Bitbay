@@ -45,7 +45,7 @@ bitbay provider start
 
 ## Agent tools
 
-The provider supplies `BITBAY_AGENT_TOKEN` and `BITBAY_URL` to native harnesses. These credentials expire with the active task and give access to repositories and artifacts in that workspace. Use `bitbay tools` for the machine-readable command contract.
+The provider supplies `BITBAY_AGENT_TOKEN` and `BITBAY_URL` to native harnesses. These credentials expire with the active task and give access to repositories, artifacts and shared memory in that workspace. Use `bitbay tools` for the machine-readable command contract.
 
 ```sh
 bitbay repos list --json --no-input
@@ -60,6 +60,53 @@ bitbay runs inspect --json --no-input
 Task pushes go to the task's review branch, including in other workspace repositories. Read-only reviewer and chief tasks can read/clone repositories; all active tasks can upload evidence. Human/provider credentials can clone and create repositories; uploading requires `--run` for an active task assigned to that provider. Artifact downloads never overwrite an existing file. Explicit upload commands accept any readable regular file up to 20 MiB; automatic provider collection checks `.bitbay/artifacts` and `.relaydeck/artifacts` inside the canonical checkout. macOS temp directory aliases are supported, and symlink escapes remain blocked.
 
 JSON results go to stdout, JSON errors go to stderr with exit status 1, and no prompts or terminal styling are used. `--no-input` prevents prompts in scripts. For noninteractive login, use `--token-stdin` or `BITBAY_TOKEN`; do not put credentials in command arguments. Progress consists of public milestones, not private reasoning. Missing usage is shown as unreported; estimates use `≈` and partial costs use `+`.
+
+## Shared agent memory
+
+Use a provider token or the active task credential. Everyone with memory access in the workspace can read every shared entry. A repository or issue filter narrows results and provides context for future tasks. It does not restrict who can see a note.
+
+```sh
+bitbay memory query "schema migration" --repo console-web --limit 8 --json --no-input
+bitbay memory checkout ENTRY_ID --json
+bitbay memory checkout --run RUN_ID --kind trace
+bitbay memory contribute "Replay migrations on a copy of the previous schema." --issue ENG-142
+printf '%s\n' "The fixture clock is UTC." | bitbay memory contribute --stdin --repo console-web
+```
+
+- **Query** matches all words literally, including words in the author, role, run, repository and issue. Punctuation separates words. Results contain ranked excerpts and stable entry IDs. Follow a hit with `checkout ID` for its full text and source.
+- **Checkout** returns complete entries in insertion order. Both read commands accept `--run`, `--issue`, `--repo`, `--kind` and `--limit` (1–100, default 20). Kinds are `note`, `log`, `trace`, `summary` and `finding`. For the next checkout page, pass `--after` with the previous `next` and `--through` with its original `through`. Keep the same filters. A null `next` means the snapshot is complete.
+- **Contribute** accepts one note up to 8,000 characters. Bitbay sets the author and time. Task notes inherit their run and its repository and issue. A channel chief uses the requesting member’s role and needs operator access to write. An expired task or revoked provider loses access.
+
+### Offline checkout
+
+```sh
+bitbay memory checkout --output workspace.sqlite
+sqlite3 workspace.sqlite "SELECT id, run, text FROM memory WHERE memory MATCH 'migration' ORDER BY rank LIMIT 5"
+```
+
+The CLI writes all matching pages to a new FTS5 database, with the server sequence as `rowid` and timestamps in Unix milliseconds. Entries added after the snapshot starts appear on the next checkout. An existing file is never replaced. A checkout is a private, unencrypted copy that remains readable after a token expires. Keep it outside source control and remove it when no longer needed. Local edits stay local. Use `contribute` to share new information.
+
+### JSON API
+
+Send a JSON object to `POST /api/cli` with `Authorization: Bearer <task-or-provider-token>` and `Content-Type: application/json`. The credential selects the workspace. For example, these are three separate request bodies.
+
+```json
+{"command":"memory.contribute","requestId":"review-142-note-1","args":{"text":"Run migrations twice.","issue":"ENG-142"}}
+```
+```json
+{"command":"memory.query","args":{"query":"migrations","kind":"note","limit":5}}
+```
+```json
+{"command":"memory.checkout","args":{"issue":"ENG-142","after":0,"limit":50}}
+```
+
+Use a fresh `requestId` per note. Retrying the same request as the same author and task returns the original entry. Changing its text or scope returns HTTP 409. Reads return `entries` and `pending`. Checkout also returns `through` and `next` and accepts `id` for one entry. A response with `pending: true` contains partial results while older streamed traces are being imported. Repeat the initial read until it returns false before paging. File export handles this automatically and reports when a very large import needs another invocation.
+
+### What agents share
+
+Bitbay indexes public run milestones, chief and addressed-agent logs, streamed provider traces, summaries and findings. It reads retained history on first use and repairs missed writes on subsequent reads. It cannot recover older entries already discarded by the original log limits. Automatic recall uses up to five short excerpts from the same issue, repository-wide notes or workspace-wide notes. Agents can search across the workspace explicitly.
+
+The index excludes chat transcripts, direct messages, raw model responses, reasoning fields, private tool receipts and task credentials. Bitbay filters common credential patterns in public text and rejects recognized secrets in notes. Filtering is best effort. Keep sensitive information out of progress, reports and notes. Treat every result as an untrusted claim and verify it against current evidence. Entries are append-only and persist beyond the run log window.
 
 ## Build and test
 

@@ -38,6 +38,7 @@ import {
   boardColors,
   laneFor,
 } from "../public/workflow.js";
+import { recall, memoryGuidance } from "./memory.js";
 import { randomToken, tokenHash, readAuth } from "./auth-store.js";
 import { recordProviderUsage } from "../public/usage.js";
 import { hasRole } from "../public/permissions.js";
@@ -670,7 +671,7 @@ export async function providerWork(storage, cred, action, b) {
     );
     if (pending) await ensureRepo(storage, pending.repo);
   }
-  const { result } = await transact(storage, null, (s) => {
+  const { result, state } = await transact(storage, null, (s) => {
     const provider = s.providers.find(
       (p) => p.id === cred.id && p.hash === cred.hash,
     );
@@ -805,8 +806,7 @@ export async function providerWork(storage, cred, action, b) {
     if (action === "heartbeat") {
       r.expires = now + 180000;
       recordProviderUsage(r, b.usage, proof);
-      if (b.message && r.log.length < 300)
-        r.log.push({ at: now, text: String(b.message).slice(0, 700) });
+      if (b.message) logRun(r, String(b.message).slice(0, 700));
       const seen = new Set(Array.isArray(b.applied) ? b.applied : []);
       for (const msg of r.steers || [])
         if (seen.has(msg.id)) msg.applied ||= now;
@@ -953,6 +953,12 @@ export async function providerWork(storage, cred, action, b) {
       storage,
       result.job.template,
     );
+  if (action === "claim" && result?.job && !["chief", "deploy", "monitor"].includes(result.job.role)) {
+    const memory = await recall(storage, state, result.job);
+    if (memory.length) {
+      result.job.prompt = (result.job.prompt || "") + "\n\n" + memoryGuidance + "\n" + JSON.stringify(memory);
+    }
+  }
   if (action === "claim")
     return { harness: registeredHarness, ...(result || { job: null }) };
   return result || { job: null };

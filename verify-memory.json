@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "bitbay-memory",
+  "adapter": ["node", "test/verify-memory.mjs"],
+  "identity_files": ["test/verify-memory.mjs", "server/memory-store.js", "scripts/local-memory.mjs", "server/tenants.js", "server/domain.js", "package-lock.json"],
+  "contract_files": ["test/verify-memory.mjs"],
+  "required_properties": ["memory.committed_once", "memory.search_matches_checkout", "memory.snapshot_stable"],
+  "required_witnesses": ["lost_reply", "retried", "late_insert", "page_read", "conflict"],
+  "boundary": {
+    "controlled": ["Two notes and one log", "SQLite commit versus lost reply and retry", "Ordering of contributions and snapshot reads", "Fresh SQLite connection per operation"],
+    "uncontrolled": ["Process or disk failure within SQLite", "Network delivery", "Worker scheduling and R2 commits"]
+  }
+}

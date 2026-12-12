@@ -12,10 +12,11 @@ import { instrumentWork } from "./telemetry.js";
 import { logRun } from "./delivery.js";
 export function appContext(env) {
   return {
-    storage: r2Storage(env.GIT),
+    storage: r2Storage(env.GIT, env.MEMORY || env.LIVE),
     origin: env.ORIGIN || "http://localhost:3000",
     emailSecret: env.AUTH_SECRET || env.BITBAY_AUTH_SECRET,
     ai: env.AI,
+    trace: env.TRACE_URL ? env : null,
     hostedModel: env.HOSTED_MODEL,
     browser: env.BROWSER,
     slackFetch: env.slackFetch,
@@ -279,7 +280,7 @@ export async function consume(batch, env) {
   await Promise.all(
     batch.messages.map(async (message) => {
       const b = message.body,
-        storage = tenantStorage(r2Storage(env.GIT), b.tenant);
+        storage = tenantStorage(r2Storage(env.GIT, env.MEMORY || env.LIVE), b.tenant);
       try {
         await performWork(env, storage, b.key);
         await wake(env, storage);

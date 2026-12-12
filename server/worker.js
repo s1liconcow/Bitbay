@@ -80,11 +80,12 @@ async function main(request, env, execution) {
   const url = new URL(request.url),
     p = url.pathname,
     origin = env.ALIAS_ORIGIN && url.origin === env.ALIAS_ORIGIN ? env.ALIAS_ORIGIN : env.ORIGIN || url.origin,
-    storage = r2Storage(env.GIT);
+    storage = r2Storage(env.GIT, env.MEMORY || env.LIVE);
   check(origin === url.origin, "Use the workspace’s canonical address.", 421);
   const ctx = {
     request,
     ai: env.AI,
+    trace: env.TRACE_URL ? env : null,
     slackFetch: env.slackFetch,
     origin,
     storage,

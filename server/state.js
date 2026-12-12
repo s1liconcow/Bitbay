@@ -1,3 +1,4 @@
+import { memoryHeads, memoryDelta, rememberCommitted } from "./memory-index.js";
 import { restoreLegacyTemplates } from "./legacy-templates.js";
 import { blankState, demoState } from "./seed.js";
 import { templateRoster } from "../public/templates.js";
@@ -27,17 +28,22 @@ export async function transact(storage, receipt, fn) {
       const prior = state.receipts.find((r) => r.id === receipt);
       if (prior) return { state, result: prior.result };
     }
+    const before = memoryHeads(state);
     const result = await fn(state);
     if (result === undefined) return { state, result: null };
     if (receipt) {
       state.receipts.unshift({ id: receipt, result });
       state.receipts = state.receipts.slice(0, 120);
     }
+    const delta = memoryDelta(state, before);
     const saved = await storage.put(key, JSON.stringify(state), {
       contentType: "application/json",
       ...(etag ? { ifMatch: etag } : { ifNoneMatch: "*" }),
     });
-    if (saved) return { state, result };
+    if (saved) {
+      await rememberCommitted(storage, delta);
+      return { state, result };
+    }
   }
   throw new Problem("The workspace changed. Please retry.", 409);
 }

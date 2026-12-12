@@ -29,11 +29,13 @@ export default {
     if (limit && request.method === "POST")
       return Response.json(await env.LIMIT.getByName(limit[1]).take());
     const match =
-      /^\/rooms\/([a-z0-9-]{1,80})\/(socket|changed|typing|list)$/.exec(path);
+      /^\/rooms\/([a-z0-9-]{1,80})\/(socket|changed|typing|list|memory)$/.exec(path);
     if (!match) return new Response(null, { status: 404 });
     const room = env.LIVE.getByName(match[1]);
     if (match[2] === "socket") return room.fetch(request);
     if (request.method !== "POST") return new Response(null, { status: 405 });
+    if (match[2] === "memory")
+      return Response.json(await room.memory(await request.json()));
     if (match[2] === "changed") await room.changed();
     else {
       const { channel, thread, user } = await request.json();

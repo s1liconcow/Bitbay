@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
+import { localMemory } from "./local-memory.mjs";
 import worker from "../server/worker.js";
 const root = path.resolve(process.env.BITBAY_DATA || process.env.RELAYDECK_DATA || ".local"),
   port = Number(process.env.PORT || 3000),
@@ -62,6 +63,7 @@ const mime = {
 };
 const env = {
   GIT: bucket,
+  MEMORY: localMemory(root),
   AUTH_SECRET: readFileSync(secretFile, "utf8"),
   SENDER: "local@bitbay.invalid",
   ASSETS: {

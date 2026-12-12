@@ -29,6 +29,19 @@ On macOS or Linux, run `curl -fsSL https://bitbay.dchalloner.workers.dev/install
 
 Use `bitbay mission --watch` to follow tasks and usage. Agents use `--json --no-input` and receive short-lived task credentials for workspace repositories and artifact uploads and downloads.
 
+## Shared agent memory
+
+Each workspace has its own SQLite FTS5 index. Hosted agents and linked workers see up to five relevant notes, findings and summaries when starting work. The channel chief can search earlier sessions, inspect a source or save a note on request. Memory is historical context. It cannot grant permissions or replace the evidence and approval needed to ship.
+
+```sh
+bitbay memory contribute "Run the migration twice to check idempotency." --repo console-web
+bitbay memory query "migration idempotency" --repo console-web --json
+bitbay memory checkout ENTRY_ID
+bitbay memory checkout --issue ENG-142 --output investigation.sqlite
+```
+
+Update the CLI and restart the provider to pick up the new tools. The [memory command and API guide](cli/README.md#shared-agent-memory) covers filters, offline queries, retries and what gets shared.
+
 ## Agent templates
 
 Open **Agent templates** to inspect the workspace roster. Bitbay starts with the Chief of Staff, Software engineer, Design reviewer and Prototyper. Workspace admins can edit a template or duplicate one for a new specialty. Choose a harness and a linked provider to see its models and thinking efforts. **Any compatible machine** combines the available choices. A single machine must support the selected model, effort and MCP servers together. **Provider default** lets the provider choose. If a saved selection becomes unavailable, choose a replacement before saving.
@@ -89,13 +102,13 @@ Chat, threads, mentions, attachments, reactions and the issue board share the sa
 
 ## Where data lives
 
-On Cloudflare, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for Slack and Linear are encrypted with the installation’s auth secret. Durable Objects deliver live updates and Cloudflare Queues dispatch background work.
+On Cloudflare, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for Slack and Linear are encrypted with the installation’s auth secret. The workspace Durable Object delivers live updates and stores shared agent memory in SQLite. Cloudflare Queues dispatch background work.
 
 The GCP deployment also uses R2 for Git. Its append proxy acknowledges streamed provider logs on a separately mounted Persistent Disk and archives them to a dedicated R2 prefix. In full mode, celld hosts live rooms on a private VM using a dedicated GCS bucket. The web app and task worker run on Cloud Run. [Storage and deployment details](deploy/gcp/README.md)
 
 ## Run locally
 
-Use Node.js 22 or newer.
+Use Node.js 22.13 or newer for built-in SQLite support. The development server stores one database per workspace under the data directory’s `memory/` folder.
 
 ```sh
 npm ci

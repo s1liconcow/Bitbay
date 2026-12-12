@@ -19,3 +19,5 @@ outputs/
 *.tfvars.json
 crash.log
 **/.celld/
+
+.verify/

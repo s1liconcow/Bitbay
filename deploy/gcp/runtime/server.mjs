@@ -69,7 +69,7 @@ export function appServer({ role, env, liveURL }) {
           res.writeHead(400).end();
           return;
         }
-        const store = tenantStorage(r2Storage(env.GIT), tenant);
+        const store = tenantStorage(r2Storage(env.GIT, env.MEMORY || env.LIVE), tenant);
         await performWork(env, store, key);
         await wake(env, store);
         await signal(env, store);

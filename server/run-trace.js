@@ -1,3 +1,4 @@
+import { rememberCommitted, traceEntry } from "./memory-index.js";
 import { Buffer } from "node:buffer";
 import { byId, check, Problem } from "./domain.js";
 import { readState } from "./state.js";
@@ -63,6 +64,8 @@ export async function appendTrace(env, tenant, cred, b) {
       res.status === 409 ? 409 : 503,
     );
   await res.body?.cancel();
+  if (!r.channel || state.channels.some(c => c.id === r.channel && c.kind !== "dm"))
+    await rememberCommitted(tenant, { entries: [traceEntry(r, b)] });
   return { recorded: true };
 }
 export async function readTrace(env, tenant, run, cursor) {
@@ -70,6 +73,9 @@ export async function readTrace(env, tenant, run, cursor) {
   const { state } = await readState(tenant);
   const r = byId(state.runs, run, "Agent run");
   check(r.streamed, "This run uses workspace activity.", 404);
+  return readTracePage(env, tenant, run, cursor);
+}
+export async function readTracePage(env, tenant, run, cursor) {
   check(/^\d{1,15}$/.test(cursor), "Invalid run log cursor.");
   const start = Number(cursor),
     empty = { entries: [], next: start, more: false };
