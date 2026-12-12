@@ -819,6 +819,10 @@ export async function transport(request, storage, repoId, path, auth) {
     "Push is not permitted.",
     403,
   );
+  // Before streaming a push larger than http.postBuffer, Git probes receive-pack
+  // with a single flush packet. The ref command and pack arrive in the next POST.
+  if (bytes.equals(flush))
+    return gitResponse(null, "application/x-git-receive-pack-result");
   check(lines.length === 1, "Push one branch at a time.");
   const [old, head, ref] = lines[0].split("\0")[0].split(" ");
   const branch = ref?.slice(11);

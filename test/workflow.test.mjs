@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createHmac, createHash } from "node:crypto";
+import { createHmac, createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import worker from "../server/worker.js";
 import { localMemory } from "../scripts/local-memory.mjs";
@@ -1389,6 +1389,121 @@ test("retrying an interrupted revision keeps its previous candidate tree", async
     .job;
   assert.equal(retry.start, prior.head);
   assert.notEqual(retry.start, retry.base);
+});
+
+async function providerBuild(t) {
+  const f = await fixture();
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  const p = await f.doCommand("provider.create", { name: "Builder", harness: "Codex CLI" });
+  await f.doCommand("issue.create", {
+    title: "Add an asset", automate: true, repo: "app", builderTemplate: "engineer",
+  });
+  const cred = credentials(p.token, "rdp");
+  const claim = async () => (await providerWork(f.storage, cred, "claim", { protocol: 5 })).job;
+  return { f, p, cred, claim, job: await claim() };
+}
+
+test("only an authorized, flush-only receive-pack probe is a no-op", async (t) => {
+  const { f, p, job } = await providerBuild(t);
+  const push = (token, body) => fetch(f.origin + "/git/" + f.tenant + "/app.git/git-receive-pack", {
+    method: "POST",
+    headers: {
+      Authorization: "Basic " + Buffer.from("bitbay:" + token).toString("base64"),
+      "Content-Type": "application/x-git-receive-pack-request",
+    },
+    body,
+  });
+  const before = await readState(f.storage);
+  assert.equal((await push(p.token, "0000")).status, 403);
+  for (const bad of ["", "000", "00000000", "0000PACK"])
+    assert.equal((await push(job.gitToken, bad)).status, 400);
+  const probe = await push(job.gitToken, "0000");
+  assert.equal(probe.status, 200);
+  assert.equal(probe.headers.get("Content-Type"), "application/x-git-receive-pack-result");
+  assert.equal(await probe.text(), "");
+  assert.equal((await readState(f.storage)).etag, before.etag);
+  await f.doCommand("run.cancel", { id: job.id });
+  assert.equal((await push(job.gitToken, "0000")).status, 401);
+});
+
+test("a provider can stream a Git push larger than its HTTP buffer to its review branch", async (t) => {
+  const { f, job } = await providerBuild(t);
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bitbay-push-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const url = f.origin + "/git/" + f.tenant + "/app.git";
+  const auth = "Basic " + Buffer.from("bitbay:" + job.gitToken).toString("base64");
+  const git = async (...args) => (await promisify(execFile)("git", args, {
+    cwd: dir,
+    env: {
+      ...process.env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.extraHeader",
+      GIT_CONFIG_VALUE_0: "Authorization: " + auth,
+      GIT_TERMINAL_PROMPT: "0",
+    },
+  })).stdout.trim();
+  await git("clone", url, ".");
+  const bytes = randomBytes(160 * 1024);
+  await writeFile(path.join(dir, "asset.bin"), bytes);
+  await git("add", "asset.bin");
+  await git("-c", "user.name=Builder", "-c", "user.email=builder@example.test", "commit", "-m", "Add asset");
+  const head = await git("rev-parse", "HEAD");
+  await git("-c", "http.postBuffer=65520", "push", url, "HEAD:refs/heads/" + job.branch);
+  const { state } = await readState(f.storage);
+  const repo = state.repos.find((r) => r.id === "app");
+  assert.deepEqual(repo.refs, { main: job.base, [job.branch]: head });
+  const db = new GitStore(f.storage, "app");
+  const file = await db.entryAt(head, "asset.bin");
+  assert.deepEqual((await db.object(file.oid)).body, bytes);
+});
+
+test("a private push retry keeps the failed build's evidence and starts exactly one revision", async (t) => {
+  const { f, job, p, cred, claim } = await providerBuild(t);
+  const upload = await fetch(f.origin + "/api/provider/artifact?run=" + job.id + "&name=demo.html", {
+    method: "POST", body: "saved output",
+    headers: { Authorization: "Bearer " + p.token, "X-Run-Lease": job.lease },
+  });
+  assert.equal(upload.status, 201);
+  const { id } = await upload.json();
+  await providerWork(f.storage, cred, "finish", {
+    run: job.id, lease: job.lease, failed: true,
+    summary: "git exited with 1. error: RPC failed; HTTP 400 curl 56 The requested URL returned error: 400",
+  });
+  const before = await readState(f.storage);
+  const failed = before.state.runs[0];
+  const retry = { failedAt: failed.completed, base: job.base };
+  const deliver = async (retryPush) => {
+    let ack = false;
+    const body = { tenant: f.tenant, key: job.id, retryPush };
+    await worker.queue({
+      messages: [{ body, ack() { ack = true; }, retry() {} }],
+    }, { GIT: f.git });
+    assert.ok(ack);
+  };
+  await deliver();
+  await deliver({ ...retry, failedAt: retry.failedAt - 1 });
+  await deliver({ ...retry, base: "0".repeat(40) });
+  assert.equal((await readState(f.storage)).etag, before.etag);
+  await Promise.all([deliver(retry), deliver(retry)]);
+  const next = await claim();
+  assert.equal(next.issue, job.issue);
+  assert.equal(next.cycle, job.cycle + 1);
+  assert.equal(next.start, job.base);
+  assert.deepEqual(next.template, job.template);
+  assert.ok(next.prompt.includes(job.id));
+  await deliver(retry);
+  const { state } = await readState(f.storage);
+  assert.equal(state.runs.length, 2);
+  assert.deepEqual(state.runs[1], failed);
+  assert.equal(state.runs[0].targetProvider, failed.provider);
+  assert.equal(state.issues[0].flow.builder, next.id);
+  assert.equal(state.issues[0].flow.phase, "building");
+  assert.equal(state.issues[0].flow.candidate, null);
+  const restored = await fetch(f.origin + "/api/cli/artifact?id=" + id, {
+    headers: { Authorization: "Bearer " + next.agentToken },
+  });
+  assert.equal(await restored.text(), "saved output");
 });
 
 test("a linked build accepts live steering, denies expired uploads and retains binary evidence", async (t) => {

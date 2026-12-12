@@ -1,6 +1,6 @@
 import { executeSession } from "./session-worker.js";
 import { handleAddress } from "./address.js";
-import { markFailure, flowPost } from "./delivery.js";
+import { markFailure, flowPost, logRun, revision } from "./delivery.js";
 import { recordMessage } from "./chat.js";
 import { check, Problem } from "./domain.js";
 import { readState, transact } from "./state.js";
@@ -9,7 +9,6 @@ import { deliverSlack } from "./slack.js";
 import { botToken, historyToken } from "./integrations.js";
 import { r2Storage, tenantStorage } from "./tenants.js";
 import { instrumentWork } from "./telemetry.js";
-import { logRun } from "./delivery.js";
 export function appContext(env) {
   return {
     storage: r2Storage(env.GIT, env.MEMORY || env.LIVE),
@@ -315,13 +314,55 @@ export async function wake(env, storage, context, options = {}) {
     else await local();
   }
 }
+// A private queue request can retry a failed push. Start a revision because
+// claiming the old run again would clear its artifacts. Check the attempt and
+// advance the cycle in the same conditional write so redelivery is harmless.
+function retryPush(storage, id, retry) {
+  return transact(storage, null, (s) => {
+    const run = s.runs.find((r) => r.id === id);
+    if (
+      run?.role !== "developer" ||
+      run.executor !== "local" ||
+      run.status !== "Failed" ||
+      !run.completed || run.completed !== retry.failedAt ||
+      !run.summary?.includes("RPC failed; HTTP 400") ||
+      !run.artifacts?.length ||
+      !run.base || run.base !== retry.base || run.head ||
+      !s.providers.some((p) => p.id === run.provider && p.protocol >= 5)
+    ) return;
+    const issue = s.issues.find((i) => i.id === run.issue);
+    const flow = issue?.flow;
+    const repo = s.repos.find((r) => r.id === run.repo);
+    if (
+      flow?.phase !== "blocked" ||
+      flow.builder !== id || flow.cycle !== run.cycle || flow.candidate ||
+      flow.routing?.builderIdentity?.harness !== run.harness ||
+      flow.repo !== run.repo || repo?.refs.main !== run.base ||
+      repo.refs[run.branch] ||
+      s.runs.some((r) =>
+        r.issue === run.issue && r.cycle === run.cycle &&
+        ["Queued", "Running", "Paused"].includes(r.status),
+      )
+    ) return;
+    const next = revision(s, issue, { name: "Bitbay" }, {
+      cycle: run.cycle,
+      text: "Recover the work from " + id + " after its Git push failed. " +
+        "Use the Bitbay CLI to list and download that run's saved artifacts. " +
+        "Verify their checksums, restore the deliverable, document how to run it and retest. " +
+        "Include the saved artifacts in .bitbay/artifacts/ for review. Leave the Git push to the provider.",
+    });
+    s.runs.find((r) => r.id === next.id).targetProvider = run.provider;
+    return next;
+  });
+}
 export async function consume(batch, env) {
   await Promise.all(
     batch.messages.map(async (message) => {
       const b = message.body,
         storage = tenantStorage(r2Storage(env.GIT, env.MEMORY || env.LIVE), b.tenant);
       try {
-        await performWork(env, storage, b.key, { retryIssue: b.retryIssue });
+        if (b.retryPush) await retryPush(storage, b.key, b.retryPush);
+        else await performWork(env, storage, b.key, { retryIssue: b.retryIssue });
         await wake(env, storage);
         await signal(env, storage);
         message.ack();
