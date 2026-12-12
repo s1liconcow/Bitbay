@@ -33,6 +33,8 @@ Bootstrap creates the image repository, enables the APIs for the selected mode, 
 
 ## 2. Supply private runtime values
 
+For optional [ObjGit on R2](../objgit/README.md) in full mode, run the authenticated daemon behind HTTPS and set `objgit` in the service variables as shown in [the example](terraform/full.tfvars.example). Set the `$NAME-objgit-token` secret to the same bearer as the daemon. Bootstrap creates the empty secret. Only the web app and task worker receive it when ObjGit is configured. Omit the `workspace` field to enable ObjGit for all workspaces. Keep the existing app bucket for workspace state and older Git objects.
+
 Create a private R2 archive bucket and bucket-scoped R2 S3 read/write credentials. Reserve the configured archive prefix exclusively for this journal. Use a separate credential scoped to the application bucket in full mode. The R2 account ID and bucket names go in the ordinary Terraform variables.
 
 | Secret Manager suffix (prefixed with `$NAME-`) | Value |

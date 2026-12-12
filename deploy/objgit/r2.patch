@@ -1,0 +1,21 @@
+--- a/cmd/objgitd/main.go
++++ b/cmd/objgitd/main.go
+@@ -142 +142 @@
+-	rawClient, err := tstorage.New(ctx)
++	rawClient, err := r2Client(ctx)
+@@ -150,2 +150,2 @@
+-	// and webhook settings) and the LFS store use this client;
+-	// internal/storage/tigris dials its own.
++	// and webhook settings) uses this wrapper. The Git storer
++	// shares the underlying R2 client.
+@@ -163,0 +164 @@
++		tigris.WithClient(rawClient),
+@@ -321 +322 @@
+-		srv := &http.Server{Handler: d.httpHandler()}
++		srv := &http.Server{Handler: bitbayHandler(d.httpHandler()), ReadHeaderTimeout: 10 * time.Second}
+--- a/internal/storage/tigris/tigris.go
++++ b/internal/storage/tigris/tigris.go
+@@ -237,0 +238,3 @@
++// WithClient shares the daemon's configured S3 endpoint and credentials.
++func WithClient(c *tstorage.Client) Option { return withClient(c) }
++

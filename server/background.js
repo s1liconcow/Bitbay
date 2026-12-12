@@ -7,11 +7,11 @@ import { readState, transact } from "./state.js";
 import { runChief, byIdJob, postChiefResult } from "./chief.js";
 import { deliverSlack } from "./slack.js";
 import { botToken, historyToken } from "./integrations.js";
-import { r2Storage, tenantStorage } from "./tenants.js";
+import { appStorage, tenantStorage } from "./tenants.js";
 import { instrumentWork } from "./telemetry.js";
 export function appContext(env) {
   return {
-    storage: r2Storage(env.GIT, env.MEMORY || env.LIVE),
+    storage: appStorage(env),
     origin: env.ORIGIN || "http://localhost:3000",
     emailSecret: env.AUTH_SECRET || env.BITBAY_AUTH_SECRET,
     ai: env.AI,
@@ -360,7 +360,7 @@ export async function consume(batch, env) {
   await Promise.all(
     batch.messages.map(async (message) => {
       const b = message.body,
-        storage = tenantStorage(r2Storage(env.GIT, env.MEMORY || env.LIVE), b.tenant);
+        storage = tenantStorage(appStorage(env), b.tenant);
       try {
         if (b.retryPush) await retryPush(storage, b.key, b.retryPush);
         else await performWork(env, storage, b.key, { retryIssue: b.retryIssue });

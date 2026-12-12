@@ -7,3 +7,5 @@ vertex_location = "global"
 vertex_model    = "gemini-2.5-flash"
 # Set this only when the hostname actually forwards to the web service.
 # public_origin = "https://bitbay.example.com"
+# Optional. Populate the objgit-token secret before switching Git storage.
+# objgit = { origin = "https://git-backend.example.com", workspace = "original" }

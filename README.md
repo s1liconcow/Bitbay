@@ -170,7 +170,9 @@ Chat, threads, mentions, attachments, reactions and the issue board share the sa
 
 ## Where data lives
 
-On Cloudflare, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for Cloudflare MCP, GitHub, Slack and Linear are encrypted with the installation’s auth secret. The workspace Durable Object delivers live updates and stores shared agent memory in SQLite. Cloudflare Queues dispatch background work.
+By default, R2 stores tenant-scoped Git objects and refs, workspace and issue state, attachments, artifacts and release archives. The bucket also stores the account and membership records that gate access to those objects. Conditional writes protect concurrent changes. Credentials for Cloudflare MCP, GitHub, Slack and Linear are encrypted with the installation’s auth secret. The workspace Durable Object delivers live updates and stores shared agent memory in SQLite. Cloudflare Queues dispatch background work.
+
+**[ObjGit on R2](deploy/objgit/README.md)** can store Git history in packs in a separate private R2 bucket. Bitbay keeps the same clone URLs and access checks. Existing commits migrate on demand, and branch updates stay in the workspace transaction with approvals. Enable it for one workspace or the whole installation. No Tigris account is required.
 
 The GCP deployment also uses R2 for Git. Its append proxy acknowledges streamed provider logs on a separately mounted Persistent Disk and archives them to a dedicated R2 prefix. In full mode, celld hosts live rooms on a private VM using a dedicated GCS bucket. The web app and task worker run on Cloud Run. [Storage and deployment details](deploy/gcp/README.md)
 

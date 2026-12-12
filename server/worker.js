@@ -17,7 +17,7 @@ import { Buffer } from "node:buffer";
 import { isAuthPath, handleAuth } from "./auth.js";
 import { isAccessPath, handleAccess } from "./access.js";
 import { identify, randomToken, tokenHash } from "./auth-store.js";
-import { r2Storage, tenantStorage, validTenant } from "./tenants.js";
+import { appStorage, tenantStorage, validTenant } from "./tenants.js";
 import { Problem, check, field } from "./domain.js";
 import { bodyOf, jsonResponse, mutationOrigin } from "./http.js";
 import { readState, publicState } from "./state.js";
@@ -84,7 +84,7 @@ async function main(request, env, execution) {
   const url = new URL(request.url),
     p = url.pathname,
     origin = env.ALIAS_ORIGIN && url.origin === env.ALIAS_ORIGIN ? env.ALIAS_ORIGIN : env.ORIGIN || url.origin,
-    storage = r2Storage(env.GIT, env.MEMORY || env.LIVE);
+    storage = appStorage(env);
   check(origin === url.origin, "Use the workspace’s canonical address.", 421);
   const ctx = {
     request,

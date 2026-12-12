@@ -1,18 +1,23 @@
 locals {
-  app_secrets     = { R2_ACCESS_KEY = "git-access-key", R2_SECRET_KEY = "git-secret-key", AUTH_SECRET = "auth-secret", MAIL_KEY = "mail-key", TRACE_TOKEN = "trace-bearer" }
+  app_secrets = merge({ R2_ACCESS_KEY = "git-access-key", R2_SECRET_KEY = "git-secret-key", AUTH_SECRET = "auth-secret", MAIL_KEY = "mail-key", TRACE_TOKEN = "trace-bearer" },
+    var.objgit == null ? {} : { OBJGIT_TOKEN = "objgit-token" }
+  )
   service_secrets = { for s in local.services : s => s == "gateway" ? tomap({ TRACE_TOKEN = "trace-bearer" }) : local.app_secrets }
   grants = merge([for service, values in local.service_secrets : {
     for key, id in values : "${service}/${key}" => { service = service, id = id }
   }]...)
   append_url = "http://${google_compute_address.vm.address}:8080"
-  app_env = {
+  app_env = merge({
     PROJECT_ID    = var.project_id, REGION = var.region, R2_ENDPOINT = "https://${var.r2_account_id}.r2.cloudflarestorage.com",
     R2_BUCKET     = coalesce(var.git_bucket, "unused"), ORIGIN = local.origin, SENDER = coalesce(var.mail_from, "unused"),
     TASK_QUEUE    = "${var.name}-work", TASK_URL = local.worker_url,
     TASK_IDENTITY = "${var.name}-dispatch@${var.project_id}.iam.gserviceaccount.com",
     VERTEX_MODEL  = var.vertex_model, VERTEX_LOCATION = var.vertex_location,
     LIVE_URL      = "http://${google_compute_address.vm.address}:8090", TRACE_URL = local.append_url
-  }
+    }, var.objgit == null ? {} : {
+    OBJGIT_URL       = var.objgit.origin
+    OBJGIT_WORKSPACE = var.objgit.workspace
+  })
 }
 resource "google_secret_manager_secret_iam_member" "run" {
   for_each  = local.grants

@@ -1,4 +1,5 @@
 import { check } from "./domain.js";
+import { objGitBackend } from "./objgit.js";
 export const originalWorkspace = "original";
 export const validTenant = (id) =>
   typeof id === "string" &&
@@ -6,6 +7,13 @@ export const validTenant = (id) =>
     /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|demo-[a-f0-9]{64})$/.test(
       id,
     ));
+export function appStorage(env) {
+  check(!env.OBJGIT_WORKSPACE || validTenant(env.OBJGIT_WORKSPACE), "Invalid ObjGit workspace.", 503);
+  return {
+    ...r2Storage(env.GIT, env.MEMORY || env.LIVE),
+    objgit: objGitBackend(env),
+  };
+}
 export function r2Storage(bucket, rooms) {
   return {
     rooms,
@@ -38,6 +46,7 @@ export function tenantStorage(storage, workspaceId) {
   return {
     workspaceId,
     demo,
+    objgit: storage.objgit?.(workspaceId),
     memory: storage.rooms
       ? (operation) => storage.rooms.getByName(workspaceId).memory(operation)
       : null,

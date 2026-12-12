@@ -3,14 +3,14 @@ import { Problem, check, choice, field } from "./domain.js";
 import { bodyOf, jsonResponse, mutationOrigin } from "./http.js";
 import { activeMailbox, mailboxFor, mailRoutes, receiveMessage, sendMessage } from "./mail.js";
 import { readState } from "./state.js";
-import { r2Storage, tenantStorage } from "./tenants.js";
+import { appStorage, tenantStorage } from "./tenants.js";
 
 export async function incomingEmail(message, env) {
   // Use the routed SMTP recipient only. To/Cc and reply headers are untrusted.
   const workspaceId = mailRoutes(env).get(message.to.toLowerCase());
   const mailbox = workspaceId && mailboxFor(env, workspaceId);
   if (!mailbox) return message.setReject("Mailbox unavailable.");
-  const storage = tenantStorage(r2Storage(env.GIT), workspaceId);
+  const storage = tenantStorage(appStorage(env), workspaceId);
   const { state } = await readState(storage);
   if (!activeMailbox(state, mailbox)) return message.setReject("Mailbox unavailable.");
   try {

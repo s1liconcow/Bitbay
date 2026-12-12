@@ -5,10 +5,10 @@ import { byId, check, Problem } from "./domain.js";
 import { event, readState, transact } from "./state.js";
 import { starterFiles } from "./seed.js";
 import { librarySkills } from "../public/skills.js";
+import { boundedBytes, flush, maxBytes, pkt, unpackLines, zero } from "./git-wire.js";
 
-export const zero = "0".repeat(40);
+export { boundedBytes, flush, pkt, unpackLines, zero };
 const sha1 = (b) => createHash("sha1").update(b).digest("hex");
-const maxBytes = 8 * 1024 * 1024;
 // A GitHub pack can hold many revisions of the same files as compact deltas.
 // Bound the expanded history separately from the wire and single-object limits.
 const maxHistoryBytes = 16 * 1024 * 1024;
@@ -29,30 +29,95 @@ const fullObject = (type, body) =>
     Buffer.from(type + " " + body.length + "\0"),
     Buffer.from(body),
   ]);
+function writeLoose(storage, repo, { oid, type, body }, raw = fullObject(type, body)) {
+  return storage.put(
+    objectKey(repo, oid),
+    new Uint8Array(deflateSync(raw)),
+    { ifNoneMatch: "*" },
+  );
+}
+
+// Decode each response in isolation. In particular, a truncated or thin pack
+// must never verify using objects still in the writer's request-local cache.
+async function fetchSnapshot(remote, wants) {
+  const pack = await remote.fetchPack(wants);
+  if (!pack) return null;
+  try {
+    const db = new GitStore(null);
+    await readPack(db, pack, maxHistoryBytes);
+    const objects = await reachable(db, wants);
+    check(objects.length === db.cache.size, "Unexpected Git objects.");
+    return { pack, objects };
+  } catch {
+    throw new Problem("ObjGit returned incomplete or invalid Git data.", 502);
+  }
+}
+
+export async function persistObjects(storage, repo, head, objects) {
+  const remote = storage.objgit?.(repo);
+  if (remote) {
+    await remote.push(head, makePack(objects));
+    const snapshot = await fetchSnapshot(remote, [head]);
+    check(snapshot, "Could not read back the ObjGit commit.", 502);
+    return snapshot.objects;
+  }
+  for (let i = 0; i < objects.length; i += 6)
+    await Promise.all(objects.slice(i, i + 6).map(o => writeLoose(storage, repo, o)));
+}
+
 export class GitStore {
-  constructor(storage, repo) {
+  constructor(storage, repo, { defer = false } = {}) {
     this.storage = storage;
     this.repo = repo;
     this.cache = new Map();
+    this.remote = storage?.objgit?.(repo);
+    if (this.remote) this.known = new Set();
+    if (defer) this.pending = [];
   }
   async save(type, bytes) {
     const body = Buffer.from(bytes),
       raw = fullObject(type, body),
       oid = sha1(raw);
     if (!this.cache.has(oid)) {
-      await this.storage.put(
-        objectKey(this.repo, oid),
-        new Uint8Array(deflateSync(raw)),
-        { ifNoneMatch: "*" },
-      );
+      if (this.pending) this.pending.push({ oid, type, body });
+      else if (this.storage && !this.remote)
+        await writeLoose(this.storage, this.repo, { oid, type, body }, raw);
       this.cache.set(oid, { type, body });
     }
     return oid;
   }
+  remember(objects) {
+    for (const { oid, type, body } of objects) {
+      this.known.add(oid);
+      this.cache.set(oid, { type, body });
+    }
+  }
+  async publish(head, objects) {
+    if (!this.remote) return;
+    objects ??= await reachable(this, [head]);
+    this.remember(await persistObjects(
+      this.storage, this.repo, head, objects.filter(o => !this.known.has(o.oid)),
+    ));
+  }
   async object(oid) {
     check(oidRE.test(oid), "Invalid Git object.", 400);
     if (this.cache.has(oid)) return this.cache.get(oid);
-    const obj = await this.storage.get(objectKey(this.repo, oid));
+    if (this.remote) {
+      const snapshot = await fetchSnapshot(this.remote, [oid]);
+      if (snapshot) {
+        this.remember(snapshot.objects);
+        return this.cache.get(oid);
+      }
+      // Copy pre-cutover history on first use, without changing public refs
+      // or deleting the old objects. Never treat a failed RPC as a cache miss.
+      const legacy = new GitStore({ get: key => this.storage.get(key) }, this.repo);
+      const value = await legacy.object(oid);
+      if (value.type === "commit")
+        await this.publish(oid, await reachable(legacy, [oid]));
+      else this.cache.set(oid, value);
+      return value;
+    }
+    const obj = await this.storage?.get(objectKey(this.repo, oid));
     check(obj, "Git object not found.", 404);
     const b = inflateSync(
       Buffer.from(await new Response(obj.body).arrayBuffer()),
@@ -61,6 +126,7 @@ export class GitStore {
     const nul = b.indexOf(0),
       type = b.subarray(0, nul).toString().split(" ")[0],
       value = { type, body: b.subarray(nul + 1) };
+    check(sha1(b) === oid, "Corrupt Git object.", 502);
     this.cache.set(oid, value);
     return value;
   }
@@ -151,10 +217,12 @@ export class GitStore {
       "author " + identity,
       "committer " + identity,
     ];
-    return this.save(
+    const head = await this.save(
       "commit",
       Buffer.from(headers.join("\n") + "\n\n" + message.trim() + "\n"),
     );
+    if (!this.pending) await this.publish(head);
+    return head;
   }
   async history(head, limit = 30) {
     const list = [];
@@ -476,34 +544,6 @@ async function ancestor(db, old, head) {
   }
   return false;
 }
-export const pkt = (s) => {
-  const b = Buffer.from(s);
-  return Buffer.concat([
-    Buffer.from((b.length + 4).toString(16).padStart(4, "0")),
-    b,
-  ]);
-};
-export const flush = Buffer.from("0000");
-export function unpackLines(b) {
-  let i = 0;
-  const lines = [];
-  while (i + 4 <= b.length) {
-    const hdr = b.subarray(i, i + 4).toString();
-    check(/^[0-9a-f]{4}$/i.test(hdr), "Invalid Git packet.");
-    const n = parseInt(hdr, 16);
-    i += 4;
-    if (n === 0) break;
-    check(n >= 4 && i + n - 4 <= b.length, "Incomplete Git packet.");
-    lines.push(
-      b
-        .subarray(i, i + n - 4)
-        .toString()
-        .replace(/\n$/, ""),
-    );
-    i += n - 4;
-  }
-  return { lines, offset: i };
-}
 function makePack(objects) {
   const header = Buffer.alloc(12);
   header.write("PACK");
@@ -683,11 +723,7 @@ async function readPack(db, b, expandedLimit = maxBytes) {
 // A full fetch (no "have" lines) needs no local delta bases. Validate the
 // entire advertised history before writing objects or publishing a ref.
 export async function importPack(storage, repo, pack, head, previous) {
-  const writes = new Map();
-  const db = new GitStore({
-    get: async () => null,
-    put: (key, ...args) => writes.set(key, args),
-  }, repo);
+  const db = new GitStore(null, repo);
   let objects, files;
   try {
     await readPack(db, pack, maxHistoryBytes);
@@ -700,15 +736,12 @@ export async function importPack(storage, repo, pack, head, previous) {
   if (previous) {
     check(await ancestor(db, previous, head),
       "Pull would overwrite Bitbay commits. Push first or merge the branches in Git.", 409);
+    // An older R2-only tip might never have been read via ObjGit.
+    if (storage.objgit) await new GitStore(storage, repo).object(previous);
     const known = new Set((await reachable(db, [previous])).map(o => o.oid));
     objects = objects.filter(o => !known.has(o.oid));
   }
-  for (let i = 0; i < objects.length; i += 6) {
-    await Promise.all(objects.slice(i, i + 6).map(({ oid }) => {
-      const key = objectKey(repo, oid);
-      return storage.put(key, ...writes.get(key));
-    }));
-  }
+  await persistObjects(storage, repo, head, objects);
   return files;
 }
 
@@ -728,16 +761,6 @@ export async function exportPack(storage, repo, head, previous) {
   return pack;
 }
 
-export async function boundedBytes(request, limit = maxBytes) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request.body || []) {
-    size += chunk.length;
-    check(size <= limit, "Request is too large.", 413);
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
 const gitResponse = (b, type) =>
   new Response(b, {
     headers: { "Content-Type": type, "Cache-Control": "no-store" },
@@ -791,6 +814,10 @@ export async function transport(request, storage, repoId, path, auth) {
     request.method === "GET" &&
     /^objects\/[0-9a-f]{2}\/[0-9a-f]{38}$/.test(path)
   ) {
+    if (db.remote) {
+      const { type, body } = await db.object(path.slice(8).replace("/", ""));
+      return gitResponse(deflateSync(fullObject(type, body)), "application/octet-stream");
+    }
     const o = await storage.get("git/" + repoId + "/" + path);
     check(o, "Object not found.", 404);
     return gitResponse(o.body, "application/octet-stream");
@@ -809,9 +836,13 @@ export async function transport(request, storage, repoId, path, auth) {
       "Unknown Git ref.",
     );
     const done = bytes.subarray(offset).includes(Buffer.from("done\n"));
-    const response = done
-      ? Buffer.concat([pkt("NAK\n"), makePack(await reachable(db, wants))])
-      : pkt("NAK\n");
+    let response = pkt("NAK\n");
+    if (done) {
+      const heads = [...new Set(wants)];
+      const snapshot = db.remote && await fetchSnapshot(db.remote, heads);
+      const pack = snapshot?.pack ?? makePack(await reachable(db, heads));
+      response = Buffer.concat([response, pack]);
+    }
     return gitResponse(response, "application/x-git-upload-pack-result");
   }
   check(
@@ -845,13 +876,19 @@ export async function transport(request, storage, repoId, path, auth) {
     "Agent review branches are reserved for their active run.",
     403,
   );
+  const checkTip = (r) => check(
+    (Object.hasOwn(r.refs, branch) ? r.refs[branch] : zero) === old,
+    "Branch changed. Fetch and retry.",
+    409,
+  );
   try {
+    checkTip(repo);
     if (bytes.length > offset) await readPack(db, bytes.subarray(offset));
     check(
       (await db.object(head)).type === "commit",
       "Branch must point to a commit.",
     );
-    await reachable(db, [head]);
+    const objects = await reachable(db, [head]);
     if (old !== zero)
       check(await ancestor(db, old, head), "Non-fast-forward update.", 409);
     if (auth.base)
@@ -862,14 +899,11 @@ export async function transport(request, storage, repoId, path, auth) {
       );
     const skillFiles =
       repo.skillLibrary && branch === "main" && (await db.files(head));
+    await db.publish(head, objects);
     await transact(storage, null, (s) => {
       auth.recheck?.(s);
       const r = byId(s.repos, repoId, "Repository");
-      check(
-        (Object.hasOwn(r.refs, branch) ? r.refs[branch] : zero) === old,
-        "Branch changed. Fetch and retry.",
-        409,
-      );
+      checkTip(r);
       r.refs[branch] = head;
       if (skillFiles) indexSkills(r, skillFiles);
       event(

@@ -63,6 +63,15 @@ variable "git_bucket" {
   default     = null
   description = "Full mode. Existing R2 bucket for Bitbay Git, auth, artifacts and workspace state."
 }
+variable "objgit" {
+  type        = object({ origin = string, workspace = optional(string, "") })
+  default     = null
+  description = "Full mode. Private ObjGit HTTPS origin and optional workspace ID. Requires the objgit-token secret."
+  validation {
+    condition     = var.objgit == null ? true : can(regex("^https://[A-Za-z0-9.-]+$", var.objgit.origin))
+    error_message = "Supply an HTTPS ObjGit origin without credentials, port or path."
+  }
+}
 variable "public_origin" {
   type        = string
   default     = null

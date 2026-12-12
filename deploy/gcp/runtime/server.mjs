@@ -6,7 +6,7 @@ import worker from "../../../server/worker.js";
 import { performWork, signal, wake } from "../../../server/background.js";
 import {
   tenantStorage,
-  r2Storage,
+  appStorage,
   validTenant,
 } from "../../../server/tenants.js";
 import { bodyOf } from "../../../server/http.js";
@@ -69,7 +69,7 @@ export function appServer({ role, env, liveURL }) {
           res.writeHead(400).end();
           return;
         }
-        const store = tenantStorage(r2Storage(env.GIT, env.MEMORY || env.LIVE), tenant);
+        const store = tenantStorage(appStorage(env), tenant);
         await performWork(env, store, key);
         await wake(env, store);
         await signal(env, store);

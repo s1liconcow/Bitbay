@@ -21,7 +21,7 @@ variable "mode" {
 }
 locals {
   full    = var.mode == "full"
-  secrets = toset(concat(["trace-access-key", "trace-secret-key", "trace-bearer"], local.full ? ["git-access-key", "git-secret-key", "auth-secret", "mail-key"] : []))
+  secrets = toset(concat(["trace-access-key", "trace-secret-key", "trace-bearer"], local.full ? ["git-access-key", "git-secret-key", "auth-secret", "mail-key", "objgit-token"] : []))
   apis    = toset(concat(["serviceusage.googleapis.com", "compute.googleapis.com", "run.googleapis.com", "iam.googleapis.com", "artifactregistry.googleapis.com", "secretmanager.googleapis.com"], local.full ? ["cloudtasks.googleapis.com", "aiplatform.googleapis.com", "storage.googleapis.com", "iamcredentials.googleapis.com"] : []))
 }
 resource "google_project_service" "api" {

@@ -31,6 +31,7 @@ run "full" {
   command = plan
   variables {
     mode       = "full"
+    objgit     = { origin = "https://git.example.com", workspace = "original" }
     git_bucket = "fixture-git"
     mail_from  = "qa@example.test"
     images = {
@@ -38,6 +39,10 @@ run "full" {
       gateway = "us-central1-docker.pkg.dev/bitbay-fixture/bitbay/gateway@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
       app     = "us-central1-docker.pkg.dev/bitbay-fixture/bitbay/app@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     }
+  }
+  assert {
+    condition     = local.app_env.OBJGIT_URL == "https://git.example.com" && local.app_env.OBJGIT_WORKSPACE == "original" && local.grants["web/OBJGIT_TOKEN"].id == "objgit-token" && local.grants["work/OBJGIT_TOKEN"].id == "objgit-token" && !contains(keys(local.grants), "gateway/OBJGIT_TOKEN")
+    error_message = "Only web and task workers need access to the ObjGit service."
   }
   assert {
     condition     = keys(google_cloud_run_v2_service.service) == ["gateway", "web", "work"] && keys(google_cloud_run_v2_service_iam_member.public) == ["gateway", "web"] && length(google_cloud_run_v2_service_iam_member.dispatch) == 1

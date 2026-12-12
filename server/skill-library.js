@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { starterTemplates } from "../public/templates.js";
 import { starterSkills } from "../public/skills.js";
 import { Problem } from "./domain.js";
-import { GitStore, indexSkills, reachable } from "./git.js";
+import { GitStore, indexSkills, persistObjects, reachable } from "./git.js";
 import { guides } from "./skill-guides.js";
 import sources from "./skill-sources.json" with { type: "json" };
 
@@ -38,14 +38,7 @@ const created = Date.UTC(2026, 11, 12);
 let defaultLibrary;
 
 async function buildLibrary(id, storage, library) {
-  const objects = [];
-  const db = new GitStore(
-    {
-      get: (key) => storage.get(key),
-      put: (...args) => objects.push(args),
-    },
-    id,
-  );
+  const db = new GitStore(storage, id, { defer: true });
   const parent = library?.refs.main ?? null;
   const files = parent ? await db.files(parent) : {};
   const occupied = new Set(
@@ -86,7 +79,7 @@ async function buildLibrary(id, storage, library) {
   // An edited repository may be close to the Git transfer limit. Check it
   // before moving main so an automatic upgrade never breaks an existing clone.
   if (parent && parent !== originalHead) await reachable(db, [commit]);
-  return { commit, files, objects, conflicts: [...conflicts] };
+  return { commit, files, objects: db.pending, conflicts: [...conflicts] };
 }
 
 export async function stageSkillLibrary(storage, state) {
@@ -146,5 +139,5 @@ export async function stageSkillLibrary(storage, state) {
     }));
   // Opening an untouched board stays read-only. Flush immutable objects before
   // publishing their refs in the workspace's conditional write.
-  return () => Promise.all(objects.map((args) => storage.put(...args)));
+  return () => persistObjects(storage, id, commit, objects);
 }

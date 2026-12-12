@@ -63,6 +63,9 @@ const mime = {
 };
 const env = {
   GIT: bucket,
+  OBJGIT_URL: process.env.BITBAY_OBJGIT_URL,
+  OBJGIT_WORKSPACE: process.env.BITBAY_OBJGIT_WORKSPACE,
+  OBJGIT_TOKEN: process.env.OBJGIT_TOKEN,
   MEMORY: localMemory(root),
   AUTH_SECRET: readFileSync(secretFile, "utf8"),
   SENDER: "local@bitbay.invalid",

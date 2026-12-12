@@ -14,7 +14,7 @@ import worker from "../server/worker.js";
 import { localMemory } from "../scripts/local-memory.mjs";
 import { logRun } from "../server/delivery.js";
 import { publicText, syncActivity } from "../server/memory-index.js";
-import { r2Storage, tenantStorage } from "../server/tenants.js";
+import { appStorage, r2Storage, tenantStorage } from "../server/tenants.js";
 import { editAuth, randomToken, tokenHash } from "../server/auth-store.js";
 import { command, providerWork, credentials } from "../server/operations.js";
 import { transact, publicState, readState } from "../server/state.js";
@@ -126,8 +126,15 @@ async function server(handler) {
   };
 }
 async function fixture(bindings = {}) {
+  if (process.env.BITBAY_TEST_OBJGIT_URL) {
+    bindings = {
+      OBJGIT_URL: process.env.BITBAY_TEST_OBJGIT_URL,
+      OBJGIT_TOKEN: process.env.BITBAY_TEST_OBJGIT_TOKEN,
+      ...bindings,
+    };
+  }
   const git = bucket(),
-    root = r2Storage(git, bindings.MEMORY);
+    root = appStorage({ GIT: git, ...bindings });
   const app = await server(async (req, res) => {
     try {
       const url = "http://" + req.headers.host + req.url;
