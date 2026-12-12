@@ -56,6 +56,7 @@ if (!token) {
 if (!/^rdp\.[a-z0-9-]+\.[a-z0-9-]+\.[A-Za-z0-9_-]{43}$/.test(token || ""))
   throw Error("Invalid provider token.");
 const tenant = token.split(".")[1],
+  cliPath = process.env.BITBAY_CLI || "bitbay",
   childEnv = { ...process.env };
 for (const key of Object.keys(childEnv))
   if (
@@ -81,7 +82,7 @@ async function api(action, body) {
     });
   return value;
 }
-function execute(cmd, args, { cwd, env = childEnv, input = "", signal } = {}) {
+function execute(cmd, args, { cwd, env = childEnv, input = "", signal, onLine } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
@@ -92,6 +93,12 @@ function execute(cmd, args, { cwd, env = childEnv, input = "", signal } = {}) {
     let stdout = "",
       stderr = "";
     child.stdout.on("data", (d) => (stdout = (stdout + d).slice(-1000000)));
+    if (onLine) {
+      const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      lines.on("line", (line) => {
+        try { onLine(JSON.parse(line)); } catch { /* Older CLIs may emit text. */ }
+      });
+    }
     child.stderr.on("data", (d) => (stderr = (stderr + d).slice(-16000)));
     child.on("error", reject);
     child.on("close", (c) =>
@@ -421,6 +428,11 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
       ...(job.runtime?.effort ? { effort: job.runtime.effort } : {}),
     },
     env = { ...childEnv };
+  if (job.agentToken) {
+    env.BITBAY_AGENT_TOKEN = job.agentToken;
+    env.BITBAY_URL = origin;
+    env.PATH = path.dirname(cliPath) + path.delimiter + (env.PATH || "");
+  }
   if (t.mcpServers.some((name) => !Object.hasOwn(localMcp, name)))
     throw Error("A required MCP server is unavailable.");
   const model = t.model ? ["--model", t.model] : [];
@@ -430,6 +442,7 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
       "codex",
       [
         "exec",
+        "--json",
         "--ignore-user-config",
         ...(job.role === "chief" ? ["--skip-git-repo-check"] : []),
         "-c",
@@ -443,11 +456,12 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
         ...(await codexMcp(t.mcpServers, env, root)),
         "--sandbox",
         advice ? "read-only" : "workspace-write",
+        ...(!advice ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
         "--output-last-message",
         last,
         "-",
       ],
-      { cwd, env, input: task, signal },
+      { cwd, env, input: task, signal, onLine: (v) => job.telemetry?.(v) },
     );
     return readFile(last, "utf8");
   }
@@ -463,10 +477,11 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
       }),
       { mode: 0o600 },
     );
-    return execute(
+    const raw = await execute(
       "claude",
       [
         "-p",
+        "--output-format", "stream-json", "--verbose",
         ...model,
         ...(t.effort === "default" ? [] : ["--effort", t.effort]),
         "--append-system-prompt",
@@ -478,13 +493,24 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
         config,
         "--permission-mode",
         advice ? "plan" : "acceptEdits",
+        ...(!advice ? ["--allowedTools", "Bash(bitbay *)"] : []),
         ...t.mcpServers.flatMap((name) => [
           "--allowedTools",
           "mcp__" + name + "__*",
         ]),
       ],
-      { cwd, env, input: task, signal },
+      { cwd, env, input: task, signal, onLine: (v) => job.telemetry?.(v) },
     );
+    for (const line of raw.trim().split("\n").reverse()) {
+      try {
+        const result = JSON.parse(line);
+        if (result.type === "result") {
+          if (result.is_error) throw Error("Claude could not complete the task.");
+          return String(result.result || "");
+        }
+      } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+    }
+    return raw;
   }
   if (job.harness === "Antigravity") {
     const selected =
@@ -566,12 +592,14 @@ async function ollamaGenerate(job, system, prompt, format, signal) {
       generated += part.response || "";
       if (generated.length > 6500000)
         throw Error("Ollama output exceeds the file limit.");
-      if (part.done) complete = true;
+      if (part.done) { complete = true; job.telemetry?.({ type: "ollama.done", ...part }); }
     }
     if (!complete)
       throw Error("Ollama disconnected before completing the response.");
   } else {
-    generated = (await response.json()).response;
+    const part = await response.json();
+    generated = part.response;
+    job.telemetry?.({ type: "ollama.done", ...part });
   }
   return generated;
 }
@@ -695,6 +723,7 @@ async function ollama(job, cwd, signal) {
   return String(result.summary || "Changes are ready for review.");
 }
 async function uploadOutputs(cwd, job, signal) {
+  cwd = await realpath(cwd);
   const primary = path.join(cwd, ".bitbay", "artifacts");
   const legacy = path.join(cwd, ".relaydeck", "artifacts");
   const uploaded = [];
@@ -757,14 +786,54 @@ function adapterPath(role) {
   return executable && path.isAbsolute(executable) ? executable : null;
 }
 async function work(job) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "bitbay-")),
+  // macOS /var and Windows temp aliases can resolve to a different spelling.
+  // Compare canonical paths so an ordinary temp checkout is not mistaken for
+  // an artifact symlink escape.
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "bitbay-"))),
     cwd = path.join(root, "repo"),
     ctrl = new AbortController(),
     lease = { run: job.id, lease: job.lease };
   const known = new Map((job.steers || []).map((s) => [s.id, s])),
     applied = new Set();
+  if (job.agentToken) job.systemInstructions = (job.systemInstructions || "") +
+    "\n\nYou have the Bitbay CLI for workspace tool use. Run " + JSON.stringify(cliPath) +
+    " tools to inspect its command contract. Use --json --no-input for automation. " +
+    "List/read/create/clone any repository in this workspace with repos commands. " +
+    "Upload any explicitly selected output with artifacts upload FILE and download shared artifacts with artifacts download ID --output FILE. " +
+    "Task credentials are supplied in the environment and expire with this task. Never print credentials. " +
+    "Use repos push for other repositories to publish a review branch; the provider publishes the primary checkout. " +
+    "Report public execution milestones and final results, not private reasoning.";
   let turn = null,
     live = true;
+  let usage, latestProgress = "", sentProgress = "";
+  job.telemetry = (v) => {
+    // Only public execution milestones and numeric usage leave this machine.
+    // Ignore reasoning/thinking blocks, raw tool arguments and command output.
+    const kind = v.item?.type;
+    if (["item.started", "item.completed"].includes(v.type)) {
+      const action = { command_execution: "Running a command", file_change: "Updating files", mcp_tool_call: "Using a connected tool", web_search: "Searching reference material" }[kind];
+      if (action) latestProgress = action + (v.type === "item.completed" ? " · completed." : "…");
+    }
+    if (v.type === "assistant" && v.message?.content?.some((p) => p.type === "tool_use"))
+      latestProgress = "Using a tool to work on the task…";
+    if (!["turn.completed", "result", "ollama.done"].includes(v.type)) return;
+    const u = v.usage || {}, valid = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
+    const input = v.type === "ollama.done" ? valid(v.prompt_eval_count) : valid(u.input_tokens),
+      output = v.type === "ollama.done" ? valid(v.eval_count) : valid(u.output_tokens),
+      cached = valid(u.cached_input_tokens ?? u.cache_read_input_tokens) || 0,
+      extra = v.type === "result" ? cached + (valid(u.cache_creation_input_tokens) || 0) : 0,
+      cost = valid(v.total_cost_usd);
+    usage ||= { inputTokens: null, outputTokens: null, cachedInputTokens: 0, costUsd: null, calls: 0, missingTokens: 0, missingCost: 0, models: [] };
+    if (input !== null) usage.inputTokens = (usage.inputTokens || 0) + input + extra;
+    if (output !== null) usage.outputTokens = (usage.outputTokens || 0) + output;
+    usage.cachedInputTokens += cached;
+    if (cost !== null) usage.costUsd = (usage.costUsd || 0) + cost;
+    usage.calls++;
+    if (input === null || output === null) usage.missingTokens++;
+    if (cost === null) usage.missingCost++;
+    usage.models = [...new Set([...usage.models, ...Object.keys(v.modelUsage || {}), v.model || job.runtime?.model || job.template?.model].filter(Boolean))].slice(0, 32);
+    latestProgress = "Model turn completed. Preparing the next step.";
+  };
   function receive(items = []) {
     let fresh = false;
     for (const item of items) {
@@ -797,8 +866,10 @@ async function work(job) {
     const v = await api("heartbeat", {
       ...lease,
       applied: [...applied],
-      ...(message ? { message } : {}),
+      ...(usage ? { usage } : {}),
+      ...(message || latestProgress !== sentProgress ? { message: message || latestProgress } : {}),
     });
+    sentProgress = latestProgress;
     receive(v.instructions);
   };
   const heartbeat = (async () => {
@@ -841,6 +912,7 @@ async function work(job) {
         return await api("finish", {
           ...lease,
           ...payload,
+          ...(usage ? { usage } : {}),
           applied: [...applied],
         });
       } catch (e) {
@@ -852,6 +924,7 @@ async function work(job) {
   try {
     if (job.role === "chief") {
       await mkdir(cwd);
+      await checkpoint("Preparing a plan on " + job.harness + ".");
       const answer =
         job.harness === "Ollama"
           ? await ollamaGenerate(
@@ -971,19 +1044,7 @@ async function work(job) {
               signal,
               advice,
             );
-          else if (job.harness === "Codex CLI")
-            summary = await execute(
-              "codex",
-              ["exec", "--sandbox", "workspace-write", "-"],
-              { cwd, input: task, signal },
-            );
-          else if (job.harness === "Claude Code")
-            summary = await execute(
-              "claude",
-              ["-p", "--permission-mode", "acceptEdits"],
-              { cwd, input: task, signal },
-            );
-          else if (job.harness === "Antigravity")
+          else if (["Codex CLI", "Claude Code", "Antigravity"].includes(job.harness))
             summary = await nativeTemplate(
               {
                 ...job,
@@ -994,7 +1055,7 @@ async function work(job) {
               cwd,
               root,
               signal,
-              false,
+              advice,
             );
           else if (job.harness === "Ollama")
             summary = await ollama({ ...job, prompt: task }, cwd, signal);

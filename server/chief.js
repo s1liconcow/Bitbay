@@ -821,6 +821,7 @@ export async function runChief(ctx, storage, job, guard) {
       if (current.results?.[idx]) continue;
       const fresh = await principal(ctx, storage, job, state),
         a = chosen.actions[n];
+      await ctx.progress?.("Executing " + a.type.replaceAll(".", " · ") + ".");
       const result = await tool(
         ctx,
         storage,
@@ -838,6 +839,8 @@ export async function runChief(ctx, storage, job, guard) {
         (j.results ||= [])[idx] = { type: a.type, ...result };
         return {};
       });
+      await ctx.progress?.("Completed " + a.type.replaceAll(".", " · ") +
+        (result.value?.id ? " · " + result.value.id : "") + ".");
     }
     const latest = byIdJob((await readState(storage)).state, job.key),
       results = latest.results || [];

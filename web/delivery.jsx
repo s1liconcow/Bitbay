@@ -1,4 +1,5 @@
 import { TemplateDetails } from "./templates.jsx";
+import { WorkStatus, UsageDetails } from "./activity.jsx";
 import { templateRoster } from "../public/templates.js";
 import { h } from "preact";
 import { useState, useEffect } from "preact/hooks";
@@ -398,6 +399,8 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           data.messages.find((m) => m.id === r.message)?.body ||
           "Channel request"}
       </p>
+      <WorkStatus run={r} providers={data.providers} />
+      <UsageDetails run={r} />
       <div class="session-refs">
         {i && (
           <button onClick={() => open("issue", i.id)}>

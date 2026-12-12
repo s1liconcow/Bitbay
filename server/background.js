@@ -8,6 +8,8 @@ import { runChief, byIdJob, postChiefResult } from "./chief.js";
 import { deliverSlack } from "./slack.js";
 import { botToken, historyToken } from "./integrations.js";
 import { r2Storage, tenantStorage } from "./tenants.js";
+import { instrumentWork } from "./telemetry.js";
+import { logRun } from "./delivery.js";
 export function appContext(env) {
   return {
     storage: r2Storage(env.GIT),
@@ -74,6 +76,7 @@ export async function performWork(env, storage, key, options = {}) {
     )
       throw new Problem("An earlier channel request is running.", 409);
     j.status = "working";
+    j.started ||= now;
     j.owner = owner;
     j.until = now + (j.kind === "session" ? 300000 : 110000);
     j.attempt = (j.attempt || 0) + 1;
@@ -86,8 +89,9 @@ export async function performWork(env, storage, key, options = {}) {
         "Work lease has changed.",
         409,
       ),
-    ctx = { ...appContext(env), ...options };
+    ctx = instrumentWork({ ...appContext(env), ...options }, storage, j, () => signal(env, storage));
   try {
+    await ctx.progress(j.attempt > 1 ? "Retrying background work." : "Starting background work.");
     if (j.kind === "chief") {
       const planner = await runChief(ctx, storage, j, guard);
       if (planner) {
@@ -100,6 +104,7 @@ export async function performWork(env, storage, key, options = {}) {
           w.status = "queued";
           w.notBefore = Date.now() + 600000;
           w.attempt = 0;
+          logRun(w, "Waiting for a compatible " + w.template.harness + " provider.");
           delete w.enqueued;
           delete w.owner;
           delete w.until;
@@ -126,6 +131,9 @@ export async function performWork(env, storage, key, options = {}) {
       const w = byIdJob(s, key);
       guard(w);
       w.status = "done";
+      w.completed = Date.now();
+      delete w.error;
+      logRun(w, "Background work completed.");
       delete w.owner;
       delete w.plans;
       delete w.planner;
@@ -184,11 +192,15 @@ export async function performWork(env, storage, key, options = {}) {
         delete w.plannerResult;
       }
       w.error = detail;
+      if (!retry) w.completed = Date.now();
+      logRun(w, retry ? "Provider request failed. Waiting to retry." : detail);
       delete w.owner;
       delete w.until;
       return {};
     });
     if (retry) throw e;
+  } finally {
+    await ctx.notify();
   }
 }
 export async function wake(env, storage, context, options = {}) {

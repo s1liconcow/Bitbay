@@ -1,4 +1,6 @@
 import { TemplateChoices } from "./templates.jsx";
+import { WorkStatus } from "./activity.jsx";
+import { issueActivity } from "../public/activity.js";
 import { templateRoster } from "../public/templates.js";
 import { phaseNames } from "../public/team.js";
 import { h } from "preact";
@@ -98,6 +100,7 @@ function IssueCard({ issue: i, data, open, editable, details, owner }) {
         <Priority value={i.priority} />
       </div>
       <h3>{i.title}</h3>
+      <WorkStatus run={issueActivity(i, runs)} providers={data.providers} />
       {i.label && (
         <span class={"work-label label-" + i.label.toLowerCase()}>
           <i />

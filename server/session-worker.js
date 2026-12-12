@@ -159,6 +159,7 @@ export async function executeSession(ctx, storage, job, guard) {
     };
   });
   if (!inputs) return;
+  await ctx.notify?.();
   const { r, i, builder, release } = inputs,
     db = new GitStore(storage, r.repo);
   function commit(fn) {

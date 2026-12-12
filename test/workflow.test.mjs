@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHmac, createHash } from "node:crypto";
@@ -15,6 +15,43 @@ import { command, providerWork, credentials } from "../server/operations.js";
 import { transact, publicState, readState } from "../server/state.js";
 import { repoView } from "../server/git.js";
 import { templateOptions, starterTemplates } from "../public/templates.js";
+
+test("Mission Control receives progress before inference completes and retains usage after completion", async (t) => {
+  const jobs = [], notifications = [];
+  let respond, entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const env = {
+    WORK: { async sendBatch(batch) { jobs.push(...batch); } },
+    LIVE: { getByName() { return { async changed() { notifications.push(Date.now()); } }; } },
+    AI: { async run() {
+      entered();
+      return new Promise((resolve) => { respond = resolve; });
+    } },
+  };
+  const f = await fixture(env);
+  t.after(f.close);
+  await f.doCommand("message.post", { channel: "engineering", body: "@chief What should I work on next?" });
+  const { performWork } = await import("../server/background.js");
+  const work = performWork(env, f.storage, jobs[0].body.key, { storage: f.root, origin: f.origin });
+  await started;
+  const during = (await f.api("/api/state")).value.state.chiefSessions[0];
+  assert.equal(during.status, "Running");
+  assert.equal(during.log.at(-1).text, "Requesting a model response.");
+  assert.ok(notifications.length >= 2);
+  respond({ response: { reply: "Your queue is ready.", actions: [] }, usage: { prompt_tokens: 1000, completion_tokens: 100 }, reasoning: "PRIVATE_REASONING_SENTINEL" });
+  await work;
+  const after = (await f.api("/api/state")).value.state;
+  const task = after.chiefSessions[0];
+  assert.equal(task.status, "Completed");
+  assert.equal(task.usage.costUsd, 0.0005183);
+  assert.equal(task.usage.calls, 1);
+  assert.equal(task.usage.inputTokens, 1000);
+  assert.ok(task.completed >= task.started);
+  assert.ok(task.log.some((l) => l.text.startsWith("Model response received")));
+  assert.ok(!JSON.stringify(after).includes("PRIVATE_REASONING_SENTINEL"));
+  await performWork(env, f.storage, jobs[0].body.key, { storage: f.root, origin: f.origin });
+  assert.equal((await readState(f.storage)).state.work[0].usage.calls, 1);
+});
 
 function bucket() {
   const objects = new Map();
@@ -37,6 +74,36 @@ function bucket() {
     },
   };
 }
+
+test("CLI task credentials can use workspace repos and artifacts, then expire with the task", async (t) => {
+  const f = await fixture(); t.after(f.close);
+  await f.doCommand("repo.create", { name: "primary" });
+  await f.doCommand("repo.create", { name: "reference" });
+  const issue = await f.doCommand("issue.create", { title: "Use workspace tools" });
+  await f.doCommand("run.queue", { issue: issue.id, repo: "primary", harness: "Codex CLI" });
+  const provider = await f.doCommand("provider.create", { name: "CLI workstation", harness: "Codex CLI" });
+  const { job } = await providerWork(f.storage, credentials(provider.token, "rdp"), "claim", { protocol: 5, models: [], mcpServers: [] });
+  const headers = { Authorization: "Bearer " + job.agentToken };
+  const call = (command, args = {}) => f.api("/api/cli", { command, args, requestId: crypto.randomUUID() }, headers);
+  assert.deepEqual((await call("repos.list")).value.map((r) => r.id), ["primary", "reference"]);
+  assert.equal((await call("repos.read", { repo: "reference", path: "README.md" })).status, 200);
+  assert.equal((await call("repos.create", { name: "agent-created" })).status, 200);
+  const { authorizeGit } = await import("../server/operations.js");
+  const git = await authorizeGit(f.storage, "reference", job.agentToken, { storage: f.root });
+  assert.equal(git.branch, job.branch);
+  assert.equal(git.write, true);
+  const uploaded = await fetch(f.origin + "/api/cli/artifact?name=reports%2Fresult.txt", { method: "POST", headers, body: "artifact from CLI" });
+  assert.equal(uploaded.status, 201);
+  const file = await uploaded.json();
+  assert.equal((await call("artifacts.list")).value[0].name, "reports/result.txt");
+  const downloaded = await fetch(f.origin + "/api/cli/artifact?id=" + file.id, { headers });
+  assert.equal(await downloaded.text(), "artifact from CLI");
+  assert.equal((await call("workspace.rename", { name: "not an exposed tool" })).status, 404);
+  await f.doCommand("run.cancel", { id: job.id });
+  assert.equal((await call("repos.list")).status, 401);
+  await f.doCommand("provider.revoke", { id: provider.id });
+  assert.equal((await f.api("/api/cli", { command: "repos.list" }, { Authorization: "Bearer " + provider.token })).status, 401);
+});
 async function server(handler) {
   const instance = http.createServer(handler);
   instance.listen(0, "127.0.0.1");
@@ -364,12 +431,17 @@ test(
       name: "Test workstation",
       harness: "Ollama",
     });
-    const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+    const temp = await mkdtemp(path.join(os.tmpdir(), "bitbay-temp-alias-"));
+    const alias = temp + "-alias";
+    await symlink(temp, alias, "dir");
+    t.after(async () => { await rm(alias, { force: true }); await rm(temp, { recursive: true, force: true }); });
+    const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
       env: {
         ...process.env,
         BITBAY_URL: f.origin,
         BITBAY_TOKEN: provider.token,
         OLLAMA_HOST: model.origin,
+        TMPDIR: alias,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -1839,7 +1911,7 @@ test(
       emoji: "lgtm",
       on: true,
     });
-    const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+    const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
       env: {
         ...process.env,
         BITBAY_URL: f.origin,
@@ -2049,7 +2121,7 @@ test("leased providers append idempotent private run logs without rewriting work
 test("Bitbay serves its original landing page and opens the branded workspace through its own routes", async t => {
   const f = await fixture({ASSETS:{fetch: async req => {
     const asset = new URL(req.url).pathname;
-    return new Response(await readFile(new URL("../public" + asset, import.meta.url)));
+    return new Response(await readFile(new URL(asset === "/bitbay-provider.mjs" ? "../cli/internal/provider/runner.mjs" : "../public" + asset, import.meta.url)));
   }}});
   t.after(f.close);
   const home = await f.request("/", undefined, { Cookie: "" });
@@ -2418,7 +2490,7 @@ test("the downloadable provider runs an Ollama chief without a repository", asyn
     channel: "engineering",
     body: "@chief Summarize the channel",
   });
-  const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+  const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
     env: {
       ...process.env,
       BITBAY_URL: f.origin,
@@ -2804,7 +2876,10 @@ test(
        assert.ok(args.includes("--strict-mcp-config"));const file=value("--mcp-config");
        assert.equal((statSync(file).mode & 0o777),0o600);
        const {mcpServers}=JSON.parse(readFileSync(file));assert.deepEqual(Object.keys(mcpServers),["design"]);
-       assert.equal(mcpServers.design.env.TEST_DESIGN_VALUE,"machine-only-value");console.log("Configuration verified.");`
+       assert.equal(mcpServers.design.env.TEST_DESIGN_VALUE,"machine-only-value");
+       assert.equal(value("--output-format"),"stream-json");
+       console.log(JSON.stringify({type:"assistant",message:{content:[{type:"thinking",thinking:"PRIVATE_REASONING_SENTINEL"}]}}));
+       console.log(JSON.stringify({type:"result",result:"Configuration verified.",usage:{input_tokens:100,output_tokens:20,cache_read_input_tokens:10},total_cost_usd:0.025}));`
             : `assert.ok(args.includes("--ignore-user-config"));assert.equal(value("--sandbox"),"read-only");
        assert.ok(args.includes('model_reasoning_effort="high"'));assert.ok(args.some(s=>s.includes("developer_instructions=")&&s.includes("Read the focus rules")));
        assert.equal(process.env.TEST_DESIGN_VALUE,undefined);
@@ -2812,6 +2887,9 @@ test(
        const run=require("node:child_process").execFileSync(setting("mcp_servers.design.command"),setting("mcp_servers.design.args"),{encoding:"utf8"});
        assert.equal(run,"ready");
        assert.ok(!args.some(s=>s.includes("unused-tool") || s.includes("machine-only-value")));
+       assert.ok(args.includes("--json"));
+       console.log(JSON.stringify({type:"item.completed",item:{type:"reasoning",text:"PRIVATE_REASONING_SENTINEL"}}));
+       console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:100,output_tokens:20,cached_input_tokens:10}}));
        writeFileSync(value("--output-last-message"),"Configuration verified.");`;
       await writeFile(
         path.join(dir, bin),
@@ -2848,7 +2926,7 @@ test(
         repo: "app",
         templateIds: [template.id],
       });
-      const child = spawn(process.execPath, ["public/bitbay-provider.mjs"], {
+      const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
         env: {
           ...process.env,
           PATH: dir + path.delimiter + process.env.PATH,
@@ -2874,7 +2952,15 @@ test(
         assert.equal(r.summary, "Configuration verified.");
         assert.equal(r.runtime.model, "fixture-model");
         assert.equal(r.runtime.effort, "high");
+        if (bin !== "agy") {
+          assert.equal(r.usage.inputTokens, bin === "claude" ? 110 : 100);
+          assert.equal(r.usage.outputTokens, 20);
+          assert.equal(r.usage.costUsd, bin === "claude" ? 0.025 : null);
+          assert.equal(r.usage.calls, 1);
+        }
         const exposed = JSON.stringify((await f.api("/api/state")).value);
+        assert.ok(!exposed.includes("PRIVATE_REASONING_SENTINEL"));
+        assert.ok(!exposed.includes("usageCheckpoint"));
         assert.ok(
           !exposed.includes("machine-only-value") &&
             !exposed.includes("unused-tool"),

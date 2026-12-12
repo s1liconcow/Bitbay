@@ -188,7 +188,7 @@ const icons = {
 };
 export function I({ n, size = 16, ...p }) {
   const Icon = icons[n] || Activity;
-  return <Icon size={size} strokeWidth={1.65} aria-hidden="true" {...p} />;
+  return <Icon size={size} strokeWidth={1.65} aria-hidden="true" {...p} class={[p.class, n === "load" ? "activity-spinner" : ""].filter(Boolean).join(" ")} />;
 }
 export const fmtTime = (t) =>
   new Date(t).toLocaleTimeString("en-GB", {

@@ -60,13 +60,6 @@ export async function providerArtifact(storage, cred, req, url, verify) {
   check(validPath(name), "Invalid artifact name.");
   const valid = (s) => {
     const r = verify(s, cred, run, lease);
-    check(
-      !r.role ||
-        r.role === "developer" ||
-        (r.role === "delegate" && r.template?.kind === "implementation"),
-      "Only implementation sessions upload build artifacts.",
-      403,
-    );
     return r;
   };
   valid((await readState(storage)).state);
@@ -93,7 +86,7 @@ export async function providerArtifact(storage, cred, req, url, verify) {
 }
 export async function artifactResponse(storage, id, preview) {
   const { state } = await readState(storage);
-  const file = state.runs
+  const file = [...state.runs, ...(state.work || []).filter((w) => w.kind === "chief")]
     .flatMap((r) => r.artifacts || [])
     .find((a) => a.id === id);
   check(file, "Artifact not found.", 404);

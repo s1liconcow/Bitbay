@@ -1386,9 +1386,9 @@ export function Chat({
         {tab === "Messages" && (
           <>
             {!!activeJobs.length && (
-              <div class="chief-working">
+              <div class={"chief-working " + (activeJobs.some((j) => j.status === "working") ? "is-running" : "is-queued")} role="status">
                 <ChiefMark />
-                Chief of Staff is working…
+                {activeJobs.find((j) => j.status === "working")?.progress || activeJobs[0]?.progress || "Chief of Staff request queued…"}
               </div>
             )}
             {typers("")}
@@ -1427,9 +1427,9 @@ export function Chat({
             thread
           />
           {activeJobs.some((j) => j.thread === root.id) && (
-            <div class="chief-working">
+            <div class={"chief-working " + (activeJobs.some((j) => j.thread === root.id && j.status === "working") ? "is-running" : "is-queued")} role="status">
               <ChiefMark />
-              Chief of Staff is working…
+              {activeJobs.find((j) => j.thread === root.id)?.progress || "Chief of Staff request queued…"}
             </div>
           )}
           {typers(root.id)}

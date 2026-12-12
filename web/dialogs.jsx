@@ -1115,20 +1115,15 @@ export function Dialog({
       <div class="dialog-body">
         <h3>Start the provider on your machine</h3>
         <p class="note">
-          Use Node 22+ and an installed harness. Run the command, then enter the
-          token when prompted.
+          Install the Bitbay CLI, then connect using this token. Provider mode
+          needs Node 22+ and an installed model harness.
         </p>
         <pre class="codebox">
-          {"curl -fsSLo bitbay-provider.mjs " +
-            location.origin +
-            "/bitbay-provider.mjs\nBITBAY_URL=" +
-            location.origin +
-            " node bitbay-provider.mjs"}
+          {"bitbay auth login --url " + location.origin + "\nbitbay provider start"}
         </pre>
         <div class="inline-actions">
-          <a class="btn" href="/bitbay-provider.mjs" download>
-            Download provider
-          </a>
+          <a class="btn" href="/install.sh" download>macOS / Linux installer</a>
+          <a class="btn" href="/install.ps1" download>Windows installer</a>
           <Copy value={token} label="Copy token" />
         </div>
         <code class="secret-code">{token}</code>

@@ -87,13 +87,14 @@ export function publicState(s, user, people = [], hostedModel) {
           ids.has(w.channel) &&
           ["queued", "working", "failed"].includes(w.status),
       )
-      .map(({ key, channel, thread, status, message, error }) => ({
+      .map(({ key, channel, thread, status, message, error, planner, log }) => ({
         key,
         channel,
         thread,
-        status,
+        status: planner?.expires > Date.now() ? "working" : status,
         message,
         error,
+        progress: log?.at(-1)?.text,
       })),
     deliveries: (s.work || [])
       .filter(
@@ -123,10 +124,17 @@ export function publicState(s, user, people = [], hostedModel) {
             ? "Hosted AI"
             : w.template.harness,
         runtime: w.runtime,
+        usage: w.usage,
+        artifacts: w.artifacts || [],
+        started: w.started,
+        completed: w.completed,
+        updated: w.updated,
+        waiting: !!w.planner && !(w.planner.expires > Date.now()),
+        waitingReason: w.status === "queued" && w.error ? "Waiting to retry · " + w.error : undefined,
         template: w.template,
         status: {
           queued: w.planner?.expires > Date.now() ? "Running" : "Queued",
-          working: "Running",
+          working: w.until && w.until < Date.now() ? "Queued" : "Running",
           done: "Completed",
           failed: "Failed",
         }[w.status],
@@ -141,7 +149,7 @@ export function publicState(s, user, people = [], hostedModel) {
           )?.at,
         })),
         summary: w.error || s.messages.find((m) => m.jobKey === w.key)?.body,
-        log: [
+        log: w.log?.length ? [{ at: w.at, text: "Received a channel request." }, ...w.log] : [
           { at: w.at, text: "Received a channel request." },
           ...(w.planner
             ? [
@@ -173,12 +181,14 @@ export function publicState(s, user, people = [], hostedModel) {
     ),
     repos: s.repos.map(({ keys, ...r }) => r),
     providers: s.providers.map(({ hash, ...p }) => p),
-    runs: s.runs.map(({ lease, finishedLease, expires, ...r }) => ({
-      ...r,
-      status:
-        r.status === "Running" && expires && expires < Date.now()
-          ? "Queued"
-          : r.status,
-    })),
+    runs: s.runs.map(({ lease, finishedLease, expires, usageCheckpoint, ...r }) => {
+      const job = s.work?.find((w) => w.kind === "session" && w.run === r.id && w.dispatch === r.dispatch);
+      const retrying = job?.status === "queued" && job.error;
+      return {
+        ...r,
+        ...(retrying ? { waitingReason: "Waiting to retry · " + job.error } : {}),
+        status: r.status === "Running" && (retrying || (expires && expires < Date.now()) || (job?.status === "working" && job.until < Date.now())) ? "Queued" : r.status,
+      };
+    }),
   };
 }

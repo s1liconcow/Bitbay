@@ -13,6 +13,18 @@ Bitbay is a shared engineering workspace for conversations, issues, coding agent
 
 Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. The public board opens a separate demo for each browser. Under **Appearance**, workspace admins can choose Atelier, Graphite or Bitbay Terminal and customize the name, accent and logo. Atelier is the default appearance.
 
+## Mission Control activity and usage
+
+Mission Control shows queued and running sessions, their latest execution milestone, elapsed time, and repository/provider waits. The issue board and channel chief also show activity while work is happening. Running indicators stop when work finishes, pauses or fails; animations respect reduced-motion settings. Hosted steps notify connected clients as they execute, with polling as a fallback. Local providers send public tool milestones on their heartbeats; private reasoning, tool arguments and raw command output are not included.
+
+The task usage table and session inspector show model IDs, input/output tokens, cached input tokens and USD model costs. Hosted inference retains provider usage; the downloadable provider collects Codex turn usage, Claude result usage/cost and Ollama token counts. Download and restart an existing provider to enable the new reporting. Old tasks and unsupported reports show **Not reported**, not zero. Cumulative provider updates are deduplicated within each execution lease and new attempts add to the task total.
+
+Costs supplied by a provider are reported costs. Where a verified Workers AI rate is available, token-based estimates are marked **≈**; the rate table and verification date live in `public/usage.js`. **+** denotes partial usage. Totals cover active tasks and tasks started or completed in the selected period, and display reporting coverage. Cost per reported task excludes tasks without cost reports. These are model usage costs, excluding infrastructure, subscriptions, free-tier allowances and account discounts.
+
+## Bitbay CLI
+
+Install the native macOS, Windows or Linux CLI from **Providers**. Its Charm terminal dashboard shows live tasks and usage; agents use the same commands with `--json --no-input`. Run `bitbay auth login`, then `bitbay provider start` to connect a local worker. Native harnesses receive short-lived task credentials for workspace repositories and artifact uploads/downloads. See the [CLI installation and command guide](cli/README.md).
+
 ## Agent templates
 
 Open **Agent templates** to inspect the workspace roster. Bitbay starts with the Chief of Staff, Software engineer, Design reviewer and Prototyper. Workspace admins can edit a template or duplicate one for a new specialty. Choose a harness and a linked provider to see its models and thinking efforts. **Any compatible machine** combines the available choices. A single machine must support the selected model, effort and MCP servers together. **Provider default** lets the provider choose. If a saved selection becomes unavailable, choose a replacement before saving.

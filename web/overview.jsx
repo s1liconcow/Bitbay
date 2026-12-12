@@ -1,5 +1,6 @@
 import { h } from "preact";
 import { useState } from "preact/hooks";
+import { MissionWork } from "./activity.jsx";
 import {
   I,
   Pill,
@@ -164,11 +165,11 @@ export function Stream({ events, openEvent, expanded = false, go }) {
     </section>
   );
 }
-export function Overview({ data, hours, open, go, openEvent, user }) {
+export function Overview({ data, hours, open, go, openEvent, user, online }) {
   const now = Date.now(),
     visible = data.events.filter((e) => e.at >= now - hours * 3600000),
     series = bins(visible, hours),
-    runs = data.runs.filter((r) => r.status === "Running").length,
+    runs = [...data.runs, ...(data.chiefSessions || [])].filter((r) => r.status === "Running").length,
     issues = data.issues.filter((i) => i.stage !== "Done").length;
   const metrics = [
     ["Active runs", runs, "agent", "runs"],
@@ -251,6 +252,7 @@ export function Overview({ data, hours, open, go, openEvent, user }) {
           })}
         </div>
       </section>
+      <MissionWork {...{ data, hours, open, online }} />
       <div class="dashboard-grid">
         <Stream events={visible} openEvent={openEvent} go={go} />
         <div class="dashboard-aside">

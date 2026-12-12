@@ -3,6 +3,7 @@ import { mkdir, cp, rm } from "node:fs/promises";
 await mkdir("dist", { recursive: true });
 await rm("dist/assets", { force: true, recursive: true });
 await cp("public", "dist/assets", { recursive: true });
+await cp("cli/internal/provider/runner.mjs", "dist/assets/bitbay-provider.mjs");
 await build({
   entryPoints: ["web/app.jsx"],
   outfile: "dist/assets/app.js",

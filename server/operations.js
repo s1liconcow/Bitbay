@@ -39,6 +39,7 @@ import {
   laneFor,
 } from "../public/workflow.js";
 import { randomToken, tokenHash, readAuth } from "./auth-store.js";
+import { recordProviderUsage } from "../public/usage.js";
 import { hasRole } from "../public/permissions.js";
 import { event, transact, readState } from "./state.js";
 import { ensureRepo, editFile } from "./git.js";
@@ -595,15 +596,16 @@ export function credentials(value, kind) {
   );
   return { tenant, id, hash: tokenHash(secret) };
 }
-function claimPlanner(w, provider, token, now) {
+function claimPlanner(w, provider, token, now, workspaceId) {
   const { planner, template } = w;
   planner.provider = provider.id;
   planner.claimed = now;
   planner.lease = tokenHash(token);
   planner.expires = now + 180000;
   w.runtime = providerRuntime(provider, template);
-  // Planning is inference only. No repository, Git credential or action
-  // authority is issued to the provider.
+  logRun(w, "Planning on " + provider.name + ".");
+  // The short-lived task token permits workspace tools. Chief tool calls
+  // recheck the requester's current role before mutations.
   return {
     job: {
       id: w.key,
@@ -614,6 +616,7 @@ function claimPlanner(w, provider, token, now) {
       systemInstructions: planner.systemInstructions,
       prompt: planner.prompt,
       lease: token,
+      agentToken: "rdr." + workspaceId + "." + w.key + "." + token,
     },
   };
 }
@@ -632,9 +635,13 @@ function plannerWork(w, provider, action, b, proof, now) {
   );
   if (action === "heartbeat") {
     p.expires = now + 180000;
+    if (b.message) logRun(w, String(b.message).slice(0, 700));
+    recordProviderUsage(w, b.usage, proof);
     return { status: "Running" };
   }
   check(action === "finish", "Unknown provider action.", 404);
+  recordProviderUsage(w, b.usage, proof);
+  logRun(w, b.failed ? "Local planning failed." : "Local plan received. Applying actions.");
   w.plannerResult = b.failed
     ? { failed: true }
     : { answer: field(b.answer, "a chief plan", 20000) };
@@ -697,7 +704,7 @@ export async function providerWork(storage, cred, action, b) {
             canClaimTemplate(provider, w.template) &&
             s.messages.some((m) => m.id === w.message && !m.deleted),
         );
-        if (pending) return claimPlanner(pending, provider, token, now);
+        if (pending) return claimPlanner(pending, provider, token, now, storage.workspaceId);
       }
       const job = busy
         ? null
@@ -776,6 +783,7 @@ export async function providerWork(storage, cred, action, b) {
           branch: job.branch,
           lease: token,
           gitToken: "rdr." + storage.workspaceId + "." + job.id + "." + token,
+          agentToken: "rdr." + storage.workspaceId + "." + job.id + "." + token,
         },
       };
     }
@@ -796,6 +804,7 @@ export async function providerWork(storage, cred, action, b) {
     );
     if (action === "heartbeat") {
       r.expires = now + 180000;
+      recordProviderUsage(r, b.usage, proof);
       if (b.message && r.log.length < 300)
         r.log.push({ at: now, text: String(b.message).slice(0, 700) });
       const seen = new Set(Array.isArray(b.applied) ? b.applied : []);
@@ -807,6 +816,7 @@ export async function providerWork(storage, cred, action, b) {
       };
     }
     check(action === "finish", "Unknown provider action.", 404);
+    recordProviderUsage(r, b.usage, proof);
     const repo = byId(s.repos, r.repo, "Repository"),
       head = repo.refs[r.branch],
       issue = byId(s.issues, r.issue, "Issue");
@@ -948,6 +958,13 @@ export async function providerWork(storage, cred, action, b) {
   return result || { job: null };
 }
 export async function authorizeGit(storage, repo, token, context) {
+  if (token.startsWith("rdp.")) {
+    const cred = credentials(token, "rdp");
+    check(cred.tenant === storage.workspaceId, "Wrong workspace credential.", 401);
+    const validate = (s) => check(s.providers.some((p) => p.id === cred.id && p.hash === cred.hash), "Provider token was revoked.", 401);
+    validate((await readState(storage)).state);
+    return { name: "Bitbay CLI", write: false, recheck: validate };
+  }
   const runOnly = token.startsWith("rdr."),
     cred = credentials(token, runOnly ? "rdr" : "rdg");
   check(
@@ -957,11 +974,20 @@ export async function authorizeGit(storage, repo, token, context) {
   );
   const { state } = await readState(storage);
   if (runOnly) {
+    const chief = state.work?.find((w) => w.kind === "chief" && w.key === cred.id);
+    if (chief) {
+      const validate = (s) => {
+        const w = s.work?.find((w) => w.key === cred.id);
+        check(w?.status === "queued" && w.planner?.lease === cred.hash && w.planner.expires > Date.now() && w.notBefore > Date.now() && s.providers.some((p) => p.id === w.planner.provider), "Chief task token expired.", 401);
+      };
+      validate(state);
+      await (await import("./chief.js")).principal(context, storage, chief, state);
+      return { name: "Chief of Staff", write: false, recheck: validate };
+    }
     const validate = (s) => {
       const r = s.runs.find(
         (r) =>
           r.id === cred.id &&
-          r.repo === repo &&
           r.lease === cred.hash &&
           activeLease(r),
       );
@@ -972,7 +998,7 @@ export async function authorizeGit(storage, repo, token, context) {
     return {
       name: r.harness,
       branch: r.branch,
-      base: r.base,
+      base: r.repo === repo ? r.base : byId(state.repos, repo, "Repository").refs.main,
       write:
         !r.role ||
         r.role === "developer" ||

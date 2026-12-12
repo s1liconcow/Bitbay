@@ -211,7 +211,7 @@ export function cloudBindings(cfg, getToken = metadataToken(), send = fetch) {
           .map((p) => p.text || "")
           .join("");
         if (!response) throw Error("Vertex returned no candidate text");
-        return { response };
+        return { response, ...(v.usageMetadata ? { usageMetadata: v.usageMetadata } : {}) };
       },
     },
   };

@@ -599,7 +599,7 @@ function App() {
               </div>
             )}
             {view === "overview" ? (
-              <Overview {...{ data, hours, open, go, openEvent, user }} />
+              <Overview {...{ data, hours, open, go, openEvent, user, online }} />
             ) : view === "templates" ? (
               <AgentTemplates {...{ data, user, open }} />
             ) : view === "appearance" ? (

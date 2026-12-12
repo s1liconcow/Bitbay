@@ -1,4 +1,5 @@
 import { appendTrace, readTrace, traceEnabled } from "./run-trace.js";
+import { cliCredential, handleCli } from "./cli.js";
 import {
   providerArtifact,
   artifactResponse,
@@ -137,6 +138,16 @@ async function main(request, env, execution) {
       m[3],
       await authorizeGit(tenant, m[2], token, ctx),
     );
+  }
+  if (p === "/api/cli" || p === "/api/cli/artifact") {
+    const cred = cliCredential((request.headers.get("Authorization") || "").replace(/^Bearer /, ""));
+    const tenant = tenantStorage(storage, cred.tenant);
+    const response = await handleCli(request, tenant, ctx, cred);
+    if (request.method === "POST") {
+      const update = async () => { await wake(env, tenant, execution); await signal(env, tenant); };
+      if (execution) execution.waitUntil(update()); else await update();
+    }
+    return response;
   }
   if (p.startsWith("/api/provider/")) {
     check(request.method === "POST", "Use POST.", 405);
