@@ -18,6 +18,8 @@ import { editAuth, randomToken, tokenHash } from "../server/auth-store.js";
 import { command, providerWork, credentials } from "../server/operations.js";
 import { transact, publicState, readState } from "../server/state.js";
 import { repoView } from "../server/git.js";
+import { templateInstructions } from "../server/templates.js";
+import { blankState } from "../server/seed.js";
 import { templateOptions, starterTemplates } from "../public/templates.js";
 import { installer, version } from "../scripts/cli-release.mjs";
 
@@ -89,7 +91,7 @@ test("CLI task credentials can use workspace repos and artifacts, then expire wi
   const { job } = await providerWork(f.storage, credentials(provider.token, "rdp"), "claim", { protocol: 5, models: [], mcpServers: [] });
   const headers = { Authorization: "Bearer " + job.agentToken };
   const call = (command, args = {}) => f.api("/api/cli", { command, args, requestId: crypto.randomUUID() }, headers);
-  assert.deepEqual((await call("repos.list")).value.map((r) => r.id), ["primary", "reference"]);
+  assert.deepEqual((await call("repos.list")).value.map((r) => r.id), ["primary", "reference", "skills"]);
   assert.equal((await call("repos.read", { repo: "reference", path: "README.md" })).status, 200);
   assert.equal((await call("repos.create", { name: "agent-created" })).status, 200);
   const { authorizeGit } = await import("../server/operations.js");
@@ -2568,6 +2570,263 @@ test("the downloadable provider runs an Ollama chief without a repository", asyn
   assert.ok(calls[0].system.includes(starterTemplates[0].systemPrompt));
 });
 
+test("fresh and demo workspaces get isolated, pinned starter skills on first use", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const demo = tenantStorage(f.root, "demo-" + "a".repeat(64));
+  demo.demoTime = Date.now();
+  for (const storage of [f.storage, demo]) {
+    const { state } = await readState(storage);
+    const library = state.repos.find((r) => r.skillLibrary);
+    assert.equal(library.id, "skills");
+    assert.equal(await storage.get("workspace.json"), undefined);
+    const [a, b] = await Promise.all(
+      [1, 2].map(() => repoView(storage, library.id, "main")),
+    );
+    assert.equal(a.head, library.refs.main);
+    assert.equal(a.head, b.head);
+    assert.ok(a.files.includes("README.md"));
+    assert.ok(!a.files.includes("src/index.js"));
+    const current = (await readState(storage)).state;
+    assert.equal(current.repos.filter((r) => r.skillLibrary).length, 1);
+    assert.deepEqual(current.agentTemplates, state.agentTemplates);
+    const defaults = {
+      engineer: "verify-local",
+      design: "impeccable",
+      prototyper: "pixelcore",
+    };
+    for (const template of current.agentTemplates) {
+      const name = defaults[template.id];
+      if (!name) {
+        assert.deepEqual(template.skills, []);
+        continue;
+      }
+      const path = name + "/SKILL.md";
+      assert.ok(a.files.includes(name + "/UPSTREAM.md"));
+      assert.ok(a.files.includes(name + "/LICENSE"));
+      const { content } = await repoView(storage, library.id, "main", path);
+      assert.ok(content.includes("name: " + name));
+      assert.ok(content.includes("https://github.com/"));
+      assert.ok(Buffer.byteLength(content) <= 16384);
+      const [pin] = template.skills;
+      assert.equal(pin.commit, a.head);
+      assert.equal(pin.path, path);
+      assert.equal(pin.bytes, Buffer.byteLength(content));
+      assert.ok(
+        (await templateInstructions(storage, template)).includes(content),
+      );
+    }
+    if (!storage.demo)
+      await f.doCommand("git.edit", {
+        repo: library.id,
+        path: "impeccable/SKILL.md",
+        base: a.head,
+        content: "Workspace-specific guidance",
+        message: "Edit our copy",
+      });
+  }
+  const { content } = await repoView(
+    f.storage,
+    "skills",
+    "main",
+    "impeccable/SKILL.md",
+  );
+  assert.equal(content, "Workspace-specific guidance");
+});
+
+test("adding a library preserves an existing skills project and saved template selections", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const prior = blankState();
+  prior.agentTemplates = structuredClone(starterTemplates);
+  prior.agentTemplates[1].revision = 3;
+  prior.agentTemplates[1].systemPrompt = "Keep our prompt.";
+  prior.repos.push({
+    id: "skills",
+    name: "skills",
+    refs: {},
+    keys: [],
+    created: 1,
+  });
+  await f.storage.put("workspace.json", JSON.stringify(prior));
+  const { state } = (await f.api("/api/state")).value;
+  assert.deepEqual(state.agentTemplates, prior.agentTemplates);
+  assert.equal(state.repos.find((r) => r.skillLibrary).id, "bitbay-skills");
+  assert.ok(
+    (await repoView(f.storage, "skills", "main")).files.includes(
+      "src/index.js",
+    ),
+  );
+  assert.ok(
+    (await repoView(f.storage, "bitbay-skills", "main")).files.includes(
+      "pixelcore/SKILL.md",
+    ),
+  );
+  assert.deepEqual(
+    (await readState(f.storage)).state.agentTemplates,
+    prior.agentTemplates,
+  );
+});
+
+test("automatic delivery waits for a project when only the skills library exists", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  await f.doCommand("issue.create", {
+    title: "Check service",
+    automate: true,
+    builderTemplate: "engineer",
+  });
+  const waiting = (await readState(f.storage)).state;
+  assert.equal(waiting.issues[0].flow.phase, "waiting");
+  assert.equal(waiting.runs.length, 0);
+  await f.doCommand("repo.create", { name: "service" });
+  const { state } = await readState(f.storage);
+  assert.equal(state.runs[0].repo, "service");
+  assert.match(
+    await templateInstructions(f.storage, state.runs[0].template),
+    /# Verify Local/,
+  );
+});
+
+test("disabling skills keeps pins, skips their instructions and leaves queued sessions intact", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const snapshot = async () => (await f.api("/api/state")).value.state;
+  const engineer = async () =>
+    (await snapshot()).agentTemplates.find((t) => t.id === "engineer");
+  const original = await engineer();
+  const pin = original.skills[0];
+  await f.doCommand("repo.create", { name: "service" });
+  const issue = await f.doCommand("issue.create", { title: "Check retries" });
+  const queued = await f.doCommand("agent.delegate", {
+    repo: "service",
+    issue: issue.id,
+    templateIds: [original.id],
+  });
+  const edit = await f.doCommand("git.edit", {
+    repo: pin.repo,
+    path: pin.path,
+    base: pin.commit,
+    message: "Change the playbook",
+    content: "Updated guidance",
+  });
+  const disabled = { ...pin, enabled: false };
+  const second = { repo: pin.repo, path: "pixelcore/SKILL.md", commit: "main" };
+  await f.doCommand("template.save", {
+    ...original,
+    skills: [disabled, second],
+  });
+  const switched = await engineer();
+  assert.deepEqual(switched.skills[0], disabled);
+  const instructions = await templateInstructions(f.storage, switched);
+  assert.match(instructions, /# Pixelcore/);
+  assert.doesNotMatch(instructions, /Verify Local|Updated guidance/);
+  const provider = await f.doCommand("provider.create", {
+    name: "Dev",
+    harness: original.harness,
+  });
+  const { job } = await providerWork(
+    f.storage,
+    credentials(provider.token, "rdp"),
+    "claim",
+    { protocol: 5, models: [], mcpServers: [] },
+  );
+  assert.equal(job.id, queued.id);
+  assert.match(job.systemInstructions, /# Verify Local/);
+  assert.doesNotMatch(job.systemInstructions, /Pixelcore|Updated guidance/);
+  await f.doCommand("template.save", {
+    ...switched,
+    skills: [{ ...switched.skills[0], enabled: true }],
+  });
+  const restored = await engineer();
+  assert.deepEqual(restored.skills, [pin]);
+  await f.doCommand("template.save", {
+    ...restored,
+    skills: [{ ...pin, commit: "main" }],
+  });
+  assert.equal((await engineer()).skills[0].commit, edit.head);
+  assert.match(
+    await templateInstructions(f.storage, await engineer()),
+    /Updated guidance/,
+  );
+  for (const skills of [
+    [{ ...pin, enabled: "false" }],
+    [pin, disabled],
+    Array(7).fill(pin),
+  ]) {
+    const invalid = await f.api("/api/command", {
+      ...(await engineer()),
+      type: "template.save",
+      skills,
+      requestId: crypto.randomUUID(),
+    });
+    assert.equal(invalid.status, 400);
+  }
+});
+
+test("a partial library write retries safely and a disabled custom guide stays out of the chief's prompt", async (t) => {
+  const calls = [];
+  const f = await fixture({
+    AI: {
+      async run(model, input) {
+        calls.push(input.messages[0].content);
+        return { response: { reply: "Ready", actions: [] } };
+      },
+    },
+  });
+  t.after(f.close);
+  let interrupted = false;
+  const storage = {
+    ...f.storage,
+    async put(key, ...args) {
+      if (!interrupted && key.startsWith("git/skills/")) {
+        interrupted = true;
+        throw Error("Interrupted");
+      }
+      return f.storage.put(key, ...args);
+    },
+  };
+  await assert.rejects(
+    transact(storage, "first", () => true),
+    /Interrupted/,
+  );
+  assert.equal(await f.storage.get("workspace.json"), undefined);
+  const { state } = await transact(storage, "first", () => true);
+  const library = state.repos.find((r) => r.skillLibrary);
+  const path = "review/SKILL.md";
+  await f.doCommand("git.edit", {
+    repo: library.id,
+    path,
+    base: library.refs.main,
+    message: "Add review skill",
+    content: "Private review checklist",
+  });
+  const [chief, engineer] = state.agentTemplates;
+  const custom = { repo: library.id, path, commit: "main", enabled: false };
+  await f.doCommand("template.save", {
+    ...chief,
+    skills: [...engineer.skills, custom],
+  });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@chief What is next?",
+  });
+  assert.match(calls[0], /# Verify Local/);
+  assert.doesNotMatch(calls[0], /Private review checklist/);
+  const saved = (await readState(storage)).state.agentTemplates[0];
+  assert.equal(saved.skills[1].enabled, false);
+  await f.doCommand("template.save", {
+    ...saved,
+    skills: [{ ...saved.skills[1], enabled: true }],
+  });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@chief How should we review?",
+  });
+  assert.match(calls[1], /Private review checklist/);
+  assert.doesNotMatch(calls[1], /# Verify Local/);
+});
+
 test("Git skills pin to an immutable commit and template claims enforce provider, model, effort and MCP", async (t) => {
   const f = await fixture();
   t.after(f.close);
@@ -3376,7 +3635,9 @@ test("a lost R2 write cannot publish memory and reads repair an interrupted inde
   const f = await memoryFixture(t);
   const store = f.storage, put = store.put;
   let attempts = 0;
-  store.put = (...args) => ++attempts === 1 ? null : put(...args);
+  // Lose the workspace comparison, after any immutable skill objects are stored.
+  store.put = (...args) =>
+    args[0] === "workspace.json" && ++attempts === 1 ? null : put(...args);
   await transact(store, null, s => {
     s.runs.push({ id: "run-cas", log: [{ at: 1, text: attempts ? "committed" : "ghost" }] });
     return {};

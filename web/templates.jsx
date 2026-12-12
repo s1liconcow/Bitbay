@@ -11,6 +11,13 @@ import {
   templateRoster,
 } from "../public/templates.js";
 import { laneFor } from "../public/workflow.js";
+import {
+  enabledSkills,
+  maxSkills,
+  projectRepos,
+  starterSkill,
+  starterSkills,
+} from "../public/skills.js";
 
 const kinds = {
   chief: "Coordinator",
@@ -32,6 +39,7 @@ const blank = {
 };
 
 export function TemplateDetails({ template: t, data }) {
+  const library = data.repos.find((r) => r.skillLibrary);
   return (
     <div class="template-details">
       <dl>
@@ -65,10 +73,12 @@ export function TemplateDetails({ template: t, data }) {
           <ul>
             {t.skills.map((s) => (
               <li key={s.repo + s.path}>
+                {starterSkill(library, s)?.name}{" "}
                 <code>
                   {s.repo}/{s.path}
                 </code>{" "}
                 <small title={s.commit}>{s.commit.slice(0, 12)}</small>
+                {s.enabled === false && <small> · Disabled</small>}
               </li>
             ))}
           </ul>
@@ -78,9 +88,15 @@ export function TemplateDetails({ template: t, data }) {
   );
 }
 export function AgentTemplates({ data, user, open }) {
+  const library = data.repos.find((r) => r.skillLibrary);
   return (
     <section class="template-roster">
       <div class="roster-actions">
+        {library && (
+          <a class="btn" href={"#repo/" + library.id}>
+            <I n="book" size={15} /> Skills repository
+          </a>
+        )}
         {user.role !== "viewer" && (
           <Button icon="play" onClick={() => open("delegate")}>
             Delegate work
@@ -112,6 +128,15 @@ export function AgentTemplates({ data, user, open }) {
               <I n="terminal" size={13} />
               {t.harness}
               {t.model && <span> · {t.model}</span>}
+            </span>
+            <span class="roster-skills">
+              <I n="book" size={13} />
+              {enabledSkills(t.skills)
+                .map(
+                  (s) =>
+                    starterSkill(library, s)?.name || s.repo + "/" + s.path,
+                )
+                .join(", ") || "No skills enabled"}
             </span>
           </button>
         ))}
@@ -198,12 +223,6 @@ export function TemplateEditor({
       supported.includes(name),
     );
     set(next);
-  }
-  function setSkill(index, key, value) {
-    update(
-      "skills",
-      v.skills.map((s, n) => (index === n ? { ...s, [key]: value } : s)),
-    );
   }
   return (
     <Form
@@ -397,69 +416,152 @@ export function TemplateEditor({
           )}
         </fieldset>
       )}
-      <section class="template-skills">
-        <h4>Git skills</h4>
-        <p class="note">
-          Choose a SKILL.md in a workspace repository. Saving resolves main to a
-          commit so every session loads the same instructions.
-        </p>
-        {v.skills.map((s, n) => (
-          <div class="skill-inputs" key={n}>
-            <Field label="Skill repository">
-              <select
-                required
-                value={s.repo}
-                onChange={(e) => setSkill(n, "repo", e.target.value)}
-              >
-                {data.repos.map((r) => (
-                  <option value={r.id}>{r.name}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Skill path">
-              <input
-                required
-                value={s.path}
-                placeholder="skills/design/SKILL.md"
-                onInput={(e) => setSkill(n, "path", e.target.value)}
-              />
-            </Field>
-            <Field label="Revision">
-              <input
-                required
-                value={s.commit}
-                placeholder="main or commit SHA"
-                onInput={(e) => setSkill(n, "commit", e.target.value.trim())}
-              />
-            </Field>
-            <Button
-              type="button"
-              aria-label="Remove skill"
-              icon="x"
-              onClick={() =>
-                update(
-                  "skills",
-                  v.skills.filter((_, i) => i !== n),
-                )
-              }
-            />
-          </div>
-        ))}
-        <Button
-          type="button"
-          disabled={!data.repos.length || v.skills.length >= 6}
-          icon="plus"
-          onClick={() =>
-            update("skills", [
-              ...v.skills,
-              { repo: data.repos[0].id, path: "", commit: "main" },
-            ])
-          }
-        >
-          Add Git skill
-        </Button>
-      </section>
+      <SkillPicker
+        data={data}
+        skills={v.skills}
+        onChange={(skills) => update("skills", skills)}
+      />
     </Form>
+  );
+}
+function SkillPicker({ data, skills, onChange }) {
+  const library = data.repos.find((r) => r.skillLibrary);
+  const active = enabledSkills(skills).length;
+  const selected = new Map();
+  const custom = [];
+  for (const ref of skills) {
+    const guide = starterSkill(library, ref);
+    if (guide && !selected.has(guide)) selected.set(guide, ref);
+    else custom.push(ref);
+  }
+  const edit = (ref, change) =>
+    onChange(skills.map((s) => (s === ref ? { ...s, ...change } : s)));
+  function toggle(ref, guide) {
+    const checked = !!ref && ref.enabled !== false;
+    return (
+      <input
+        type="checkbox"
+        aria-label={guide?.name || "Enable " + ref.repo + "/" + ref.path}
+        checked={checked}
+        disabled={!checked && active >= maxSkills}
+        onChange={(e) =>
+          ref
+            ? edit(ref, { enabled: e.target.checked })
+            : onChange([
+                ...skills,
+                { repo: library.id, path: guide.path, commit: "main" },
+              ])
+        }
+      />
+    );
+  }
+  return (
+    <section class="template-skills">
+      <div class="card-line">
+        <h4>Git skills</h4>
+        <small>
+          {active} of {maxSkills} enabled
+        </small>
+      </div>
+      <p class="note">
+        New sessions load the selected Markdown guides. Saving pins each guide
+        to a commit. Disabled skills keep their pins.
+      </p>
+      {library && (
+        <div class="skill-library">
+          {starterSkills.map((guide) => {
+            const ref = selected.get(guide);
+            const pin = ref?.commit;
+            return (
+              <div class="skill-row" key={guide.path}>
+                <label>
+                  {toggle(ref, guide)}
+                  <span>
+                    <strong>{guide.name}</strong>
+                    <small>{guide.description}</small>
+                  </span>
+                </label>
+                <div class="skill-version">
+                  <a
+                    href={guide.source}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Source <I n="up" size={11} />
+                  </a>
+                  {pin && <code title={pin}>{pin.slice(0, 8)}</code>}
+                  {pin && pin !== "main" && pin !== library.refs.main && (
+                    <button
+                      type="button"
+                      onClick={() => edit(ref, { commit: "main" })}
+                    >
+                      Use latest
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {custom.map((s, n) => (
+        <div class="skill-inputs" key={n}>
+          {toggle(s)}
+          <Field label="Skill repository">
+            <select
+              required
+              value={s.repo}
+              onChange={(e) =>
+                edit(s, { repo: e.target.value, commit: "main" })
+              }
+            >
+              {data.repos.map((r) => (
+                <option value={r.id}>{r.name}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Skill path">
+            <input
+              required
+              value={s.path}
+              placeholder="skills/design/SKILL.md"
+              onInput={(e) => edit(s, { path: e.target.value })}
+            />
+          </Field>
+          <Field label="Revision">
+            <input
+              required
+              value={s.commit}
+              placeholder="main or commit SHA"
+              onInput={(e) => edit(s, { commit: e.target.value.trim() })}
+            />
+          </Field>
+          <Button
+            type="button"
+            aria-label="Remove skill"
+            icon="x"
+            onClick={() => onChange(skills.filter((ref) => ref !== s))}
+          />
+        </div>
+      ))}
+      <Button
+        type="button"
+        disabled={
+          !data.repos.length ||
+          custom.length >= maxSkills ||
+          active >= maxSkills
+        }
+        icon="plus"
+        onClick={() =>
+          onChange([
+            ...skills,
+            { repo: library?.id || data.repos[0].id, path: "", commit: "main" },
+          ])
+        }
+      >
+        Add Git skill
+      </Button>
+    </section>
   );
 }
 export function TemplateChoices({ templates, ids, onChange }) {
@@ -489,6 +591,7 @@ export function TemplateChoices({ templates, ids, onChange }) {
 }
 export function DelegationForm({ data, initialIssue, mutate, open, notify }) {
   const roster = templateRoster(data);
+  const projects = projectRepos(data);
   const initial = initialIssue || data.issues[0];
   const suggestions = (issue) =>
     (issue && laneFor(issue, data.lanes)?.templates) || [];
@@ -503,7 +606,7 @@ export function DelegationForm({ data, initialIssue, mutate, open, notify }) {
           : "Delegate work"
       }
       icon="play"
-      disabled={!issue || !ids.length || !data.repos.length}
+      disabled={!issue || !ids.length || !projects.length}
       submit={async (b) => {
         const r = await mutate("agent.delegate", {
           ...b,
@@ -545,9 +648,9 @@ export function DelegationForm({ data, initialIssue, mutate, open, notify }) {
           key={issueId}
           name="repo"
           required
-          defaultValue={issue?.flow?.repo || data.repos[0]?.id}
+          defaultValue={issue?.flow?.repo || projects[0]?.id}
         >
-          {data.repos.map((r) => (
+          {projects.map((r) => (
             <option value={r.id}>{r.name}</option>
           ))}
         </select>
@@ -574,7 +677,7 @@ export function DelegationForm({ data, initialIssue, mutate, open, notify }) {
           placeholder="Use the issue description, or give these agents a specific assignment."
         />
       </Field>
-      {!data.repos.length && (
+      {!projects.length && (
         <p class="note">Create a workspace repository to delegate work.</p>
       )}
     </Form>

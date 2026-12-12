@@ -1,5 +1,6 @@
 import { memoryGuidance, recall } from "./memory.js";
 import { templateRoster } from "../public/templates.js";
+import { projectRepos } from "../public/skills.js";
 import {
   team,
   explicitAgents,
@@ -182,14 +183,15 @@ export async function handleAddress(ctx, storage, job, guard) {
         return reply("Added your instructions to the session.", prior);
       }
       const words = job.body.toLowerCase().split(/[^a-z0-9-]+/);
-      const repos = s.repos.filter((r) => words.includes(r.id));
+      const projects = projectRepos(s);
+      const repos = projects.filter((r) => words.includes(r.id));
       const repo =
         repos.length === 1
           ? repos[0].id
           : !repos.length &&
             (issue.flow?.repo ||
               s.channels.find((c) => c.id === job.channel)?.repo ||
-              (s.repos.length === 1 && s.repos[0].id));
+              (projects.length === 1 && projects[0].id));
       if (!repo)
         return reply(
           "Include the workspace repository name with " +

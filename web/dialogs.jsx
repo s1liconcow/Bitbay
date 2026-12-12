@@ -4,6 +4,7 @@ import {
   DelegationForm,
 } from "./templates.jsx";
 import { templateRoster } from "../public/templates.js";
+import { projectRepos } from "../public/skills.js";
 import { Delivery, Session } from "./delivery.jsx";
 import { CliSetup } from "./cli-setup.jsx";
 import { agentDirectory } from "../public/team.js";
@@ -941,7 +942,8 @@ export function Dialog({
     );
   }
   if (m.kind === "queue") {
-    if (!data.issues.length || !data.repos.length)
+    const projects = projectRepos(data);
+    if (!data.issues.length || !projects.length)
       body = (
         <div class="dialog-body">
           <Empty
@@ -984,8 +986,8 @@ export function Dialog({
           <div class="field-grid">
             <Field label="Repository">
               {choices(
-                data.repos.map((r) => r.id),
-                data.repos[0]?.id,
+                projects.map((r) => r.id),
+                projects[0]?.id,
                 "repo",
               )}
             </Field>

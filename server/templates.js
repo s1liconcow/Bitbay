@@ -3,6 +3,13 @@ import { byId, check, choice, field } from "./domain.js";
 import { GitStore, ensureRepo, validPath } from "./git.js";
 import { readState, transact } from "./state.js";
 import {
+  enabledSkills,
+  maxSkills,
+  maxSkillBytes,
+  starterSkill,
+  starterSkills,
+} from "../public/skills.js";
+import {
   hostedCatalog,
   effortChoices,
   mcpHarness,
@@ -44,7 +51,7 @@ export function selectedTemplates(s, ids, allowEmpty = false) {
     return t;
   });
 }
-async function pinSkill(storage, ref) {
+async function pinSkill(storage, ref, repositories) {
   check(
     ref &&
       typeof ref.repo === "string" &&
@@ -53,7 +60,14 @@ async function pinSkill(storage, ref) {
       /(^|\/)SKILL\.md$/.test(ref.path),
     "Choose a repository path ending in SKILL.md.",
   );
-  const repo = await ensureRepo(storage, ref.repo);
+  check(
+    ref.enabled === undefined || typeof ref.enabled === "boolean",
+    "Skill enabled must be true or false.",
+  );
+  // Several guides can be the very first use of the same repository.
+  if (!repositories.has(ref.repo))
+    repositories.set(ref.repo, ensureRepo(storage, ref.repo));
+  const repo = await repositories.get(ref.repo);
   const commit =
     !ref.commit || ref.commit === "main" ? repo.refs.main : ref.commit;
   check(
@@ -83,6 +97,7 @@ async function pinSkill(storage, ref) {
     commit,
     blob: file.oid,
     bytes: body.length,
+    ...(ref.enabled === false ? { enabled: false } : {}),
   };
 }
 export async function saveTemplate(storage, user, b, receipt, hostedModel) {
@@ -124,14 +139,23 @@ export async function saveTemplate(storage, user, b, receipt, hostedModel) {
     !mcpServers.length || mcpHarness(harness),
     "Select Claude Code or Codex CLI for MCP servers.",
   );
-  const refs = b.skills || [];
+  const refs = b.skills ?? [];
+  const library = before.repos.find((r) => r.skillLibrary);
   check(
-    Array.isArray(refs) && refs.length <= 6,
-    "Choose up to six Git skills.",
+    Array.isArray(refs) &&
+      refs.length <= maxSkills + starterSkills.length &&
+      refs.every((ref) => ref && typeof ref === "object") &&
+      enabledSkills(refs).length <= maxSkills &&
+      refs.filter((ref) => !starterSkill(library, ref)).length <= maxSkills,
+    "Save up to six custom skills and enable up to six skills at a time.",
   );
-  const skills = await Promise.all(refs.map((ref) => pinSkill(storage, ref)));
+  const repositories = new Map();
+  const skills = await Promise.all(
+    refs.map((ref) => pinSkill(storage, ref, repositories)),
+  );
   check(
-    skills.reduce((n, ref) => n + ref.bytes, 0) <= 32768 &&
+    enabledSkills(skills).reduce((n, ref) => n + ref.bytes, 0) <=
+      maxSkillBytes &&
       new Set(skills.map((ref) => ref.repo + "/" + ref.path)).size ===
         skills.length,
     "Use unique skills totaling at most 32 KiB.",
@@ -221,7 +245,7 @@ export function configureTemplate(s, template) {
 export async function templateInstructions(storage, t) {
   if (!t) return "";
   const sections = await Promise.all(
-    t.skills.map(async (skill) => {
+    enabledSkills(t.skills).map(async (skill) => {
       const { body } = await new GitStore(storage, skill.repo).object(
         skill.blob,
       );

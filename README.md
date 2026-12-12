@@ -52,7 +52,19 @@ To run the Chief of Staff locally, open **Chief of Staff → Edit template**, se
 
 Workspaces upgraded from the previous Bitbay recover their saved role names, prompts, harnesses and pinned model settings. Previously automatic selections follow the paired provider’s defaults. Additional custom roles start as consultations. A previously local chief is also available as a worker template.
 
-For a reusable skill, commit a UTF-8 `SKILL.md` to a workspace repository, for example `playbooks/keyboard-review/SKILL.md`. Choose **Add Git skill**, select the repository and path, and enter `main` or a full commit SHA. Saving pins the commit and blob. The runner loads that Markdown into the agent’s instructions. Set the revision to `main` again to adopt a later edit. Each queued session keeps its own template revision and skill pins.
+Open **Agent templates → Skills repository** to browse and edit the workspace's Git repository of skills. Each folder includes a compact Bitbay guide (`SKILL.md`), the original instructions (`UPSTREAM.md`) and the upstream license. Bitbay loads Markdown only. Install optional engines, binaries or scripts separately on the provider.
+
+| Starter template | Enabled guide | Use |
+|---|---|---|
+| Software engineer | [Verify Local](https://github.com/s1liconcow/verify-local) | Service retries, fault injection and replay |
+| Design reviewer | [Impeccable](https://impeccable.style/) | Interface design, usability and accessibility |
+| Prototyper | [Pixelcore](https://github.com/xikhar/pixelcore) | Pixel art and 2D games |
+
+The Chief of Staff starts without skills. Existing saved templates keep their selections. If a repository already uses the name `skills`, Bitbay gives the new library a unique name. Automatic delivery waits for a project repository.
+
+In **Edit template → Git skills**, check or uncheck guides and save. Each enabled guide adds its pinned text to new sessions. Disabling a skill preserves its commit for later use. Choose **Use latest** to adopt changes on the library's `main` branch. Queued sessions retain their original template revision and skill pins.
+
+For a custom skill, commit a UTF-8 `SKILL.md` to any workspace repository, for example `playbooks/keyboard-review/SKILL.md`. Choose **Add Git skill**, select the repository and path, and enter `main` or a full commit SHA. Set the revision to `main` again to adopt a later edit. A template can enable up to six unique skills, at most 16 KiB each and 32 KiB combined.
 
 In **Issue board → Workflow**, choose suggested agents for each stage. The default Design stage suggests the Design reviewer and Prototyper. Ask the chief, for example, “@chief Have the design reviewer and prototyper assess ENG-142 in console-web.” You can also use `/delegate ENG-142 console-web design,prototyper` or `/delegate ENG-142 console-web stage` in a channel. Append `--` and an assignment to give the agents more context. The chief posts links to the separate sessions, and each agent replies in that thread. From an issue, **Delegate work** lets you override the stage suggestions. You can address a template directly, for example `@template-design ENG-142 console-web review keyboard navigation`. Mention it again in the same thread to steer an active session. Slack integrations can map template handles to bot users or user groups.
 

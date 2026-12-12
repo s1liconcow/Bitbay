@@ -202,8 +202,12 @@ function commitLinks(b) {
   return { tree, parents };
 }
 export async function ensureRepo(storage, id) {
-  const { state } = await readState(storage),
+  const { state, publishSkills } = await readState(storage),
     r = byId(state.repos, id, "Repository");
+  if (r.skillLibrary && publishSkills) {
+    const initialized = await transact(storage, null, () => true);
+    return byId(initialized.state.repos, id, "Repository");
+  }
   if (r.refs.main) return r;
   const db = new GitStore(storage, id),
     files = {};

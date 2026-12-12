@@ -6,6 +6,7 @@ import {
   templateInstructions,
 } from "./templates.js";
 import { templateHandle, templateRoster } from "../public/templates.js";
+import { projectRepos } from "../public/skills.js";
 import { createHash, createHmac } from "node:crypto";
 import { readAuth } from "./auth-store.js";
 import { handleAccess } from "./access.js";
@@ -226,7 +227,7 @@ function snapshot(s, user, channel, people) {
             }
           : {}),
       })),
-    repos: d.repos.map((r) => ({
+    repos: projectRepos(d).map((r) => ({
       id: r.id,
       name: r.name,
       branches: Object.keys(r.refs),
@@ -321,14 +322,15 @@ function namedDelegation(text, s, channel, thread) {
         ". Its current stage has no suggested agents.",
     };
   const repoWords = new Set(text.toLowerCase().split(/[^a-z0-9-]+/));
-  const named = s.repos.filter((r) => repoWords.has(r.id));
+  const projects = projectRepos(s);
+  const named = projects.filter((r) => repoWords.has(r.id));
   const repo =
     named.length === 1
       ? named[0].id
       : !named.length &&
         (issue.flow?.repo ||
           channel.repo ||
-          (s.repos.length === 1 && s.repos[0].id));
+          (projects.length === 1 && projects[0].id));
   if (!repo)
     return {
       actions: [],

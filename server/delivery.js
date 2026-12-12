@@ -5,6 +5,7 @@ import { agentName, reviewers } from "../public/team.js";
 import { hasRole } from "../public/permissions.js";
 import { configureTemplate, selectedTemplates } from "./templates.js";
 import { laneFor, defaultLanes } from "../public/workflow.js";
+import { projectRepos } from "../public/skills.js";
 
 export function logRun(r, text, kind = "event", actor) {
   r.log ||= [];
@@ -238,10 +239,11 @@ export function startFlow(s, i, b = {}, user) {
       s.channels.find(
         (c) => c.id === (b.channel || source?.channel) && c.kind !== "dm",
       ) || s.channels.find((c) => c.kind !== "dm");
+  const projects = projectRepos(s);
   const inferred =
     ch?.repo ||
-    s.repos.find((r) => source?.body?.includes(r.name))?.id ||
-    s.repos[0]?.id;
+    projects.find((r) => source?.body?.includes(r.name))?.id ||
+    projects[0]?.id;
   const repo = b.repo ? byId(s.repos, b.repo, "Repository").id : inferred;
   i.flow = {
     phase: "waiting",

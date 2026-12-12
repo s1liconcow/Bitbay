@@ -45,6 +45,7 @@ import { hasRole } from "../public/permissions.js";
 import { event, transact, readState } from "./state.js";
 import { ensureRepo, editFile } from "./git.js";
 import { saveBranding } from "./branding.js";
+import { projectRepos } from "../public/skills.js";
 const slug = (value) => {
   const s = field(value, "a name", 60).toLowerCase();
   check(
@@ -385,8 +386,9 @@ export async function command(
             "Repository already exists.",
             409,
           );
-          check(s.repos.length < 40, "Repository limit reached.");
-          s.repos.push({
+          const projects = projectRepos(s);
+          check(projects.length < 40, "Repository limit reached.");
+          s.repos.splice(projects.length, 0, {
             id: name,
             name,
             description: String(b.description || "").slice(0, 200),

@@ -7,23 +7,23 @@ import { dmVisible, channelName, chiefId } from "./chat.js";
 import { Problem } from "./domain.js";
 import { brandingSettings } from "../public/branding.js";
 import { readLegacyState } from "./legacy-state.js";
+import { stageSkillLibrary } from "./skill-library.js";
 const key = "workspace.json";
 export async function readState(storage) {
   const object = await storage.get(key);
-  if (object)
-    return { state: restoreLegacyTemplates(await new Response(object.body).json()), etag: object.etag };
   // A read leaves the prior board intact. The first edit creates the new
   // workspace object with the same conditional write used for empty boards.
-  return {
-    state: storage.demo
+  const state = object
+    ? restoreLegacyTemplates(await new Response(object.body).json())
+    : storage.demo
       ? demoState(storage.demoTime)
-      : (await readLegacyState(storage)) ?? blankState(),
-    etag: null,
-  };
+      : (await readLegacyState(storage)) ?? blankState();
+  const publishSkills = await stageSkillLibrary(storage, state);
+  return { state, etag: object?.etag ?? null, publishSkills };
 }
 export async function transact(storage, receipt, fn) {
   for (let attempt = 0; attempt < 12; attempt++) {
-    const { state, etag } = await readState(storage);
+    const { state, etag, publishSkills } = await readState(storage);
     if (receipt) {
       const prior = state.receipts.find((r) => r.id === receipt);
       if (prior) return { state, result: prior.result };
@@ -36,6 +36,7 @@ export async function transact(storage, receipt, fn) {
       state.receipts = state.receipts.slice(0, 120);
     }
     const delta = memoryDelta(state, before);
+    await publishSkills?.();
     const saved = await storage.put(key, JSON.stringify(state), {
       contentType: "application/json",
       ...(etag ? { ifMatch: etag } : { ifNoneMatch: "*" }),
