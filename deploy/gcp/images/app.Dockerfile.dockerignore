@@ -9,6 +9,14 @@
 !web/**
 !scripts
 !scripts/build.mjs
+!scripts/cli-release.mjs
+!cli
+!cli/cmd
+!cli/cmd/bitbay
+!cli/cmd/bitbay/VERSION
+!cli/internal
+!cli/internal/provider
+!cli/internal/provider/runner.mjs
 !deploy
 !deploy/gcp
 !deploy/gcp/runtime

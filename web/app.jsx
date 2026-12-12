@@ -95,6 +95,7 @@ function App() {
     [page, P] = useState(route),
     [modal, M] = useState(null),
     [hours, H] = useState(24),
+    cliPlatform = useState(null),
     [mobile, B] = useState(false),
     [toast, Q] = useState(""),
     [retry, R] = useState(0);
@@ -630,7 +631,7 @@ function App() {
             ) : view === "integrations" ? (
               <Integrations {...{ data, open, user }} />
             ) : view === "providers" ? (
-              <Providers {...{ data, open }} />
+              <Providers {...{ data, open, cliPlatform, user }} />
             ) : (
               <Chat
                 key={channel.id}
@@ -658,7 +659,7 @@ function App() {
           key={modal.kind + ":" + modal.id}
           modal={modal}
           close={() => M(null)}
-          {...{ open, go, data, user, mutate, notify }}
+          {...{ open, go, data, user, mutate, notify, cliPlatform }}
           api={(path) =>
             call(path, undefined, user.demo ? null : user.workspaceId)
           }

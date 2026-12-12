@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import os from "node:os";
@@ -15,6 +16,7 @@ import { command, providerWork, credentials } from "../server/operations.js";
 import { transact, publicState, readState } from "../server/state.js";
 import { repoView } from "../server/git.js";
 import { templateOptions, starterTemplates } from "../public/templates.js";
+import { installer, version } from "../scripts/cli-release.mjs";
 
 test("Mission Control receives progress before inference completes and retains usage after completion", async (t) => {
   const jobs = [], notifications = [];
@@ -2142,6 +2144,46 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.equal(new URL(signedIn.url).pathname,"/app");
   assert.equal((await f.request("/bitbay-provider.mjs")).status,200);
   assert.equal(await (await f.request("/relaydeck-provider.mjs")).text(), await (await f.request("/bitbay-provider.mjs")).text());
+});
+
+test("anonymous installers use the workspace origin and reject damaged updates", {
+  skip: !["linux", "darwin"].includes(process.platform) || !["arm64", "x64"].includes(process.arch),
+}, async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "bitbay-install-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const exec = promisify(execFile);
+  const expected = `bitbay_${version}_${process.platform}_${process.arch === "arm64" ? "arm64" : "amd64"}.tar.gz`;
+  await writeFile(path.join(dir, "bitbay"), "verified binary");
+  await exec("tar", ["-czf", "test.tar.gz", "bitbay"], { cwd: dir });
+  const archive = await readFile(path.join(dir, "test.tar.gz"));
+  const checksum = createHash("sha256").update(archive).digest("hex");
+  let damaged = false;
+  const f = await fixture({ ASSETS: { async fetch(req) {
+    const p = new URL(req.url).pathname;
+    if (["/install.ps1", "/install.sh"].includes(p))
+      return new Response(await installer(p.slice(1), true));
+    if (p === `/cli/v${version}/${expected}`) return new Response(damaged ? "invalid" : archive);
+    if (p === `/cli/v${version}/checksums.txt`) return new Response(checksum + "  " + expected + "\n");
+    return new Response(null, { status: 404 });
+  } } });
+  t.after(f.close);
+  for (const p of ["/install.sh", "/install.ps1"]) {
+    const res = await fetch(f.origin + p + "?workspace=private-id");
+    assert.equal(res.status, 200);
+    const script = await res.text();
+    assert.ok(script.includes("bitbay auth login --url " + f.origin));
+    assert.doesNotMatch(script, /__BITBAY_|private-id|github\.com/i);
+  }
+  const dest = path.join(dir, "destination with spaces");
+  const run = () => exec("sh", ["-c", 'curl -fsSL "$1/install.sh" | sh', "sh", f.origin], {
+    env: { ...process.env, BITBAY_INSTALL_DIR: dest },
+  });
+  await run();
+  const installed = path.join(dest, "bitbay");
+  assert.equal(await readFile(installed, "utf8"), "verified binary");
+  damaged = true;
+  await assert.rejects(run(), /Checksum verification failed/);
+  assert.equal(await readFile(installed, "utf8"), "verified binary");
 });
 
 test("template choices require a single provider with the selected model, effort and tools", async (t) => {

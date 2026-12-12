@@ -3,6 +3,7 @@ package main
 import (
 	"charm.land/fang/v2"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"github.com/s1liconcow/Bitbay/cli/internal/app"
 	"os"
@@ -10,9 +11,11 @@ import (
 	"strings"
 )
 
-var version = "0.1.0"
+//go:embed VERSION
+var version string
 
 func main() {
+	version = strings.TrimSpace(version)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	cmd := app.New(version)

@@ -2,7 +2,7 @@
 FROM node:22-bookworm-slim AS build
 RUN --mount=type=bind,target=/src set -eu; \
     mkdir /release && cd /release && \
-    cp -R /src/package*.json /src/public /src/server /src/web /src/scripts /src/deploy . && \
+    cp -R /src/package*.json /src/public /src/server /src/web /src/scripts /src/cli /src/deploy . && \
     npm ci --no-audit --no-fund && npm run build && mkdir room && \
     node_modules/.bin/esbuild deploy/gcp/runtime/live-worker.mjs --bundle --platform=browser --format=esm --external:cloudflare:workers --outfile=room/live.mjs && \
     cp deploy/gcp/runtime/wrangler.json room/wrangler.json && \

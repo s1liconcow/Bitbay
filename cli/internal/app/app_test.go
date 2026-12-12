@@ -122,3 +122,27 @@ func TestTerminalTextCannotInjectControlSequences(t *testing.T) {
 		t.Fatal("untrusted terminal escapes rendered")
 	}
 }
+
+func TestSetupIsOfflineAndUsesTheSelectedWorkspace(t *testing.T) {
+	t.Setenv("BITBAY_CONFIG", filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("BITBAY_URL", "https://old.example")
+	t.Setenv("BITBAY_TOKEN", "rdp.workspace.provider.secret")
+	out, err := runCLI(t, "setup", "--url", "https://new.example/", "--json", "--no-input")
+	var guide map[string]string
+	if err != nil || json.Unmarshal([]byte(out), &guide) != nil ||
+		!strings.Contains(guide["install"], "https://new.example/install.") ||
+		guide["login"] != "bitbay auth login --url https://new.example" ||
+		strings.Contains(out, "secret") || strings.Contains(out, "old.example") {
+		t.Fatal(out, err)
+	}
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		_, cmd, err := installCommand(platform, "https://demo.example")
+		if err != nil || (platform == "windows") != strings.Contains(cmd, "/install.ps1") ||
+			(platform != "windows") != strings.HasSuffix(cmd, "/install.sh | sh") {
+			t.Fatal(platform, cmd, err)
+		}
+	}
+	if _, err := runCLI(t, "setup", "--url", "https://host.example;echo", "--json"); err == nil {
+		t.Fatal("unsafe host was included in a shell command")
+	}
+}

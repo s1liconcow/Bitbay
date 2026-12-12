@@ -4,27 +4,23 @@ A native CLI for macOS, Windows and Linux, built with Charm's Fang, Bubble Tea, 
 
 ## Install
 
-macOS and Linux:
+Open [the Bitbay installer](https://bitbay.dchalloner.workers.dev/cli) or **Providers** for the command for your computer. Select a different OS to install on another machine.
+
+On macOS or Linux, run
 
 ```sh
-curl -fsSL https://bitbay.dchalloner.workers.dev/install.sh -o install-bitbay.sh
-sh install-bitbay.sh
+curl -fsSL https://bitbay.dchalloner.workers.dev/install.sh | sh
 ```
 
-Windows PowerShell:
+In Windows PowerShell, run
 
 ```powershell
-Invoke-WebRequest https://bitbay.dchalloner.workers.dev/install.ps1 -OutFile install-bitbay.ps1
-./install-bitbay.ps1
+curl.exe -fsSL https://bitbay.dchalloner.workers.dev/install.ps1 | Out-String | Invoke-Expression
 ```
 
-Installers download the matching amd64 or arm64 release and verify its SHA-256 checksum. Unix installs to `~/.local/bin`; Windows installs to `%LOCALAPPDATA%\Bitbay\bin`. Set `BITBAY_INSTALL_DIR` to choose another location. Add the Unix destination to PATH if the installer reports it missing. Running the installer again updates the binary. Downloads are also available on [GitHub Releases](https://github.com/s1liconcow/Bitbay/releases).
+The installer selects amd64 or arm64 and verifies the SHA-256 checksum. Unix installs to `~/.local/bin` and Windows installs to `%LOCALAPPDATA%\Bitbay\bin`. Set `BITBAY_INSTALL_DIR` to choose another location. If your shell cannot find the command, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and run it in the current terminal. Repeat the installation to update the binary.
 
-For a source install with Go 1.26+:
-
-```sh
-go install github.com/s1liconcow/Bitbay/cli/cmd/bitbay@latest
-```
+Run `bitbay setup` to see the install, login and provider instructions offline. Use `bitbay setup --url https://your-bitbay.example` for a self-hosted workspace.
 
 ## Connect and explore
 
@@ -72,7 +68,8 @@ cd cli
 go test ./...
 go build -o bitbay ./cmd/bitbay
 cd ..
-node scripts/release-cli.mjs
+npm run build:cli
+npm run build
 ```
 
-The release script cross-compiles six targets into `dist/cli` and writes `checksums.txt`. It uses Go, Node, tar, and Python for packaging. Set `BITBAY_GO` for a specific Go executable and `BITBAY_VERSION` for the release version. The provider source is embedded from `internal/provider/runner.mjs` and also published at the original downloadable provider URL by the web build.
+The release script cross-compiles six targets into `dist/cli/v<version>` and writes `checksums.txt`. It uses Go 1.26+, Node, tar and Python. Set `BITBAY_GO` for a specific Go executable. The CLI and installers share `cmd/bitbay/VERSION`. To override it for a release, set `BITBAY_VERSION` for both build steps. The web build verifies the archives and serves them at `/cli/v<version>/`. If there is no local release, the installers use the official Bitbay downloads. The provider source is embedded from `internal/provider/runner.mjs` and also published at the original downloadable provider URL.

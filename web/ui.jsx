@@ -1,5 +1,5 @@
 import { h } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
   House,
   ArrowLeft,
@@ -226,6 +226,33 @@ export function Button({ icon, children, primary = false, ...props }) {
   return (
     <button class={"btn" + (primary ? " primary" : "")} {...props}>
       {icon && <I n={icon} size={15} />} {children}
+    </button>
+  );
+}
+export function CopyButton({ value, label = "Copy", description }) {
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(""), 2400);
+    return () => clearTimeout(timer);
+  }, [status]);
+  return (
+    <button
+      type="button"
+      class="btn small"
+      aria-label={description}
+      aria-live="polite"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setStatus("Copied");
+        } catch {
+          setStatus("Copy manually");
+        }
+      }}
+    >
+      <I n={status === "Copied" ? "check" : "copy"} size={13} />
+      {status || label}
     </button>
   );
 }

@@ -8,9 +8,10 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:cli": "node scripts/release-cli.mjs",
     "dev": "node scripts/dev.mjs",
     "test": "node --test test/*.test.mjs",
-    "deploy": "npm run build && cf build && cf deploy"
+    "deploy": "npm run build:cli && npm run build && cf build && cf deploy"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.1.0",

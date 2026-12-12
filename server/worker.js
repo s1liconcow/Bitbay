@@ -408,6 +408,7 @@ async function main(request, env, execution) {
   }
   if (p === "/") page = ctx.workspaceId ? "/index.html" : "/landing.html";
   if (p === "/app" || p === "/app/") page = "/index.html";
+  if (p === "/cli" || p === "/cli/") page = "/cli.html";
   if (p === "/relaydeck-provider.mjs") page = "/bitbay-provider.mjs";
   const assetURL = new URL(request.url);
   assetURL.pathname = page;
@@ -417,6 +418,15 @@ async function main(request, env, execution) {
   );
   const h = new Headers(asset.headers);
   let body = asset.body;
+  if (asset.ok && ["/install.sh", "/install.ps1"].includes(page)) {
+    // Only interpolate the validated origin, never query parameters or workspace data.
+    check(/^https?:\/\/[a-z0-9.\-:\[\]]+$/i.test(origin), "Invalid installer origin.", 400);
+    h.set("Content-Type", "text/plain; charset=utf-8");
+    h.set("Cache-Control", "no-store");
+    for (const key of ["ETag", "Content-Length", "Content-Encoding"]) h.delete(key);
+    if (request.method === "GET")
+      body = (await asset.text()).replaceAll("__BITBAY_ORIGIN__", origin);
+  }
   if (page.endsWith(".html")) {
     h.set("Cache-Control", "private, no-store");
     h.set(

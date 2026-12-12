@@ -23,7 +23,11 @@ Costs supplied by a provider are reported costs. Where a verified Workers AI rat
 
 ## Bitbay CLI
 
-Install the native macOS, Windows or Linux CLI from **Providers**. Its Charm terminal dashboard shows live tasks and usage; agents use the same commands with `--json --no-input`. Run `bitbay auth login`, then `bitbay provider start` to connect a local worker. Native harnesses receive short-lived task credentials for workspace repositories and artifact uploads/downloads. See the [CLI installation and command guide](cli/README.md).
+Open [Install the Bitbay CLI](https://bitbay.dchalloner.workers.dev/cli) or **Providers** in your workspace. Bitbay selects macOS, Linux or Windows and shows a copyable command. You can switch platforms when setting up another computer. Run `bitbay setup` at any time for the built-in guide.
+
+On macOS or Linux, run `curl -fsSL https://bitbay.dchalloner.workers.dev/install.sh | sh`. In Windows PowerShell, run `curl.exe -fsSL https://bitbay.dchalloner.workers.dev/install.ps1 | Out-String | Invoke-Expression`. Both installers verify the download before installing.
+
+Use `bitbay mission --watch` to follow tasks and usage. Agents use `--json --no-input` and receive short-lived task credentials for workspace repositories and artifact uploads and downloads.
 
 ## Agent templates
 
@@ -45,12 +49,12 @@ Consultations return findings. Implementation templates produce reviewable Git b
 
 Link a machine through **Providers → Link provider**. Choose Codex CLI, Claude Code, Antigravity or Ollama. Model credentials stay with the selected harness on that machine. Use the CLI’s own sign-in or API-key configuration, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Bitbay supplies a separate, revocable workspace pairing token.
 
-Use the HTTPS origin shown by your workspace. Download the provider, then run it with Node.js 22 or newer and Git installed. It prompts for the token. For unattended operation supply `BITBAY_TOKEN` through the machine’s secret store.
+Install the CLI, Node.js 22 or newer and Git. Use the HTTPS origin shown by your workspace. Paste the provider token at the login prompt. For unattended operation supply `BITBAY_TOKEN` through the machine’s secret store.
 
 ```sh
-export BITBAY_URL=https://relaydeck.dchalloner.workers.dev
-curl -fsSLo bitbay-provider.mjs "$BITBAY_URL/bitbay-provider.mjs"
-node bitbay-provider.mjs
+bitbay auth login --url https://bitbay.dchalloner.workers.dev
+bitbay status
+bitbay provider start
 ```
 
 The provider polls outbound, clones the assigned repository and pushes to an attempt-specific branch. Screenshots, reports and binaries placed in `.bitbay/artifacts/` appear in the session and approved release. Existing providers can continue to use the original endpoint and environment variables.
@@ -63,7 +67,7 @@ The provider polls outbound, clones the assigned repository and pushes to an att
 | `BITBAY_SHIP_COMMAND` | Receives the release, commit, checkout, archive and an idempotency key. Returns a deployment ID, URL and summary. |
 | `BITBAY_IMPACT_COMMAND` | Receives the deployed release and returns health, measurements and a summary. |
 
-Redownload and restart the provider for template support. The provider discovers its installed harness’s models and supported effort levels. Ollama discovers installed models on loopback and advertises the default effort. Configure a supported effort explicitly in `BITBAY_CAPABILITIES` to expose it. Sessions with pinned settings wait for a matching provider.
+Run the installer again and restart the provider to update it. The provider discovers its installed harness’s models and supported effort levels. Ollama discovers installed models on loopback and advertises the default effort. Configure a supported effort explicitly in `BITBAY_CAPABILITIES` to expose it. Sessions with pinned settings wait for a matching provider.
 
 For MCP tools, set `BITBAY_MCP_CONFIG` to a machine-local file with entries such as the following, and select `design-kit` under **MCP servers** in the template. Install the server on that machine first. Both native adapters support stdio and HTTP servers. Keep credentials in the local file or the provider’s environment. Bitbay stores server aliases in the workspace.
 
@@ -118,5 +122,7 @@ npx cf auth login
 npx cf build
 npx cf deploy --secrets-file /secure/path/bitbay.env
 ```
+
+To serve your own CLI archives, run `npm run build:cli` before `npm run build`. The combined `npm run deploy` command includes both steps. This requires Go 1.26+, tar and Python. Node-only builds fetch CLI binaries from the official Bitbay host and keep login on your own workspace.
 
 **Google Cloud.** Terraform and cloud-init support a standalone append-proxy pilot for an existing Cloudflare workspace, or a full deployment with Cloud Run, Cloud Tasks, Vertex AI, celld and R2. The guide covers image publication, secrets, rollout, restart recovery and the single-zone availability tradeoff. [Deploy on GCP](deploy/gcp/README.md)

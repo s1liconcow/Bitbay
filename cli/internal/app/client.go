@@ -98,14 +98,10 @@ func newClient(origin, token string) (*client, error) {
 	}
 	return &client{origin, token, &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
-func (a *application) client() (*client, error) {
+func (a *application) workspace() (string, config, error) {
 	c, err := readConfig()
 	if err != nil {
-		return nil, err
-	}
-	token := os.Getenv("BITBAY_AGENT_TOKEN")
-	if token == "" {
-		token = os.Getenv("BITBAY_TOKEN")
+		return "", c, err
 	}
 	origin := a.origin
 	if origin == "" {
@@ -116,6 +112,17 @@ func (a *application) client() (*client, error) {
 	}
 	if origin == "" {
 		origin = defaultURL
+	}
+	return origin, c, nil
+}
+func (a *application) client() (*client, error) {
+	origin, c, err := a.workspace()
+	if err != nil {
+		return nil, err
+	}
+	token := os.Getenv("BITBAY_AGENT_TOKEN")
+	if token == "" {
+		token = os.Getenv("BITBAY_TOKEN")
 	}
 	if token == "" {
 		if c.URL != "" && strings.TrimRight(origin, "/") != strings.TrimRight(c.URL, "/") {

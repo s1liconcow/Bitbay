@@ -5,12 +5,14 @@ import {
 } from "./templates.jsx";
 import { templateRoster } from "../public/templates.js";
 import { Delivery, Session } from "./delivery.jsx";
+import { CliSetup } from "./cli-setup.jsx";
 import { agentDirectory } from "../public/team.js";
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import {
   I,
   Button,
+  CopyButton as Copy,
   Modal,
   Avatar,
   AgentMark,
@@ -52,27 +54,6 @@ const names = {
   newWorkspace: "Create workspace",
   members: "Workspace members",
 };
-function Copy({ value, label = "Copy" }) {
-  const [copied, C] = useState(false),
-    [err, E] = useState(false);
-  return (
-    <button
-      type="button"
-      class="btn small"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          C(true);
-        } catch {
-          E(true);
-        }
-      }}
-    >
-      <I n={copied ? "check" : "copy"} size={13} />
-      {copied ? "Copied" : err ? "Select and copy below" : label}
-    </button>
-  );
-}
 function SlackSetup() {
   return (
     <details class="sl-setup">
@@ -243,6 +224,7 @@ function Search({ data, go, open }) {
 }
 export function Dialog({
   modal: m,
+  cliPlatform,
   close,
   open,
   go,
@@ -1112,22 +1094,7 @@ export function Dialog({
     body = user.demo ? (
       <Access why="Local providers execute work from your private workspace. Create one to pair Codex CLI, Claude Code or Ollama." />
     ) : token ? (
-      <div class="dialog-body">
-        <h3>Start the provider on your machine</h3>
-        <p class="note">
-          Install the Bitbay CLI, then connect using this token. Provider mode
-          needs Node 22+ and an installed model harness.
-        </p>
-        <pre class="codebox">
-          {"bitbay auth login --url " + location.origin + "\nbitbay provider start"}
-        </pre>
-        <div class="inline-actions">
-          <a class="btn" href="/install.sh" download>macOS / Linux installer</a>
-          <a class="btn" href="/install.ps1" download>Windows installer</a>
-          <Copy value={token} label="Copy token" />
-        </div>
-        <code class="secret-code">{token}</code>
-      </div>
+      <CliSetup {...{ token, user }} platform={cliPlatform} />
     ) : (
       <Form
         label="Create provider token"
@@ -1164,7 +1131,7 @@ export function Dialog({
             ? "Sample provider in the demo workspace."
             : provider.seen
               ? "Last heartbeat " + ago(provider.seen) + "."
-              : "Start the downloaded provider with its pairing token."}
+              : "Run bitbay auth login with the pairing token, then bitbay provider start."}
         </p>
         {!provider.sample && isAdmin && (
           <Button
@@ -1269,7 +1236,7 @@ export function Dialog({
     <Modal
       title={names[m.kind] || "Details"}
       close={close}
-      wide={[
+      wide={(m.kind === "linkProvider" && !!token) || [
         "run",
         "editFile",
         "search",

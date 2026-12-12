@@ -3,17 +3,14 @@ import { promisify } from "node:util";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
-const run = promisify(execFile), version = process.env.BITBAY_VERSION || "0.1.0";
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("Use a semantic CLI version.");
-const out = path.resolve("dist/cli"), go = process.env.BITBAY_GO || "go";
+import { version, directory, targets } from "./cli-release.mjs";
+const run = promisify(execFile);
+const out = path.resolve(directory), go = process.env.BITBAY_GO || "go";
 await mkdir(out, { recursive: true });
-const targets = ["darwin/arm64", "darwin/amd64", "linux/arm64", "linux/amd64", "windows/arm64", "windows/amd64"];
-const hashes = await Promise.all(targets.map(async (target) => {
-  const [os, arch] = target.split("/"), stem = `bitbay_${version}_${os}_${arch}`;
+const hashes = await Promise.all(targets.map(async ({ os, arch, stem, archive }) => {
   const dir = path.join(out, stem), binary = os === "windows" ? "bitbay.exe" : "bitbay";
   await mkdir(dir, { recursive: true });
   await run(go, ["build", "-trimpath", "-ldflags", `-s -w -X main.version=${version}`, "-o", path.join(dir, binary), "./cmd/bitbay"], { cwd: "cli", env: { ...process.env, CGO_ENABLED: "0", GOOS: os, GOARCH: arch } });
-  const archive = stem + (os === "windows" ? ".zip" : ".tar.gz");
   if (os === "windows") await run("python", ["-c", "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED); z.write(sys.argv[2],'bitbay.exe'); z.close()", path.join(out, archive), path.join(dir, binary)]);
   else await run("tar", ["-czf", path.join(out, archive), "-C", dir, binary]);
   const hash = createHash("sha256").update(await readFile(path.join(out, archive))).digest("hex");

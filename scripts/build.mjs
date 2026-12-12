@@ -1,12 +1,34 @@
 import { build } from "esbuild";
-import { mkdir, cp, rm } from "node:fs/promises";
+import { mkdir, cp, rm, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { version, directory, targets, installer } from "./cli-release.mjs";
 await mkdir("dist", { recursive: true });
 await rm("dist/assets", { force: true, recursive: true });
 await cp("public", "dist/assets", { recursive: true });
 await cp("cli/internal/provider/runner.mjs", "dist/assets/bitbay-provider.mjs");
+// Deployments bundle verified binaries. Lightweight Node-only builds use the
+// same version on the official Bitbay host and still log in to this workspace.
+const bundled = existsSync(directory);
+if (bundled) {
+  const dest = `dist/assets/cli/v${version}`;
+  await mkdir(dest, { recursive: true });
+  const checksums = await readFile(directory + "/checksums.txt", "utf8");
+  for (const { archive } of targets) {
+    const bytes = await readFile(directory + "/" + archive);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    if (!checksums.split("\n").includes(hash + "  " + archive))
+      throw Error("CLI checksum mismatch for " + archive);
+    await writeFile(dest + "/" + archive, bytes);
+  }
+  await writeFile(dest + "/checksums.txt", checksums);
+}
+for (const file of ["install.sh", "install.ps1"]) {
+  await writeFile("dist/assets/" + file, await installer(file, bundled));
+}
 await build({
-  entryPoints: ["web/app.jsx"],
-  outfile: "dist/assets/app.js",
+  entryPoints: ["web/app.jsx", "web/cli.jsx"],
+  outdir: "dist/assets",
   bundle: true,
   minify: true,
   format: "esm",

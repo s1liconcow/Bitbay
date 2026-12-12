@@ -1,5 +1,6 @@
 import { agentName } from "../public/team.js";
 import { WorkStatus } from "./activity.jsx";
+import { CliSetup } from "./cli-setup.jsx";
 import { h } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
 import {
@@ -117,41 +118,34 @@ export function Runs({ data, open }) {
     </section>
   );
 }
-export function Providers({ data, open }) {
+export function Providers({ data, open, cliPlatform, user }) {
   return (
-    <div class="cards">
-      <section class="panel repo-card">
-        <span class="card-line"><I n="terminal" size={22} /><Pill tone="mint">macOS · Windows · Linux</Pill></span>
-        <h2>Bitbay CLI</h2>
-        <p>Live Mission Control for your terminal. Repository and artifact tools for your agents.</p>
-        <div class="inline-actions">
-          <a class="btn" href="/install.sh" download>macOS / Linux</a>
-          <a class="btn" href="/install.ps1" download>Windows</a>
-          <a class="btn" href="https://github.com/s1liconcow/Bitbay/blob/main/cli/README.md" target="_blank" rel="noopener noreferrer">Setup guide</a>
-        </div>
-      </section>
-      {data.providers.map((p) => (
-        <button class="panel repo-card" onClick={() => open("provider", p.id)}>
-          <span class="card-line">
-            <AgentMark harness={p.harness} />
-            <Pill tone={p.sample || Date.now() - p.seen < 110000 ? "mint" : ""}>
-              {p.sample || Date.now() - p.seen < 110000 ? "Online" : "Offline"}
-            </Pill>
-          </span>
-          <h2>{p.name}</h2>
-          <p>{p.harness}</p>
-          <small>
-            <I n="monitor" size={13} />
-            {p.machine || "Awaiting local connection"}
-          </small>
-        </button>
-      ))}
-      {!data.providers.length && (
-        <Empty icon="cable" title="Connect your first provider">
-          Link Codex CLI, Claude Code or Ollama running on your machine.
-        </Empty>
-      )}
-    </div>
+    <>
+      <CliSetup platform={cliPlatform} user={user} compact />
+      <div class="cards">
+        {data.providers.map((p) => (
+          <button class="panel repo-card" onClick={() => open("provider", p.id)}>
+            <span class="card-line">
+              <AgentMark harness={p.harness} />
+              <Pill tone={p.sample || Date.now() - p.seen < 110000 ? "mint" : ""}>
+                {p.sample || Date.now() - p.seen < 110000 ? "Online" : "Offline"}
+              </Pill>
+            </span>
+            <h2>{p.name}</h2>
+            <p>{p.harness}</p>
+            <small>
+              <I n="monitor" size={13} />
+              {p.machine || "Awaiting local connection"}
+            </small>
+          </button>
+        ))}
+        {!data.providers.length && (
+          <Empty icon="cable" title="Connect your first provider">
+            Link Codex CLI, Claude Code or Ollama running on your machine.
+          </Empty>
+        )}
+      </div>
+    </>
   );
 }
 export function Repos({ data, go }) {

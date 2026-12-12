@@ -24,7 +24,7 @@ type application struct {
 
 func New(version string) *cobra.Command {
 	a := &application{}
-	root := &cobra.Command{Use: "bitbay", Short: "A clear view of your agents, code, and work.", Long: "Bitbay — your engineering workspace, at the command line.\n\nBuilt with Charm for humans. Stable JSON for agents.\nUse `bitbay auth login` to connect, then `bitbay mission --watch`.", Version: version}
+	root := &cobra.Command{Use: "bitbay", Short: "A clear view of your agents, code, and work.", Long: "Bitbay — your engineering workspace, at the command line.\n\nRun `bitbay setup` for install and login instructions for this computer.\nUse `bitbay mission --watch` to follow your agents.", Version: version}
 	root.PersistentFlags().StringVar(&a.origin, "url", "", "Bitbay workspace origin")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "Output JSON, without styling or prompts")
 	root.PersistentFlags().BoolVar(&a.noInput, "no-input", false, "Never prompt for input")
@@ -38,7 +38,7 @@ func New(version string) *cobra.Command {
 		return cmd.Help()
 	}
 	status := &cobra.Command{Use: "status", Short: "Show the connected workspace and identity", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "status", nil) }}
-	root.AddCommand(status, a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers())
+	root.AddCommand(status, a.setup(), a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers())
 	issues := &cobra.Command{Use: "issues", Short: "Inspect the issue board", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "issues.list", nil) }}
 	root.AddCommand(issues)
 	var watch bool
