@@ -1,6 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { initializeMemory, memoryOperation } from "./memory-store.js";
+import { mailOperation } from "./mail-store.js";
 export class WorkspaceLive extends DurableObject {
+  mail(request) {
+    const storage = this.ctx.storage;
+    const sql = (query, ...args) => storage.sql.exec(query, ...args).toArray();
+    return storage.transactionSync(() => mailOperation(sql, request));
+  }
   memory(request) {
     const storage = this.ctx.storage;
     const sql = (query, ...args) => storage.sql.exec(query, ...args).toArray();

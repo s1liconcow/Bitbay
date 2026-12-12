@@ -15,7 +15,9 @@
   },
   "dependencies": {
     "@simplewebauthn/server": "14.1.0",
+    "html-to-text": "10.0.1",
     "lucide-preact": "^0.577.0",
+    "postal-mime": "4.2.1",
     "preact": "^10.27.0"
   },
   "devDependencies": {

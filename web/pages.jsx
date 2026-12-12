@@ -442,7 +442,7 @@ export function Diff({ api, repo, branch, session }) {
   );
 }
 
-export function Integrations({ data, open, user }) {
+export function Integrations({ data, open, user, go, mailbox }) {
   const admin = user.demo || ["owner", "admin"].includes(user.role);
   const cloudflare = data.integrations.find((c) => c.kind === "cloudflare");
   const services = [
@@ -482,6 +482,16 @@ export function Integrations({ data, open, user }) {
             <Button icon="link" onClick={() => open("github")}>Connect GitHub</Button>
           )}
         </section>
+        <section class="panel integration-card">
+          <span class="event-icon amber"><I n="mail" size={21} /></span>
+          <h2>Email</h2>
+          <p>Receive messages, write replies and send email from a shared workspace address. Owners and admins have access.</p>
+          {admin && (
+            <Button icon={mailbox ? "inbox" : "link"} onClick={() => go("email")}>
+              {mailbox ? "Open inbox" : "Connect email"}
+            </Button>
+          )}
+        </section>
         {services.map(([kind, name, tone, icon, description]) => (
           <section class="panel integration-card" key={kind}>
             <span class={"event-icon " + tone}>
@@ -512,8 +522,8 @@ export function Integrations({ data, open, user }) {
             <h2>Connected services</h2>
           </header>
           {data.integrations.map((c) => (
-            <button class="commit-row" onClick={() => open(c.kind === "github" ? "githubSync" : "connected", c.id)}>
-              <I n={c.kind === "github" ? "github" : "link"} />
+            <button class="commit-row" onClick={() => c.kind === "email" ? go("email") : open(c.kind === "github" ? "githubSync" : "connected", c.id)}>
+              <I n={c.kind === "email" ? "mail" : c.kind === "github" ? "github" : "link"} />
               <div class="grow">
                 <strong>
                   {c.name}
@@ -521,7 +531,7 @@ export function Integrations({ data, open, user }) {
                   {c.channel ? " → #" + c.channel : ""}
                 </strong>
                 <small>
-                  {c.kind === "github"
+                  {c.kind === "email" ? c.address : c.kind === "github"
                     ? c.branch + " ↔ " + c.localBranch + " · " +
                       (c.lastEvent ? "Last sync " + ago(c.lastEvent) : "Ready to sync")
                     : c.kind === "cloudflare"

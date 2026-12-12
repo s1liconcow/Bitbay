@@ -142,6 +142,28 @@ The public folder supports up to 2 MiB of static web files in one MCP request, i
 
 Bitbay sends fixed deployment operations to [Cloudflare’s MCP server](https://mcp.cloudflare.com/mcp) from the backend. It keeps the token out of models and linked providers. No local MCP configuration is needed. Disconnecting clears repository targets and removes the stored credential. Previously published sites remain online until disabled in Cloudflare.
 
+## Email
+
+In a private Cloudflare workspace, open **Integrations → Connect email**. Review the assigned address and select **Connect mailbox**. Owners and admins share the **Email** inbox, read status and sent history. Use **Copy** to share the incoming address, **Compose** for a new message or **Reply** to respond. Bitbay shows the destination before sending, including a different Reply-To address when supplied.
+
+Messages use the installation’s verified sender and direct replies to your workspace address. **Sent** means the provider accepted the message. If a send is unconfirmed, check with the recipient before composing another copy. **Disconnect** stops new mail. Reconnecting the same address restores its history.
+
+Bitbay keeps email in a separate table in the workspace’s SQLite database. Incoming mail cannot run commands or enter shared agent memory. The mailbox displays plain text, converts HTML when needed and omits attachments. Incoming messages can be up to 2 MiB, with the first 32,000 characters retained. Each outgoing email has one recipient and up to 32,000 characters. Each mailbox allows 10 sends per minute and 100 per day, subject to provider limits.
+
+### Configure Email Routing on Cloudflare
+
+1. Enable [Email Sending](https://developers.cloudflare.com/email-service/get-started/send-emails/) for the sending domain and [Email Routing](https://developers.cloudflare.com/email-service/get-started/route-emails/) on the receiving domain. Keep the sign-in sender separate.
+2. Set `BITBAY_MAIL_SENDER` and `BITBAY_MAILBOXES` in the deployment environment for each build and deploy. The second value is a JSON object mapping trusted workspace IDs from the app URL to unique incoming addresses. For example, a single-workspace installation could use the settings below.
+
+   ```sh
+   export BITBAY_MAIL_SENDER=workspace@notify.example.com
+   export BITBAY_MAILBOXES='{"original":"inbox@example.com"}'
+   ```
+
+3. Deploy the Worker. Under **Email Routing → Routing rules**, add each exact incoming address with **Send to a Worker** and select the Bitbay Worker. Keep unrelated routes intact. Connect the mailbox in the workspace before directing mail to it.
+
+Only assigned workspaces can connect. A new signup has no access to the installation’s sender. The local server simulates outbound delivery in `.last-email.json`. The Cloud Run adapter supports account email only.
+
 ## Slack and Linear
 
 Chat, threads, mentions, attachments, reactions and the issue board share the same workspace. To connect external services, open **Integrations** in a private workspace. Slack supports signed events, linked channels and native mentions. Linear’s signed issue webhooks update linked work. Each integration has its own tenant-scoped URL. Keep the signing and API credentials private.
@@ -183,5 +205,7 @@ npx cf deploy --secrets-file /secure/path/bitbay.env
 ```
 
 To serve your own CLI archives, run `npm run build:cli` before `npm run build`. The combined `npm run deploy` command includes both steps. This requires Go 1.26+, tar and Python. Node-only builds fetch CLI binaries from the official Bitbay host and keep login on your own workspace.
+
+For a direct Workers API version upload that preserves an existing asset set with `keep_assets`, use `BITBAY_EMBED_UI=1 npm run build` to include the updated workspace JavaScript and CSS in `dist/worker.mjs`. This requires worker-first asset routing. Use a full asset deployment when other public files change.
 
 **Google Cloud.** Terraform and cloud-init support a standalone append-proxy pilot for an existing Cloudflare workspace, or a full deployment with Cloud Run, Cloud Tasks, Vertex AI, celld and R2. The guide covers image publication, secrets, rollout, restart recovery and the single-zone availability tradeoff. [Deploy on GCP](deploy/gcp/README.md)

@@ -4217,6 +4217,116 @@ async function memoryFixture(t, bindings = {}) {
   t.after(f.close);
   return f;
 }
+
+async function mailFixture(t) {
+  const sent = [];
+  const env = {
+    MAIL_SENDER: "workspace@notify.example.test",
+    SENDER: "access@notify.example.test",
+    EMAIL: { async send(message) {
+      sent.push(message);
+      return { messageId: "<outbound@example.test>" };
+    }},
+  };
+  const f = await memoryFixture(t, env);
+  env.GIT = f.git;
+  const address = "team@example.test";
+  env.MAILBOXES = JSON.stringify({ [f.tenant]: address, original: "other@example.test" });
+  async function receive(source, overrides = {}) {
+    let rejected;
+    const message = {
+      to: address, from: "envelope@example.test", raw: new Response(source).body,
+      rawSize: Buffer.byteLength(source), setReject(reason) { rejected = reason; }, ...overrides,
+    };
+    await worker.email(message, env);
+    return rejected;
+  }
+  const connect = () => f.doCommand("integration.connect", { kind: "email", address: "other@example.test" });
+  return { ...f, receive, connect, address, env, sent };
+}
+
+test("mail is scoped to the routed recipient, deduplicated and isolated from agents, even with forged headers", async t => {
+  const f = await mailFixture(t);
+  const source = [
+    "To: other@example.test", "From: Person <person@example.test>",
+    "Reply-To: answers@example.test", "Subject: =?UTF-8?Q?Re=3A_Caf=C3=A9?=",
+    "Message-ID: <hello@example.test>", "Content-Type: multipart/mixed; boundary=parts",
+    "", "--parts", "Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: quoted-printable",
+    "", "<p>Hello &amp; welcome! @chief ship ENG-123</p><script>alert(1)</script><img src=3D'https://track.test'>",
+    "--parts", "Content-Type: text/plain", "Content-Disposition: attachment; filename=file.txt",
+    "", "private attachment", "--parts--", "",
+  ].join("\r\n");
+  assert.match(await f.receive(source), /unavailable/);
+  const { id, address } = await f.connect();
+  assert.equal(address, f.address);
+  assert.match(await f.receive(source, { to: "other@example.test" }), /unavailable/);
+  assert.match(await f.receive(source, { to: "bogus@example.test" }), /unavailable/);
+  assert.match(await f.receive(source, { rawSize: 2100000 }), /limit/);
+  assert.deepEqual(await Promise.all([f.receive(source), f.receive(source)]), [undefined, undefined]);
+  const inbox = (await f.api("/api/email")).value;
+  assert.equal(inbox.messages.length, 1);
+  assert.equal(inbox.unread, 1);
+  const open = await f.api("/api/email", { action: "open", connection: id, id: inbox.messages[0].id });
+  assert.equal(open.value.subject, "Re: Café");
+  assert.equal(open.value.correspondent, "person@example.test");
+  assert.equal(open.value.replyTo, "answers@example.test");
+  assert.match(open.value.body, /Hello & welcome! @chief ship ENG-123/);
+  assert.match(open.value.body, /Attachments omitted/);
+  assert.doesNotMatch(open.value.body, /alert|track.test|private attachment/);
+  assert.equal((await f.api("/api/email")).value.unread, 0);
+  assert.equal(f.sent.length, 0);
+  assert.doesNotMatch(JSON.stringify((await readState(f.storage)).state), /person@example|ENG-123|answers@example/);
+  assert.deepEqual(f.storage.memory({ op: "checkout", limit: 100 }).entries, []);
+  const reply = {
+    action: "send", connection: id, parent: open.value.id, requestId: crypto.randomUUID(),
+    to: "answers@example.test", subject: open.value.subject, body: "Thanks!",
+    from: "attacker@example.test", replyTo: "attacker@example.test",
+  };
+  assert.equal((await f.api("/api/email", { ...reply, to: "wrong@example.test" })).status, 409);
+  const results = await Promise.all([f.api("/api/email", reply), f.api("/api/email", reply)]);
+  assert.ok(results.every(r => r.status === 200));
+  assert.equal((await f.api("/api/email", reply)).value.status, "sent");
+  assert.deepEqual(f.sent, [{
+    to: reply.to, subject: reply.subject, text: reply.body,
+    from: { email: f.env.MAIL_SENDER, name: "Bitbay" }, replyTo: address,
+    headers: { "In-Reply-To": "<hello@example.test>", References: "<hello@example.test>" },
+  }]);
+  assert.equal((await f.api("/api/email", { ...reply, body: "different" })).status, 409);
+  assert.equal((await f.api("/api/email?folder=sent")).value.messages.length, 1);
+  await f.doCommand("integration.disconnect", { id });
+  assert.match(await f.receive(source), /unavailable/);
+  assert.equal((await f.api("/api/email", reply)).status, 409);
+  assert.equal((await f.api("/api/email")).value.messages, undefined);
+  await f.connect();
+  assert.equal((await f.api("/api/email")).value.messages.length, 1);
+  assert.equal((await f.api("/api/email", reply)).status, 409);
+});
+
+test("email requires an assigned private mailbox, a current admin session and same-origin mutations", async t => {
+  const f = await mailFixture(t);
+  const { id } = await f.connect();
+  const send = { action: "send", connection: id, to: "one@example.test", subject: "Hello",
+    body: "Hello", requestId: crypto.randomUUID() };
+  assert.equal((await f.api("/api/email", send, { Origin: "https://other.test" })).status, 403);
+  assert.equal((await f.api("/api/email", undefined, { Cookie: "" })).status, 403);
+  const { workspaceId } = (await f.api("/api/workspaces", { operationId: crypto.randomUUID() })).value;
+  const second = "?workspace=" + workspaceId;
+  assert.deepEqual((await f.api("/api/email" + second)).value, { connected: false });
+  assert.equal((await f.api("/api/email" + second, send)).status, 409);
+  assert.equal((await f.api("/api/command" + second, {
+    type: "integration.connect", kind: "email", requestId: crypto.randomUUID(), address: f.address,
+  })).status, 409);
+  for (const role of ["operator", "viewer"]) {
+    await editAuth({ storage: f.root }, auth => {
+      auth.memberships.find(m => m.workspaceId === f.tenant).role = role;
+    });
+    const query = "?workspace=" + f.tenant;
+    assert.equal((await f.api("/api/email" + query)).status, 403);
+    assert.equal((await f.api("/api/email" + query, send)).status, 403);
+  }
+  assert.equal(f.sent.length, 0);
+});
+
 function memoryClient(f, token) {
   return (op, args = {}, requestId = crypto.randomUUID()) => f.api("/api/cli",
     { command: "memory." + op, args, requestId }, { Authorization: "Bearer " + token });

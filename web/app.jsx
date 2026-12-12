@@ -9,6 +9,7 @@ import { Runs, Repos, Repository, Providers, Integrations } from "./pages.jsx";
 import { IssueBoard } from "./board.jsx";
 import { Chat } from "./chat.jsx";
 import { Dialog } from "./dialogs.jsx";
+import { EmailPage } from "./email.jsx";
 
 const nav = [
   ["issues", "Issue board", "columns"],
@@ -28,8 +29,9 @@ const pages = {
   ],
   integrations: [
     "Integrations",
-    "Connect GitHub, Slack and Linear, or launch approved sites on Cloudflare.",
+    "Connect email, GitHub, Slack and Linear, or launch approved sites on Cloudflare.",
   ],
+  email: ["Email", "A shared inbox for workspace owners and admins."],
   overview: ["Mission control", "A live view of your engineering workspace."],
   channels: ["Channels", "Team conversations and engineering handoffs."],
   issues: ["Issue board", "Track work from intake through review."],
@@ -274,6 +276,7 @@ function App() {
   const view = page.view;
   const data = session?.state,
     user = session?.user,
+    mailbox = data?.integrations.find(c => c.kind === "email"),
     channel = data?.channels.find((c) => c.id === page.id) || data?.channels[0],
     repo = data?.repos.find((r) => r.id === page.id);
   const active = view === "repo" ? "repos" : view,
@@ -378,6 +381,14 @@ function App() {
                   )}
               </button>
             ))}
+            {mailbox && (
+              <button class={"nav-item" + (active === "email" ? " active" : "")}
+                aria-current={active === "email" ? "page" : undefined}
+                onClick={() => go("email")}>
+                <I n="mail" size={17} />
+                <span>Email</span>
+              </button>
+            )}
           </nav>
         </div>
         <div class="side-section quickchannels">
@@ -639,7 +650,17 @@ function App() {
                 <Empty title="Repository not found" />
               )
             ) : view === "integrations" ? (
-              <Integrations {...{ data, open, user }} />
+              <Integrations {...{ data, open, user, go, mailbox }} />
+            ) : view === "email" ? (
+              admin && !user.demo ? (
+                <EmailPage key={user.workspaceId + ":" + (mailbox?.id || "")}
+                  connection={mailbox} {...{ mutate, notify, go }}
+                  api={(path, body) => call(path, body, user.workspaceId)} />
+              ) : (
+                <Empty icon="lock" title="Workspace admin access required">
+                  {user.demo && <a href="/signup">Create a private workspace</a>}
+                </Empty>
+              )
             ) : view === "providers" ? (
               <Providers {...{ data, open, cliPlatform, user }} />
             ) : (

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "bitbay-mail",
+  "adapter": ["node", "test/verify-mail.mjs"],
+  "identity_files": ["test/verify-mail.mjs", "server/mail-store.js", "server/mail.js", "server/auth-store.js", "server/tenants.js", "server/domain.js", "package-lock.json"],
+  "contract_files": ["test/verify-mail.mjs"],
+  "required_properties": ["mail.once", "mail.status", "mail.inbox"],
+  "required_witnesses": ["accepted", "lost_response", "concurrent_retry", "duplicate_delivery", "retry"],
+  "boundary": {
+    "controlled": ["One mailbox with SQLite transactions and a simulated sender", "Duplicate sends during and after submission, lost provider acknowledgement and duplicate receipts", "Fixed messages and clock"],
+    "uncontrolled": ["SMTP, Cloudflare routing and Durable Object placement", "HTTP authorization and MIME parsing are covered separately"]
+  }
+}

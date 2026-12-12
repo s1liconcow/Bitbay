@@ -161,6 +161,7 @@ function Search({ data, go, open }) {
       ["repos", "Repositories", "git"],
       ["providers", "Providers", "cable"],
       ["integrations", "Integrations", "nodes"],
+      ...(data.integrations?.some(c => c.kind === "email") ? [["email", "Email", "mail"]] : []),
     ].map(([id, name, icon]) => ({
       name,
       icon,

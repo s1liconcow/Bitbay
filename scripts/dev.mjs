@@ -66,6 +66,8 @@ const env = {
   MEMORY: localMemory(root),
   AUTH_SECRET: readFileSync(secretFile, "utf8"),
   SENDER: "local@bitbay.invalid",
+  MAIL_SENDER: "workspace@bitbay.invalid",
+  localMailbox: id => id + "@bitbay.invalid",
   ASSETS: {
     async fetch(req) {
       const p = new URL(req.url).pathname,

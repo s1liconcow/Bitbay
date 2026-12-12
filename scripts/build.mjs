@@ -39,8 +39,18 @@ await build({
   jsxImportSource: "preact",
   legalComments: "none",
 });
+// A Worker version uploaded with keep_assets can refresh the workspace UI
+// while retaining the existing CLI archives and installer assets.
+const embedUI = process.env.BITBAY_EMBED_UI === "1";
 await build({
   entryPoints: ["server/cloud-worker.js"],
+  define: embedUI ? {
+    BITBAY_EMBEDDED_UI: JSON.stringify({
+      "/app.js": await readFile("dist/assets/app.js", "utf8"),
+      "/app.css": await readFile("dist/assets/app.css", "utf8"),
+      "/collaboration.css": await readFile("dist/assets/collaboration.css", "utf8"),
+    }),
+  } : {},
   outfile: "dist/worker.mjs",
   bundle: true,
   format: "esm",

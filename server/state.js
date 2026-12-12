@@ -8,6 +8,7 @@ import { Problem } from "./domain.js";
 import { brandingSettings } from "../public/branding.js";
 import { readLegacyState } from "./legacy-state.js";
 import { stageSkillLibrary } from "./skill-library.js";
+import { hasRole } from "../public/permissions.js";
 const key = "workspace.json";
 export async function readState(storage) {
   const object = await storage.get(key);
@@ -179,7 +180,9 @@ export function publicState(s, user, people = [], hostedModel) {
       }))
       .reverse(),
     events: s.events,
-    integrations: (s.integrations || []).map(
+    integrations: (s.integrations || []).filter(
+      c => c.kind !== "email" || hasRole(user, "admin"),
+    ).map(
       ({ secret, bot, historyAuth, cursors, profiles, ...config }) => ({
         ...config,
         twoWay: !!bot,

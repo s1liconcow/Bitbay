@@ -67,6 +67,18 @@ export async function configureIntegration(ctx, storage, user, b) {
       s.integrations = s.integrations.filter((x) => x.id !== b.id);
       return {};
     });
+  if (b.type === "integration.connect" && b.kind === "email") {
+    const address = ctx.mailbox?.address;
+    check(address, "No email address is assigned to this workspace.", 409);
+    return transact(storage, receipt, s => {
+      s.integrations ||= [];
+      check(!s.integrations.some(c => c.kind === "email" || c.id === id),
+        "This integration is already connected.", 409);
+      check(s.integrations.length < 20, "Workspace integration limit reached.");
+      s.integrations.push({ id, kind: "email", name: "Email", address, created: Date.now() });
+      return { id, address };
+    });
+  }
   if (
     (b.type === "integration.connect" && b.kind === "github") ||
     ["integration.githubPush", "integration.githubPull", "integration.githubToken"].includes(b.type)

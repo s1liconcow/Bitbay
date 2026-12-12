@@ -2,6 +2,7 @@ import { mkdirSync, openSync, closeSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeMemory, memoryOperation } from "../server/memory-store.js";
+import { mailOperation } from "../server/mail-store.js";
 import { validTenant } from "../server/tenants.js";
 
 // Match Durable Object isolation without keeping an open handle for every demo.
@@ -12,23 +13,27 @@ export function localMemory(root) {
     getByName(id) {
       if (!validTenant(id)) throw Error("Invalid memory workspace");
       const file = path.join(directory, id + ".sqlite");
+      const run = (operation) => {
+        closeSync(openSync(file, "a", 0o600));
+        const db = new DatabaseSync(file);
+        try {
+          db.exec("PRAGMA busy_timeout=5000");
+          db.exec("BEGIN IMMEDIATE");
+          const sql = (query, ...args) => db.prepare(query).all(...args);
+          const result = operation(sql);
+          db.exec("COMMIT");
+          return result;
+        } finally {
+          // Closing also rolls back an interrupted transaction.
+          db.close();
+        }
+      };
       return {
-        memory(request) {
-          closeSync(openSync(file, "a", 0o600));
-          const db = new DatabaseSync(file);
-          try {
-            db.exec("PRAGMA busy_timeout=5000");
-            db.exec("BEGIN IMMEDIATE");
-            const sql = (query, ...args) => db.prepare(query).all(...args);
-            initializeMemory(sql);
-            const result = memoryOperation(sql, request);
-            db.exec("COMMIT");
-            return result;
-          } finally {
-            // Closing also rolls back an interrupted transaction.
-            db.close();
-          }
-        },
+        mail: request => run(sql => mailOperation(sql, request)),
+        memory: request => run(sql => {
+          initializeMemory(sql);
+          return memoryOperation(sql, request);
+        }),
       };
     },
   };

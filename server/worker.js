@@ -24,6 +24,8 @@ import { readState, publicState } from "./state.js";
 import { repoView, transport } from "./git.js";
 import { configureIntegration, receiveIntegration } from "./integrations.js";
 import { launchPreview } from "./cloudflare.js";
+import { mailboxFor } from "./mail.js";
+import { handleMail, incomingEmail } from "./mail-api.js";
 import {
   command,
   credentials,
@@ -204,6 +206,7 @@ async function main(request, env, execution) {
       ? { user, storage: tenantStorage(storage, user.workspaceId) }
       : demoContext(ctx);
     const headers = current.cookie ? { "Set-Cookie": current.cookie } : {};
+    if (p === "/api/email") return handleMail(ctx, env, current);
     if (p === "/api/memory/query" || p === "/api/memory/checkout") {
       check(request.method === "POST", "Use POST.", 405);
       mutationOrigin(request, origin);
@@ -349,6 +352,8 @@ async function main(request, env, execution) {
     if (p === "/api/command" && request.method === "POST") {
       mutationOrigin(request, origin);
       const payload = await bodyOf(request, 210000);
+      if (payload.type === "integration.connect" && payload.kind === "email")
+        ctx.mailbox = mailboxFor(env, current.storage.workspaceId);
       const people = await directory(ctx, current.storage);
       if (
         payload.type === "message.post" &&
@@ -438,9 +443,12 @@ async function main(request, env, execution) {
   const assetURL = new URL(request.url);
   assetURL.pathname = page;
   assetURL.search = "";
-  const asset = await env.ASSETS.fetch(
-    new Request(assetURL, { method: request.method }),
-  );
+  const embedded = typeof BITBAY_EMBEDDED_UI !== "undefined" && BITBAY_EMBEDDED_UI[page];
+  const asset = embedded
+    ? new Response(request.method === "HEAD" ? null : embedded, {
+        headers: { "Content-Type": page.endsWith(".css") ? "text/css" : "text/javascript" },
+      })
+    : await env.ASSETS.fetch(new Request(assetURL, { method: request.method }));
   const h = new Headers(asset.headers);
   let body = asset.body;
   if (asset.ok && ["/install.sh", "/install.ps1"].includes(page)) {
@@ -490,6 +498,7 @@ async function main(request, env, execution) {
   return new Response(body, { status: asset.status, headers: h });
 }
 export default {
+  email: incomingEmail,
   queue: consume,
   async fetch(request, env, execution) {
     try {

@@ -6,6 +6,9 @@ const bucket = process.env.BITBAY_BUCKET || "bitbay-production";
 const queue = process.env.BITBAY_QUEUE || workerName + "-channel-work";
 const sender =
   process.env.BITBAY_EMAIL_FROM || "access@notify.bitbay.challoner.dev";
+const mailSender = process.env.BITBAY_MAIL_SENDER ||
+  (workerName === "bitbay" && !process.env.BITBAY_EMAIL_FROM
+    ? "workspace@notify.bitbay.challoner.dev" : "");
 export default defineConfig({
   worker: {
     name: workerName,
@@ -41,6 +44,12 @@ export default defineConfig({
       GIT: bindings.r2({ name: bucket }),
       ORIGIN: bindings.text(origin),
       SENDER: bindings.text(sender),
+      ...(mailSender ? {
+        MAIL_SENDER: bindings.text(mailSender),
+        ...(process.env.BITBAY_MAILBOXES
+          ? { MAILBOXES: bindings.text(process.env.BITBAY_MAILBOXES) }
+          : {}),
+      } : {}),
       ...(process.env.BITBAY_ALIAS_ORIGIN
         ? { ALIAS_ORIGIN: bindings.text(process.env.BITBAY_ALIAS_ORIGIN) }
         : {}),
@@ -60,7 +69,7 @@ export default defineConfig({
               : {}),
           }
         : {}),
-      EMAIL: bindings.sendEmail({ allowedSenderAddresses: [sender] }),
+      EMAIL: bindings.sendEmail({ allowedSenderAddresses: mailSender ? [sender, mailSender] : [sender] }),
     },
     observability: {
       enabled: true,
