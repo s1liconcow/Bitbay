@@ -17,7 +17,8 @@ import { r2Storage, tenantStorage } from "../server/tenants.js";
 import { editAuth, randomToken, tokenHash } from "../server/auth-store.js";
 import { command, providerWork, credentials } from "../server/operations.js";
 import { transact, publicState, readState } from "../server/state.js";
-import { repoView } from "../server/git.js";
+import { GitStore, repoView } from "../server/git.js";
+import { librarySkills, starterSkills } from "../public/skills.js";
 import { templateInstructions } from "../server/templates.js";
 import { blankState } from "../server/seed.js";
 import { templateOptions, starterTemplates } from "../public/templates.js";
@@ -2769,31 +2770,46 @@ test("fresh and demo workspaces get isolated, pinned starter skills on first use
     const current = (await readState(storage)).state;
     assert.equal(current.repos.filter((r) => r.skillLibrary).length, 1);
     assert.deepEqual(current.agentTemplates, state.agentTemplates);
+    assert.equal(starterSkills.length, 20);
+    assert.deepEqual(
+      a.files.filter((path) => path.endsWith("/SKILL.md")),
+      starterSkills.map((skill) => skill.path).sort(),
+    );
+    const db = new GitStore(storage, library.id);
+    const files = await db.files(a.head);
+    for (const skill of starterSkills) {
+      assert.ok(skill.author && skill.tools && skill.description);
+      assert.match(skill.source, /\/tree\/[a-f0-9]{40}\//);
+      assert.equal(!!files[skill.id + "/UPSTREAM.md"], !!skill.license);
+      assert.equal(!!files[skill.id + "/LICENSE"], !!skill.license);
+      const { body } = await db.object(files[skill.path].oid);
+      assert.ok(body.includes("name: " + skill.id));
+      assert.ok(body.includes(skill.ref));
+      assert.ok(body.length <= 16384);
+      assert.equal(library.skillIndex.blobs[skill.path], files[skill.path].oid);
+    }
     const defaults = {
-      engineer: "verify-local",
-      design: "impeccable",
-      prototyper: "pixelcore",
+      chief: ["to-spec", "to-tickets"],
+      engineer: [
+        "verify-local",
+        "systematic-debugging",
+        "verification-before-completion",
+      ],
+      design: ["impeccable", "accessibility"],
+      prototyper: ["pixelcore", "webapp-testing"],
     };
     for (const template of current.agentTemplates) {
-      const name = defaults[template.id];
-      if (!name) {
-        assert.deepEqual(template.skills, []);
-        continue;
-      }
-      const path = name + "/SKILL.md";
-      assert.ok(a.files.includes(name + "/UPSTREAM.md"));
-      assert.ok(a.files.includes(name + "/LICENSE"));
-      const { content } = await repoView(storage, library.id, "main", path);
-      assert.ok(content.includes("name: " + name));
-      assert.ok(content.includes("https://github.com/"));
-      assert.ok(Buffer.byteLength(content) <= 16384);
-      const [pin] = template.skills;
-      assert.equal(pin.commit, a.head);
-      assert.equal(pin.path, path);
-      assert.equal(pin.bytes, Buffer.byteLength(content));
-      assert.ok(
-        (await templateInstructions(storage, template)).includes(content),
+      assert.deepEqual(
+        template.skills.map((pin) => pin.path),
+        defaults[template.id].map((name) => name + "/SKILL.md"),
       );
+      const instructions = await templateInstructions(storage, template);
+      for (const pin of template.skills) {
+        const { body } = await db.object(files[pin.path].oid);
+        assert.equal(pin.commit, a.head);
+        assert.equal(pin.bytes, body.length);
+        assert.ok(instructions.includes(body.toString()));
+      }
     }
     if (!storage.demo)
       await f.doCommand("git.edit", {
@@ -2811,6 +2827,117 @@ test("fresh and demo workspaces get isolated, pinned starter skills on first use
     "impeccable/SKILL.md",
   );
   assert.equal(content, "Workspace-specific guidance");
+});
+
+test("upgrading a skills repo preserves custom folders, edits, deletions and pins", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const db = new GitStore(f.storage, "skills");
+  const prior = blankState();
+  const files = {};
+  for (const [path, text] of Object.entries({
+    "README.md": "Workspace index",
+    "impeccable/SKILL.md": "Design guide with local edits",
+    "code-review/SKILL.md": "Our own review",
+    handoff: "This is a file",
+    "dogfood/README.md": "Reserved for our QA team",
+  }))
+    files[path] = {
+      mode: "100644",
+      oid: await db.save("blob", Buffer.from(text)),
+    };
+  const old = await db.commit(files, null, "Team", "Customize library");
+  prior.repos.push({
+    id: "skills",
+    name: "skills",
+    skillLibrary: true,
+    refs: { main: old, custom: old },
+    keys: [],
+    created: 1,
+  });
+  prior.agentTemplates = structuredClone(starterTemplates);
+  prior.agentTemplates[2].skills = [
+    {
+      repo: "skills",
+      path: "impeccable/SKILL.md",
+      commit: old,
+      blob: files["impeccable/SKILL.md"].oid,
+      bytes: 29,
+      enabled: false,
+    },
+  ];
+  await f.storage.put("workspace.json", JSON.stringify(prior));
+  const view = (await readState(f.storage)).state;
+  const { main } = view.repos[0].refs;
+  assert.notEqual(main, old);
+  assert.deepEqual(
+    await new Response((await f.storage.get("workspace.json")).body).json(),
+    prior,
+  );
+  const [a, b] = await Promise.all(
+    [1, 2].map(() => repoView(f.storage, "skills", "main")),
+  );
+  assert.equal(a.head, main);
+  assert.equal(b.head, main);
+  assert.deepEqual(
+    a.commits.map((c) => c.oid),
+    [main, old],
+  );
+  const updated = await db.files(main);
+  for (const [path, file] of Object.entries(files))
+    assert.deepEqual(updated[path], file);
+  assert.ok(updated["systematic-debugging/SKILL.md"]);
+  assert.ok(!updated["pixelcore/SKILL.md"]);
+  assert.ok(!updated["code-review/LICENSE"]);
+  assert.ok(!updated["handoff/SKILL.md"]);
+  assert.ok(!updated["dogfood/SKILL.md"]);
+  const { state, publishSkills } = await readState(f.storage);
+  assert.equal(publishSkills, undefined);
+  assert.deepEqual(state.agentTemplates, prior.agentTemplates);
+  assert.equal(state.repos[0].refs.custom, old);
+  const catalog = librarySkills(state.repos[0]);
+  assert.ok(!catalog.some((s) => s.id === "code-review"));
+  assert.ok(catalog.some((s) => s.id === "game-playtest"));
+});
+
+test("the whole catalog can stay pinned with only six guides enabled", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const current = async () =>
+    (await readState(f.storage)).state.agentTemplates[1];
+  const skills = starterSkills.map(({ path }, i) => ({
+    repo: "skills",
+    path,
+    enabled: i >= 14,
+  }));
+  await f.doCommand("template.save", { ...(await current()), skills });
+  const saved = await current();
+  const instructions = await templateInstructions(f.storage, saved);
+  assert.equal(saved.skills.length, 20);
+  for (const [i, ref] of saved.skills.entries()) {
+    assert.ok(ref.blob && ref.commit);
+    assert.equal(instructions.includes("skills/" + ref.path + " @ "), i >= 14);
+  }
+  const tampered = saved.skills.map((s) => ({
+    ...s,
+    blob: "a".repeat(40),
+    bytes: 1,
+    enabled: false,
+  }));
+  await f.doCommand("template.save", { ...saved, skills: tampered });
+  const disabled = await current();
+  assert.deepEqual(
+    disabled.skills,
+    saved.skills.map((s) => ({ ...s, enabled: false })),
+  );
+  const invalid = await f.api("/api/command", {
+    ...disabled,
+    type: "template.save",
+    skills: saved.skills.map((s, i) => (i === 0 ? { ...s, enabled: true } : s)),
+    requestId: crypto.randomUUID(),
+  });
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await current(), disabled);
 });
 
 test("adding a library preserves an existing skills project and saved template selections", async (t) => {
@@ -2993,10 +3120,10 @@ test("a partial library write retries safely and a disabled custom guide stays o
   assert.match(calls[0], /# Verify Local/);
   assert.doesNotMatch(calls[0], /Private review checklist/);
   const saved = (await readState(storage)).state.agentTemplates[0];
-  assert.equal(saved.skills[1].enabled, false);
+  assert.equal(saved.skills.at(-1).enabled, false);
   await f.doCommand("template.save", {
     ...saved,
-    skills: [{ ...saved.skills[1], enabled: true }],
+    skills: [{ ...saved.skills.at(-1), enabled: true }],
   });
   await f.doCommand("message.post", {
     channel: "engineering",

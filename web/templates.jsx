@@ -13,10 +13,10 @@ import {
 import { laneFor } from "../public/workflow.js";
 import {
   enabledSkills,
+  librarySkills,
   maxSkills,
   projectRepos,
   starterSkill,
-  starterSkills,
 } from "../public/skills.js";
 
 const kinds = {
@@ -426,6 +426,13 @@ export function TemplateEditor({
 }
 function SkillPicker({ data, skills, onChange }) {
   const library = data.repos.find((r) => r.skillLibrary);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("");
+  // Show current selections first without moving a row under the pointer.
+  const [initial] = useState(
+    () =>
+      new Set(enabledSkills(skills).map((ref) => starterSkill(library, ref))),
+  );
   const active = enabledSkills(skills).length;
   const selected = new Map();
   const custom = [];
@@ -434,6 +441,37 @@ function SkillPicker({ data, skills, onChange }) {
     if (guide && !selected.has(guide)) selected.set(guide, ref);
     else custom.push(ref);
   }
+  const blobs =
+    library?.skillIndex?.head === library?.refs.main
+      ? library?.skillIndex?.blobs
+      : null;
+  const catalog = library
+    ? librarySkills(library).filter(
+        (s) => !blobs || blobs[s.path] || selected.has(s),
+      )
+    : [];
+  const categories = [...new Set(catalog.map((s) => s.category))].sort();
+  const search = query.trim().toLowerCase();
+  const visible = catalog
+    .filter((s) => {
+      if (filter === "enabled") {
+        if (!selected.has(s) || selected.get(s).enabled === false) return false;
+      } else if (filter && s.category !== filter) return false;
+      return [
+        s.name,
+        s.description,
+        s.author,
+        s.tools,
+        s.repo,
+        s.category,
+        s.id,
+      ].some((value) => value.toLowerCase().includes(search));
+    })
+    .sort(
+      (a, b) =>
+        Number(initial.has(b)) - Number(initial.has(a)) ||
+        a.name.localeCompare(b.name),
+    );
   const edit = (ref, change) =>
     onChange(skills.map((s) => (s === ref ? { ...s, ...change } : s)));
   function toggle(ref, guide) {
@@ -459,50 +497,97 @@ function SkillPicker({ data, skills, onChange }) {
     <section class="template-skills">
       <div class="card-line">
         <h4>Git skills</h4>
-        <small>
+        <small aria-live="polite">
           {active} of {maxSkills} enabled
         </small>
       </div>
       <p class="note">
-        New sessions load the selected Markdown guides. Saving pins each guide
-        to a commit. Disabled skills keep their pins.
+        New sessions load the selected Bitbay guides. Saving pins each guide to
+        a commit. Disabled skills keep their pins. Tools are installed
+        separately.
       </p>
       {library && (
-        <div class="skill-library">
-          {starterSkills.map((guide) => {
-            const ref = selected.get(guide);
-            const pin = ref?.commit;
-            return (
-              <div class="skill-row" key={guide.path}>
-                <label>
-                  {toggle(ref, guide)}
-                  <span>
-                    <strong>{guide.name}</strong>
-                    <small>{guide.description}</small>
-                  </span>
-                </label>
-                <div class="skill-version">
-                  <a
-                    href={guide.source}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Source <I n="up" size={11} />
-                  </a>
-                  {pin && <code title={pin}>{pin.slice(0, 8)}</code>}
-                  {pin && pin !== "main" && pin !== library.refs.main && (
-                    <button
-                      type="button"
-                      onClick={() => edit(ref, { commit: "main" })}
+        <>
+          <div class="skill-filters">
+            <input
+              type="search"
+              aria-label="Search skills"
+              placeholder="Search skills"
+              title="Search by name, author or tool"
+              value={query}
+              onInput={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.preventDefault();
+              }}
+            />
+            <select
+              aria-label="Filter skills"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            >
+              <option value="">All skills ({catalog.length})</option>
+              <option value="enabled">Enabled</option>
+              {categories.map((category) => (
+                <option key={category}>{category}</option>
+              ))}
+            </select>
+          </div>
+          <div
+            class="skill-library"
+            role="group"
+            aria-label="Workspace skills"
+            key={filter + "/" + search}
+          >
+            {!visible.length && (
+              <p class="note" role="status">
+                No skills match these filters.
+              </p>
+            )}
+            {visible.map((guide) => {
+              const ref = selected.get(guide);
+              const pin = ref?.commit;
+              const updated = blobs
+                ? blobs[guide.path] && blobs[guide.path] !== ref?.blob
+                : pin !== library.refs.main;
+              return (
+                <div class="skill-row" key={guide.path}>
+                  <label>
+                    {toggle(ref, guide)}
+                    <span>
+                      <strong>{guide.name}</strong>
+                      <small>{guide.description}</small>
+                      <small class="skill-tools">
+                        <I n="terminal" size={12} /> {guide.tools}
+                      </small>
+                    </span>
+                  </label>
+                  <div class="skill-version">
+                    <a
+                      href={guide.source}
+                      aria-label={guide.name + " source by " + guide.author}
+                      target="_blank"
+                      rel="noopener noreferrer"
                     >
-                      Use latest
-                    </button>
-                  )}
+                      {guide.author} <I n="up" size={11} />
+                    </a>
+                    {pin && <code title={pin}>{pin.slice(0, 8)}</code>}
+                    {blobs && !blobs[guide.path] && (
+                      <small>Removed on main</small>
+                    )}
+                    {pin && pin !== "main" && updated && (
+                      <button
+                        type="button"
+                        onClick={() => edit(ref, { commit: "main" })}
+                      >
+                        Use latest
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        </>
       )}
       {custom.map((s, n) => (
         <div class="skill-inputs" key={n}>

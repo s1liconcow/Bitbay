@@ -51,7 +51,7 @@ export function selectedTemplates(s, ids, allowEmpty = false) {
     return t;
   });
 }
-async function pinSkill(storage, ref, repositories) {
+async function pinSkill(storage, ref, repositories, previous) {
   check(
     ref &&
       typeof ref.repo === "string" &&
@@ -64,6 +64,23 @@ async function pinSkill(storage, ref, repositories) {
     ref.enabled === undefined || typeof ref.enabled === "boolean",
     "Skill enabled must be true or false.",
   );
+  // A toggle can reuse a previously validated immutable pin. Never trust
+  // client-supplied blob IDs or byte counts, and always resolve main afresh.
+  const saved = previous?.find(
+    (s) =>
+      s.repo === ref.repo && s.path === ref.path && s.commit === ref.commit,
+  );
+  if (saved && oid.test(saved.commit)) {
+    const { repo, path, commit, blob, bytes } = saved;
+    return {
+      repo,
+      path,
+      commit,
+      blob,
+      bytes,
+      ...(ref.enabled === false ? { enabled: false } : {}),
+    };
+  }
   // Several guides can be the very first use of the same repository.
   if (!repositories.has(ref.repo))
     repositories.set(ref.repo, ensureRepo(storage, ref.repo));
@@ -151,7 +168,7 @@ export async function saveTemplate(storage, user, b, receipt, hostedModel) {
   );
   const repositories = new Map();
   const skills = await Promise.all(
-    refs.map((ref) => pinSkill(storage, ref, repositories)),
+    refs.map((ref) => pinSkill(storage, ref, repositories, prior?.skills)),
   );
   check(
     enabledSkills(skills).reduce((n, ref) => n + ref.bytes, 0) <=

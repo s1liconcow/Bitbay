@@ -64,17 +64,22 @@ To run the Chief of Staff locally, open **Chief of Staff → Edit template**, se
 
 Workspaces upgraded from the previous Bitbay recover their saved role names, prompts, harnesses and pinned model settings. Previously automatic selections follow the paired provider’s defaults. Additional custom roles start as consultations. A previously local chief is also available as a worker template.
 
-Open **Agent templates → Skills repository** to browse and edit the workspace's Git repository of skills. Each folder includes a compact Bitbay guide (`SKILL.md`), the original instructions (`UPSTREAM.md`) and the upstream license. Bitbay loads Markdown only. Install optional engines, binaries or scripts separately on the provider.
+Open **Agent templates → Skills repository** to browse the workspace's editable Git library of 20 skills. Each folder contains a standalone Bitbay guide (`SKILL.md`) with a link to the pinned source project. Seventeen folders also include the unmodified source instructions (`UPSTREAM.md`) and license. Vercel React Best Practices, Game Playtest and Remotion Best Practices use links only for their upstream references. Bitbay loads only the selected Markdown. Install any required tools separately on the provider.
 
-| Starter template | Enabled guide | Use |
+| Starter template | Enabled guides | Use |
 |---|---|---|
-| Software engineer | [Verify Local](https://github.com/s1liconcow/verify-local) | Service retries, fault injection and replay |
-| Design reviewer | [Impeccable](https://impeccable.style/) | Interface design, usability and accessibility |
-| Prototyper | [Pixelcore](https://github.com/xikhar/pixelcore) | Pixel art and 2D games |
+| Chief of Staff | [To Spec and To Tickets](https://github.com/mattpocock/skills) | Draft specs and sequence work on request |
+| Software engineer | [Verify Local](https://github.com/s1liconcow/verify-local), [Systematic Debugging and Verification Before Completion](https://github.com/obra/superpowers) | Reproduce bugs, test recovery and report evidence |
+| Design reviewer | [Impeccable](https://impeccable.style/), [Accessibility](https://github.com/addyosmani/web-quality-skills) | Interface design and WCAG 2.2 checks |
+| Prototyper | [Pixelcore](https://github.com/xikhar/pixelcore), [Webapp Testing](https://github.com/anthropics/skills/tree/main/skills/webapp-testing) | Pixel art games and browser interaction tests |
 
-The Chief of Staff starts without skills. Existing saved templates keep their selections. If a repository already uses the name `skills`, Bitbay gives the new library a unique name. Automatic delivery waits for a project repository.
+Other options include Grill Me, Handoff, Code Review, Vercel React Best Practices, Supabase Postgres Best Practices, Cloudflare Workers Best Practices, Property-Based Testing, Game Feel, Game Playtest, Dogfood and Remotion Best Practices.
 
-In **Edit template → Git skills**, check or uncheck guides and save. Each enabled guide adds its pinned text to new sessions. Disabling a skill preserves its commit for later use. Choose **Use latest** to adopt changes on the library's `main` branch. Queued sessions retain their original template revision and skill pins.
+In **Edit template → Git skills**, search by name, author or tool, or filter by category or enabled status. Follow the author link to inspect the source. Check or uncheck guides and save. Disabling a skill preserves its commit for later use. Choose **Use latest** on a changed guide to pin just that file from the library's `main` branch when you save. Queued sessions retain their original template revision and pins.
+
+The defaults above apply to new rosters. Existing templates keep their selections, including empty ones. On first use, older libraries receive the new folders in a Git commit. Bitbay skips occupied names, preserves local edits and leaves previously removed guides alone. If a project already uses the name `skills`, Bitbay gives the library a unique name. Automatic delivery waits for a project repository.
+
+The catalog works offline. To refresh a bundled reference during Bitbay development, update the pinned revision in [the catalog](public/skills.js), run `node scripts/snapshot-skills.mjs` and review the source, license and corresponding [Bitbay guide](server/skill-guides.js) together.
 
 For a custom skill, commit a UTF-8 `SKILL.md` to any workspace repository, for example `playbooks/keyboard-review/SKILL.md`. Choose **Add Git skill**, select the repository and path, and enter `main` or a full commit SHA. Set the revision to `main` again to adopt a later edit. A template can enable up to six unique skills, at most 16 KiB each and 32 KiB combined.
 

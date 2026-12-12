@@ -1659,11 +1659,24 @@
 .issue-delegates h4 {
   margin: 0;
 }
+.skill-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+.skill-filters > * {
+  min-width: 0;
+}
 .skill-library {
-  margin: 12px 0;
+  margin-bottom: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  overflow: hidden;
+  max-height: min(385px, 46dvh);
+  overflow-y: auto;
+}
+.skill-library > .note {
+  padding: 14px;
 }
 .skill-row,
 .skill-row label {
@@ -1681,6 +1694,15 @@
 .skill-row label {
   cursor: pointer;
   flex: 1;
+  min-width: 0;
+}
+.skill-tools {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.skill-row strong {
+  overflow-wrap: anywhere;
 }
 .skill-row:has(:checked) {
   background: var(--surface2);
@@ -1698,6 +1720,8 @@
 }
 .skill-version {
   justify-items: end;
+  text-align: right;
+  max-width: 34%;
 }
 .skill-version a,
 .skill-version button {
@@ -1786,6 +1810,23 @@
   .skill-row {
     align-items: flex-start;
     padding: 10px;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .skill-row label {
+    align-items: baseline;
+    width: 100%;
+  }
+  .skill-version {
+    max-width: 100%;
+    padding-left: 29px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+  }
+  .skill-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 40%);
   }
   .roster-card {
     padding: 17px;

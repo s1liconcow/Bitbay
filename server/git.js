@@ -4,6 +4,7 @@ import { inflateSync, deflateSync } from "node:zlib";
 import { byId, check, Problem } from "./domain.js";
 import { event, readState, transact } from "./state.js";
 import { starterFiles } from "./seed.js";
+import { librarySkills } from "../public/skills.js";
 
 const zero = "0".repeat(40);
 const sha1 = (b) => createHash("sha1").update(b).digest("hex");
@@ -357,6 +358,18 @@ export async function repoView(
   }
   return result;
 }
+// Compare the selected file with main, even if unrelated files have changed.
+// The head lets readers ignore a stale index after any other ref update.
+export function indexSkills(repo, files) {
+  repo.skillIndex = {
+    head: repo.refs.main,
+    blobs: Object.fromEntries(
+      librarySkills(repo)
+        .filter((s) => ["100644", "100755"].includes(files[s.path]?.mode))
+        .map((s) => [s.path, files[s.path].oid]),
+    ),
+  };
+}
 export async function editFile(storage, user, b) {
   const current = await readState(storage);
   const prior = current.state.receipts.find(
@@ -403,6 +416,7 @@ export async function editFile(storage, user, b) {
       409,
     );
     repo.refs[branch] = head;
+    if (repo.skillLibrary && branch === "main") indexSkills(repo, files);
     event(
       s,
       "git",
@@ -415,7 +429,7 @@ export async function editFile(storage, user, b) {
     return { head };
   });
 }
-async function reachable(db, heads) {
+export async function reachable(db, heads) {
   const seen = new Set(),
     todo = heads.slice(),
     objects = [];
@@ -788,6 +802,8 @@ export async function transport(request, storage, repoId, path, auth) {
         "Review must descend from the assigned base commit.",
         409,
       );
+    const skillFiles =
+      repo.skillLibrary && branch === "main" && (await db.files(head));
     await transact(storage, null, (s) => {
       auth.recheck?.(s);
       const r = byId(s.repos, repoId, "Repository");
@@ -797,6 +813,7 @@ export async function transport(request, storage, repoId, path, auth) {
         409,
       );
       r.refs[branch] = head;
+      if (skillFiles) indexSkills(r, skillFiles);
       event(
         s,
         "git",
