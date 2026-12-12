@@ -45,6 +45,8 @@ Use `bitbay mission --watch` to follow tasks and usage. Agents use `--json --no-
 
 Each workspace has its own SQLite FTS5 index. Hosted agents and linked workers see up to five relevant notes, findings and summaries when starting work. The channel chief can search earlier sessions, inspect a source or save a note on request. Memory is historical context. It cannot grant permissions or replace the evidence and approval needed to ship.
 
+In **Agent runs**, enter keywords in **Search shared memory** and press Enter. Filter by repository or entry type to narrow the top 100 matches. Select **Read full entry** for a longer excerpt or **Open run** to inspect its source. **Back to runs** clears the search. All workspace members, including viewers, can search.
+
 ```sh
 bitbay memory contribute "Run the migration twice to check idempotency." --repo console-web
 bitbay memory query "migration idempotency" --repo console-web --json

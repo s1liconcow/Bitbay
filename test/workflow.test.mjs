@@ -3851,6 +3851,41 @@ function memoryClient(f, token) {
     { command: "memory." + op, args, requestId }, { Authorization: "Bearer " + token });
 }
 
+test("Agent runs lets viewers search workspace memory and read a single full entry", async t => {
+  const f = await memoryFixture(t);
+  await f.doCommand("repo.create", { name: "console" });
+  const provider = await f.doCommand("provider.create", { name: "QA", harness: "Codex CLI" });
+  const client = memoryClient(f, provider.token);
+  const text = "Rehearse the migration. " + "Check the restored rows. ".repeat(24) + "Done.";
+  const note = await client("contribute", { text, repo: "console" });
+  assert.equal(note.status, 200);
+  const other = (await f.api("/api/workspaces", { operationId: crypto.randomUUID() })).value.workspaceId;
+  await editAuth({ storage: f.root }, auth => {
+    auth.memberships.find(m => m.workspaceId === f.tenant).role = "viewer";
+  });
+  const path = (action, workspace = f.tenant) => "/api/memory/" + action + "?workspace=" + workspace;
+  const query = { query: "migration rows", kind: "note", repo: "console" };
+  const hits = await f.api(path("query"), query);
+  assert.equal(hits.status, 200);
+  assert.equal(hits.value.entries.length, 1);
+  const [hit] = hits.value.entries;
+  assert.equal(hit.id, note.value.id);
+  assert.match(hit.text, /…/);
+  assert.equal(hits.value.pending, false);
+  const read = { id: hit.id, through: hit.seq };
+  assert.equal((await f.api(path("checkout"), read)).value.entries[0].text, text);
+  for (const filter of [{ kind: "log" }, { repo: "missing" }, { run: "another" }])
+    assert.deepEqual((await f.api(path("query"), { ...query, ...filter })).value.entries, []);
+  assert.deepEqual((await f.api(path("query", other), query)).value.entries, []);
+  assert.equal((await f.api(path("checkout", other), read)).status, 404);
+  assert.equal((await f.api(path("query"), query, { Cookie: "" })).status, 401);
+  assert.equal((await f.api(path("query"), query, { Origin: "https://other.invalid" })).status, 403);
+  assert.equal((await f.api(path("query"))).status, 405);
+  assert.equal((await f.api(path("query"), { query: "!!!" })).status, 400);
+  assert.equal((await f.api(path("checkout"), {})).status, 400);
+  assert.equal((await f.api(path("contribute"), { text: "forbidden" })).status, 404);
+});
+
 test("agent memory is shared across workers, attributed, bounded and lease-scoped", async t => {
   const f = await memoryFixture(t);
   const harness = "Codex CLI", repo = "console";

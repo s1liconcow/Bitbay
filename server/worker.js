@@ -1,5 +1,6 @@
 import { appendTrace, readTrace, traceEnabled } from "./run-trace.js";
 import { cliCredential, handleCli } from "./cli.js";
+import { memoryCommand } from "./memory.js";
 import {
   providerArtifact,
   artifactResponse,
@@ -17,7 +18,7 @@ import { isAuthPath, handleAuth } from "./auth.js";
 import { isAccessPath, handleAccess } from "./access.js";
 import { identify, randomToken, tokenHash } from "./auth-store.js";
 import { r2Storage, tenantStorage, validTenant } from "./tenants.js";
-import { Problem, check } from "./domain.js";
+import { Problem, check, field } from "./domain.js";
 import { bodyOf, jsonResponse, mutationOrigin } from "./http.js";
 import { readState, publicState } from "./state.js";
 import { repoView, transport } from "./git.js";
@@ -200,6 +201,22 @@ async function main(request, env, execution) {
       ? { user, storage: tenantStorage(storage, user.workspaceId) }
       : demoContext(ctx);
     const headers = current.cookie ? { "Set-Cookie": current.cookie } : {};
+    if (p === "/api/memory/query" || p === "/api/memory/checkout") {
+      check(request.method === "POST", "Use POST.", 405);
+      mutationOrigin(request, origin);
+      const body = await bodyOf(request, 4096);
+      const search = p === "/api/memory/query";
+      const { query, kind, repo, run, issue, limit } = body;
+      const args = search
+        ? { query, kind, repo, run, issue, limit }
+        : { id: field(body.id, "a memory entry ID", 120), through: body.through };
+      const { state } = await readState(current.storage);
+      const result = await memoryCommand(
+        ctx, current.storage, state, current.user, null,
+        search ? "memory.query" : "memory.checkout", args,
+      );
+      return jsonResponse(result, 200, headers);
+    }
     const trace = /^\/api\/runs\/([a-zA-Z0-9_-]{1,120})\/trace$/.exec(p);
     if (trace && request.method === "GET")
       return jsonResponse(await readTrace(env, current.storage, trace[1], url.searchParams.get("offset") || "0"), 200, headers);

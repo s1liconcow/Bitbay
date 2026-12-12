@@ -1,6 +1,7 @@
 import { agentName } from "../public/team.js";
 import { WorkStatus } from "./activity.jsx";
 import { CliSetup } from "./cli-setup.jsx";
+import { MemorySearch } from "./memory.jsx";
 import { h } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
 import {
@@ -70,10 +71,17 @@ export function Form({
     </form>
   );
 }
-export function Runs({ data, open }) {
+export function Runs({ data, open, api }) {
   const sessions = [...data.runs, ...(data.chiefSessions || [])].sort(
     (a, b) => b.created - a.created,
   );
+  return (
+    <MemorySearch {...{ api, data, sessions, open }}>
+      <RunTable {...{ data, sessions, open }} />
+    </MemorySearch>
+  );
+}
+function RunTable({ data, sessions, open }) {
   return (
     <section class="panel table-panel">
       <div class="table-head run-grid">

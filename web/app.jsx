@@ -33,7 +33,7 @@ const pages = {
   overview: ["Mission control", "A live view of your engineering workspace."],
   channels: ["Channels", "Team conversations and engineering handoffs."],
   issues: ["Issue board", "Track work from intake through review."],
-  runs: ["Agent runs", "Inspect builds, specialist reviews, releases and channel chiefs."],
+  runs: ["Agent runs", "Inspect agent sessions and search shared notes, logs, traces, summaries and findings."],
   repos: [
     "Repositories",
     "Workspace Git repositories stored in Cloudflare R2.",
@@ -612,7 +612,11 @@ function App() {
                 {...{ data, user, open, go, mutate, notify, editable }}
               />
             ) : view === "runs" ? (
-              <Runs {...{ data, open }} />
+              <Runs
+                key={user.workspaceId}
+                {...{ data, open }}
+                api={(path, body) => call(path, body, user.demo ? null : user.workspaceId)}
+              />
             ) : view === "repos" ? (
               <Repos {...{ data, go }} />
             ) : view === "repo" ? (

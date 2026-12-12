@@ -1207,6 +1207,107 @@ select option {
 .run-grid {
   grid-template-columns: minmax(0, 3fr) 1fr 0.8fr 0.8fr;
 }
+.memory-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(154px, 18%) auto;
+  align-items: stretch;
+}
+.memory-search .input-search:focus-within {
+  border-color: var(--accent-ink);
+  box-shadow: 0 0 0 1px var(--accent-ink);
+}
+.memory-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.memory-search .btn {
+  padding-inline: 20px;
+}
+.memory-results .table-head,
+.memory-results .table-head span,
+.memory-results button,
+.memory-notice,
+.memory-meta,
+.memory-source,
+.memory-links {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.memory-results .table-head {
+  justify-content: space-between;
+  padding-block: 10px;
+}
+.memory-results button:not(.btn) {
+  font-weight: 540;
+  font-size: 11.5px;
+  letter-spacing: normal;
+  padding: 3px 0;
+  gap: 4px;
+  color: var(--accent-ink);
+}
+.memory-results button:not(.btn):hover {
+  text-decoration: underline;
+}
+.memory-notice,
+.memory-entry {
+  border-top: 1px solid var(--soft);
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
+}
+.memory-notice,
+.memory-meta,
+.memory-source,
+.memory-links {
+  color: var(--muted);
+  font-size: 11.5px;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.memory-notice {
+  justify-content: center;
+}
+.memory-meta strong {
+  color: var(--text);
+  font-weight: 560;
+}
+.memory-meta time {
+  margin-left: auto;
+  color: var(--subtle);
+  font-size: 10.5px;
+}
+.memory-entry p {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.memory-entry mark {
+  background: color-mix(in srgb, var(--amber) 28%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.memory-links:not(:empty) {
+  margin-top: 7px;
+}
+@media (max-width: 680px) {
+  .memory-search {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 7px;
+  }
+  .memory-search .input-search {
+    grid-column: 1 / -1;
+  }
+  .memory-search .btn,
+  .memory-search select {
+    padding-inline: 8px;
+  }
+  .memory-entry {
+    padding: 13px;
+  }
+  .memory-source {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
 .row-main {
   display: grid;
   gap: 5px;
