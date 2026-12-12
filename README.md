@@ -13,6 +13,18 @@ Bitbay is a shared engineering workspace for conversations, issues, coding agent
 
 Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. The public board opens a separate demo for each browser. Under **Appearance**, workspace admins can choose Atelier, Graphite or Bitbay Terminal and customize the name, accent and logo. Atelier is the default appearance.
 
+When the chief creates an issue, it uses the board's label list. If the model suggests an unsupported label, the chief leaves the issue unlabeled and mentions the omission in the thread. Direct issue submissions and edits still enforce the board's label list.
+
+### Recover an earlier label failure
+
+If the chief created a repository and then stopped with “Choose a valid label.”, check **Agent runs** and the issue board for a later attempt first. A Cloudflare operator can resume the saved issue step by sending a JSON message to the deployment's private work queue. Use the original workspace ID, chief job key, repository ID and the failed job's exact `completed` timestamp in milliseconds.
+
+```json
+{"tenant":"<workspace-id>","key":"chief-<message-id>","retryIssue":{"repo":"<repository-id>","failedAt":1797000000000}}
+```
+
+This only resumes a two-step plan that created the repository and then referenced it as `$repo`. The worker checks the original requester's current permissions and skips recovery if the message was deleted, the issue already exists or the repository already has a delivery or run. Ordinary queue redelivery leaves failed jobs closed.
+
 ## Mission Control activity and usage
 
 Mission Control shows queued and running sessions, their latest execution milestone, elapsed time, and repository/provider waits. The issue board and channel chief also show activity while work is happening. Running indicators stop when work finishes, pauses or fails; animations respect reduced-motion settings. Hosted steps notify connected clients as they execute, with polling as a fallback. Local providers send public tool milestones on their heartbeats; private reasoning, tool arguments and raw command output are not included.

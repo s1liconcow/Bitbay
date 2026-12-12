@@ -1,5 +1,5 @@
 import { memoryCommand, memoryGuidance, recall } from "./memory.js";
-import { defaultLanes, laneFor } from "../public/workflow.js";
+import { boardLabels, defaultLanes, laneFor } from "../public/workflow.js";
 import {
   canClaimTemplate,
   hostedInference,
@@ -106,6 +106,8 @@ export async function principal(ctx, storage, job, s) {
     role,
   };
 }
+const labelGuidance =
+  " Omit label or choose one of " + boardLabels.join(", ") + ".";
 const catalog = {
   "memory.query": "{query,issue?,repo?,run?,kind?,limit?} search shared notes, findings, summaries and public activity. Use keywords.",
   "memory.checkout": "{id} read the full text and provenance of one search hit",
@@ -122,9 +124,9 @@ const catalog = {
   "repo.read":
     "{repo,branch?,path?,compare?} list files, commits, read a file or diff a branch",
   "issue.create":
-    "{title,description?,priority?,label?,lane?,assignee?,repo?,builderTemplate?,requiredFiles?} requiredFiles is an array of exact repository-relative output paths explicitly requested for creation or modification. Omit it if none are specified. Creating an issue automatically starts implementation and specialist review. Set repo if the requester names one. Priority Low, Medium, High or Urgent.",
+    "{title,description?,priority?,label?,lane?,assignee?,repo?,builderTemplate?,requiredFiles?} requiredFiles is an array of exact repository-relative output paths explicitly requested for creation or modification. Omit it if none are specified. Creating an issue automatically starts implementation and specialist review. Set repo if the requester names one. Priority Low, Medium, High or Urgent." + labelGuidance,
   "issue.update":
-    "{id,title?,description?,stage?,priority?,assignee?,lane?,label?} stages Backlog, In progress, In review, Done",
+    "{id,title?,description?,stage?,priority?,assignee?,lane?,label?} stages Backlog, In progress, In review, Done." + labelGuidance,
   "run.queue":
     "{issue,repo,harness,prompt?} dispatch a real run. harness is Codex CLI, Claude Code, Antigravity or Ollama",
   "run.cancel": "{id} cancel a queued or running run",
@@ -754,6 +756,13 @@ async function tool(
   if (type === "delivery.revise" && payload.cycle == null)
     payload.cycle = byId(s.issues, payload.id, "Issue").flow?.cycle;
   if (type === "issue.create") {
+    // Normalize here so saved plans get the same treatment as new plans.
+    // Never turn an invalid update into an instruction to clear a label.
+    if (args.label) {
+      const label =
+        typeof args.label === "string" ? args.label.trim().toLowerCase() : "";
+      payload.label = boardLabels.find((name) => name.toLowerCase() === label);
+    }
     payload.source = job.message;
     const work = byIdJob(s, job.key);
     const next = work.plans
@@ -791,7 +800,13 @@ async function tool(
     return { value: { id: value.id, private: true }, secret: encrypted };
   }
   return {
-    value: { ...value, ...(!value.id && args.id ? { id: args.id } : {}) },
+    value: {
+      ...value,
+      ...(!value.id && args.id ? { id: args.id } : {}),
+      ...(type === "issue.create" && args.label && !payload.label
+        ? { labelOmitted: true }
+        : {}),
+    },
   };
 }
 export async function runChief(ctx, storage, job, guard) {
@@ -868,7 +883,9 @@ export async function runChief(ctx, storage, job, guard) {
     const latest = byIdJob((await readState(storage)).state, job.key),
       results = latest.results || [];
     if (round < 2 && chosen.actions.some(a => readTools.includes(a.type))) continue;
-    const changed = results.filter(r => !readTools.includes(r.type));
+    const changed = results
+      .slice(job.resumedAtIndex || 0)
+      .filter((r) => !readTools.includes(r.type));
     const labels = {
       "memory.contribute": "Saved shared note",
       "agent.delegate": "Delegated agent sessions",
@@ -891,7 +908,8 @@ export async function runChief(ctx, storage, job, guard) {
             ? " " + r.value.id
             : r.value?.head
               ? " " + r.value.head.slice(0, 8)
-              : ""),
+              : "") +
+        (r.value?.labelOmitted ? " (unsupported label omitted)" : ""),
     );
     const body =
       [
@@ -922,7 +940,10 @@ export function byIdJob(s, key) {
   return j;
 }
 export async function postChiefResult(storage, job, body, actions, guard) {
-  await transact(storage, "chief-reply:" + job.key, (s) => {
+  // A resumed request already has a failure reply. Deduplicate its follow-up separately.
+  const receipt =
+    "chief-reply:" + job.key + (job.resumedAtIndex ? ":resumed" : "");
+  await transact(storage, receipt, (s) => {
     const w = byIdJob(s, job.key);
     guard(w);
     return recordMessage(

@@ -21,6 +21,7 @@ import { repoView } from "../server/git.js";
 import { templateInstructions } from "../server/templates.js";
 import { blankState } from "../server/seed.js";
 import { templateOptions, starterTemplates } from "../public/templates.js";
+import { boardLabels } from "../public/workflow.js";
 import { installer, version } from "../scripts/cli-release.mjs";
 
 test("Mission Control receives progress before inference completes and retains usage after completion", async (t) => {
@@ -198,7 +199,7 @@ async function fixture(bindings = {}) {
     assert.equal(res.status, 200, res.value.error);
     return res.value.result;
   };
-  return { ...app, tenant, root, storage, request, api, doCommand };
+  return { ...app, git, tenant, root, storage, request, api, doCommand };
 }
 test("workspace branding persists, merges independent edits and keeps logos tenant-scoped", async (t) => {
   const f = await fixture();
@@ -685,6 +686,127 @@ test("a channel chief executes a dependent issue and run plan once and records t
   const data = (await f.api("/api/state")).value.state;
   assert.notEqual(data.channels[0].chief.id, data.channels[1].chief.id);
 });
+function projectPlan(label) {
+  return {
+    reply: "",
+    actions: [
+      { type: "repo.create", args: { name: "arcade" } },
+      {
+        type: "issue.create",
+        args: {
+          title: "Build the demo",
+          repo: "$repo",
+          lane: "build",
+          priority: "High",
+          builderTemplate: "engineer",
+          label,
+        },
+      },
+    ],
+  };
+}
+
+test("a linked chief can start delivery even if it suggests an unknown label", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const harness = "Codex CLI";
+  const p = await f.doCommand("provider.create", { name: "Planner", harness });
+  const provider = async (action, body) => {
+    const result = await f.api("/api/provider/" + action, body, {
+      Authorization: "Bearer " + p.token,
+    });
+    assert.equal(result.status, 200);
+    return result.value.job;
+  };
+  const claim = () => provider("claim", { protocol: 5 });
+  await claim();
+  await f.doCommand("template.save", { ...starterTemplates[0], harness });
+  const root = await f.doCommand("message.post", {
+    channel: "engineering", body: "@chief Build a demo",
+  });
+  const chief = await claim();
+  const finish = {
+    run: chief.id, lease: chief.lease, answer: JSON.stringify(projectPlan("Prototype")),
+  };
+  await provider("finish", finish);
+  await provider("finish", finish);
+  const s = (await f.api("/api/state")).value.state;
+  assert.equal(s.chiefSessions[0].status, "Completed", s.chiefSessions[0].summary);
+  assert.match(s.chiefSessions[0].summary, /unsupported label omitted/i);
+  for (const label of boardLabels) assert.ok(chief.systemInstructions.includes(label));
+  assert.equal(s.issues.length, 1);
+  assert.equal(s.issues[0].label, "");
+  assert.equal(s.issues[0].source, root.id);
+  assert.equal(s.issues[0].priority, "High");
+  assert.equal(s.runs.length, 1);
+  const developer = await claim();
+  assert.equal(developer.id, s.issues[0].flow.builder);
+  assert.equal(developer.template.id, "engineer");
+  assert.equal(developer.repo, "arcade");
+  assert.equal(await claim(), null);
+  const invalid = await f.api("/api/command", {
+    type: "issue.create", title: "Direct input", label: "Prototype", requestId: crypto.randomUUID(),
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.value.error, "Choose a valid label.");
+});
+
+test("a hosted chief preserves a recognized label despite capitalization and whitespace", async (t) => {
+  const f = await fixture({
+    AI: { async run() { return { response: projectPlan("  feATure ") }; } },
+  });
+  t.after(f.close);
+  await f.doCommand("message.post", { channel: "engineering", body: "@chief Build a demo" });
+  const { state } = await readState(f.storage);
+  assert.equal(state.issues[0]?.label, "Feature");
+  assert.doesNotMatch(state.messages[0].body, /omitted/i);
+});
+
+test("only an explicit, matching queue retry resumes a failed repository and issue plan once", async (t) => {
+  const batches = [];
+  const WORK = { async sendBatch(batch) { batches.push(...batch); } };
+  const f = await fixture({ WORK });
+  t.after(f.close);
+  const msg = await f.doCommand("message.post", {
+    channel: "engineering", body: "@chief Build a demo",
+  });
+  const { body } = batches.shift();
+  await f.doCommand("repo.create", { name: "arcade" });
+  const { postChiefResult } = await import("../server/chief.js");
+  const { result: failed } = await transact(f.storage, null, (s) => {
+    const job = s.work.find((w) => w.key === body.key);
+    return Object.assign(job, {
+      status: "failed", error: "Choose a valid label.", completed: Date.now(),
+      plans: [projectPlan("Prototype")], attempt: 1,
+      results: [{ type: "repo.create", value: { id: "arcade" } }],
+    });
+  });
+  await postChiefResult(f.storage, failed, failed.error, [], () => {});
+  const deliver = async (retryIssue) => {
+    let ack = false;
+    await worker.queue({
+      messages: [{ body: { ...body, retryIssue }, ack() { ack = true; }, retry() {} }],
+    }, { GIT: f.git, WORK });
+    assert.ok(ack);
+  };
+  const retry = { repo: "arcade", failedAt: failed.completed };
+  await deliver();
+  await deliver({ ...retry, failedAt: retry.failedAt - 1 });
+  await deliver({ ...retry, repo: "other" });
+  assert.equal((await readState(f.storage)).state.issues.length, 0);
+  await deliver(retry);
+  await deliver(retry);
+  const s = (await f.api("/api/state")).value.state;
+  assert.equal(s.chiefSessions[0].status, "Completed");
+  assert.match(s.chiefSessions[0].summary, /Created issue ENG-001/);
+  assert.equal(s.messages.filter((m) => m.parent === msg.id).length, 2);
+  assert.equal(s.repos.filter((r) => r.id === "arcade").length, 1);
+  assert.equal(s.issues.length, 1);
+  assert.equal(s.issues[0].source, msg.id);
+  assert.equal(s.runs.length, 1);
+  assert.equal(s.runs[0].repo, "arcade");
+});
+
 test("queued chiefs recheck membership before mutating and hide private conversations from tools", async (t) => {
   let work = [];
   const f = await fixture({

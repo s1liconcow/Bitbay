@@ -32,6 +32,36 @@ export function appContext(env) {
 export function signal(env, storage) {
   return env.LIVE?.getByName(storage.workspaceId).changed();
 }
+// An operator can redeliver an old label failure through the private queue.
+// Accept no replacement actions or credentials. runChief rechecks membership
+// and uses the saved repo result and the original issue command receipt.
+function canResumeIssue(s, job, retry) {
+  if (
+    !retry ||
+    job.kind !== "chief" ||
+    job.error !== "Choose a valid label." ||
+    !job.completed ||
+    job.completed !== retry.failedAt ||
+    job.resumedAtIndex ||
+    job.plans?.length !== 1 ||
+    job.results?.length !== 1
+  )
+    return false;
+  const { actions } = job.plans[0];
+  const [created] = job.results;
+  return (
+    actions.length === 2 &&
+    actions[0].type === "repo.create" &&
+    created.type === "repo.create" &&
+    created.value?.id === retry.repo &&
+    actions[1].type === "issue.create" &&
+    actions[1].args.repo === "$repo" &&
+    s.repos.some((r) => r.id === retry.repo && !r.skillLibrary) &&
+    s.messages.some((m) => m.id === job.message && !m.deleted) &&
+    !s.runs.some((r) => r.repo === retry.repo) &&
+    !s.issues.some((i) => i.source === job.message || i.flow?.repo === retry.repo)
+  );
+}
 export async function performWork(env, storage, key, options = {}) {
   const owner = crypto.randomUUID(),
     now = Date.now();
@@ -40,7 +70,16 @@ export async function performWork(env, storage, key, options = {}) {
       i = work.findIndex((j) => j.key === key);
     if (i < 0) return;
     const j = work[i];
-    if (["done", "failed"].includes(j.status)) return;
+    if (j.status === "done") return;
+    if (j.status === "failed") {
+      if (!canResumeIssue(s, j, options.retryIssue)) return;
+      if (work.some((w) => w.kind === "chief" && w.channel === j.channel && w.status === "working"))
+        throw new Problem("A channel request is running.", 409);
+      j.resumedAtIndex = j.results.length;
+      delete j.completed;
+      delete j.error;
+      logRun(j, "Resuming issue creation in the existing repository.");
+    }
     if (j.notBefore > now) {
       if (j.planner) return;
       const e = new Problem("Scheduled check is not due.", 409);
@@ -282,7 +321,7 @@ export async function consume(batch, env) {
       const b = message.body,
         storage = tenantStorage(r2Storage(env.GIT, env.MEMORY || env.LIVE), b.tenant);
       try {
-        await performWork(env, storage, b.key);
+        await performWork(env, storage, b.key, { retryIssue: b.retryIssue });
         await wake(env, storage);
         await signal(env, storage);
         message.ack();
