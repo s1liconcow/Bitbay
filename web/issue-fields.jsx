@@ -1,5 +1,5 @@
 import { h } from "preact";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { boardLabels, laneFor } from "../public/workflow.js";
 import { Avatar, Button, CopyButton, I, Priority } from "./ui.jsx";
 import { Form, priorities } from "./pages.jsx";
@@ -230,7 +230,7 @@ export function Property({ field, issue, data, compact, change, creating = false
 
 function Properties(props) {
   const ref = useRef();
-  useEffect(() => {
+  useLayoutEffect(() => {
     function key(e) {
       if (!isTyping(e) && !document.querySelector(".floating-menu"))
         fieldShortcut(e, ref.current);
@@ -344,7 +344,7 @@ function InlineText({ issue, field, mutate }) {
   const [draft, setDraft] = useState(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const editor = useRef();
+  const editor = useRef(), cancelled = useRef(false);
   const editing = draft !== null;
   useLayoutEffect(() => {
     if (editing) editor.current.focus();
@@ -355,7 +355,7 @@ function InlineText({ issue, field, mutate }) {
   const placeholder = title ? "Issue title" : "Add description…";
   const className = "issue-" + field;
   async function save() {
-    if (saving || !editing) return;
+    if (cancelled.current || saving || !editing) return;
     if (draft === value) {
       setDraft(null);
       return;
@@ -382,6 +382,7 @@ function InlineText({ issue, field, mutate }) {
         aria-label={"Edit " + field}
         onClick={() => {
           setError("");
+          cancelled.current = false;
           setDraft(value);
         }}
       >
@@ -410,7 +411,11 @@ function InlineText({ issue, field, mutate }) {
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            if (!saving) setDraft(null);
+            if (!saving) {
+              // Removing a focused editor can fire blur before unmount finishes.
+              cancelled.current = true;
+              setDraft(null);
+            }
           }
           if (e.key === "Enter" && (title || e.ctrlKey || e.metaKey)) {
             e.preventDefault();

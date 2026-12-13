@@ -4,7 +4,7 @@ import { issueActivity } from "../public/activity.js";
 import { templateRoster } from "../public/templates.js";
 import { phaseNames } from "../public/team.js";
 import { h } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { I, Button, Modal } from "./ui.jsx";
 import { Field, Form, priorities } from "./pages.jsx";
 import { boardLabels, boardColors, laneFor } from "../public/workflow.js";
@@ -346,7 +346,7 @@ export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
   const board = useRef(),
     filterButton = useRef(),
     search = useRef();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (menu?.name === "filter") search.current?.focus({ preventScroll: true });
   }, [menu]);
   const { group, groups, options } = issueGroups(data, pref, filter);
@@ -399,7 +399,7 @@ export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
     setFilter(next);
     collapse([]);
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     function keys(e) {
       if (isTyping(e) || document.querySelector(".overlay, .floating-menu, .mobile-open"))
         return;

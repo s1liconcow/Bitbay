@@ -160,6 +160,12 @@ test("create, edit, and change issue properties from the keyboard", async (t) =>
   await desc.press("Control+Enter");
   await dialog.getByLabel("Edit title").click();
   assert.ok(await title.evaluate((el) => el === document.activeElement));
+  const titleWrites = [];
+  page.on("request", (req) => {
+    if (new URL(req.url()).pathname !== "/api/command") return;
+    const command = req.postDataJSON();
+    if (command?.type === "issue.update" && command.title) titleWrites.push(command.title);
+  });
   await title.fill("Discard this");
   await title.press("Escape");
   await dialog.getByText("Check field shortcuts", { exact: true }).waitFor();
@@ -167,6 +173,7 @@ test("create, edit, and change issue properties from the keyboard", async (t) =>
   await title.fill("Edited title");
   await title.press("Enter");
   await dialog.getByText("Edited title", { exact: true }).waitFor();
+  assert.deepEqual(titleWrites, ["Edited title"]);
   await dialog.getByLabel("Edit description").click();
   await desc.fill("Edited description");
   await desc.press("Control+Enter");
@@ -235,7 +242,9 @@ test("board and list keyboard navigation, grouping, filters, drag, command palet
   await page.getByRole("button", { name: "List", exact: true }).click();
   await page.getByLabel("Low lane").locator('[data-issue="ENG-142"]').waitFor();
   await press("f");
-  await page.getByPlaceholder("Search issues…").waitFor();
+  const filter = page.getByPlaceholder("Search issues…");
+  await filter.waitFor();
+  assert.ok(await filter.evaluate((el) => el === document.activeElement));
   await page.keyboard.type("ENG-142");
   await press("Enter");
   assert.equal(await page.locator(".issue-row").count(), 1);
