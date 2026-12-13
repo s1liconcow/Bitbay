@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "bitbay-agent-templates",
+  "adapter": ["node", "test/verify-templates.mjs"],
+  "identity_files": ["test/verify-templates.mjs", "public/templates.js", "public/team.js"],
+  "contract_files": ["test/verify-templates.mjs"],
+  "required_properties": ["templates.coverage", "templates.identity", "templates.preserve"],
+  "required_witnesses": ["upgrade", "renamed", "reloaded"],
+  "boundary": {
+    "controlled": ["Original four-template workspace with a custom role", "Rename, revision, reorder and reload of the workspace roster", "Channel and Slack routing"],
+    "uncontrolled": ["Storage commits, provider execution and browser rendering are tested separately"]
+  }
+}

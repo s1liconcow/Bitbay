@@ -1,4 +1,4 @@
-import { templateRoster } from "../public/templates.js";
+import { roleTemplate } from "../public/templates.js";
 import { routeAddress, memberMentions, queueApproval } from "./address.js";
 import { byId, check, field } from "./domain.js";
 import { event } from "./state.js";
@@ -74,9 +74,7 @@ export function askChief(s, c, m, principal, force = false) {
     message: m.id,
     thread: m.parent || m.id,
     principal,
-    template: structuredClone(
-      templateRoster(s).find((t) => t.kind === "chief"),
-    ),
+    template: structuredClone(roleTemplate(s, "chief")),
     status: "queued",
   });
 }

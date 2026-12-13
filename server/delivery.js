@@ -2,6 +2,7 @@ import { check, byId, field } from "./domain.js";
 import { event } from "./state.js";
 import { recordMessage, queueWork } from "./chat.js";
 import { agentName, reviewers } from "../public/team.js";
+import { roleTemplate } from "../public/templates.js";
 import { hasRole } from "../public/permissions.js";
 import { configureTemplate, selectedTemplates } from "./templates.js";
 import { laneFor, defaultLanes } from "../public/workflow.js";
@@ -26,11 +27,12 @@ export function flowPost(s, i, role, body, extra = {}) {
   const parent =
     f.thread && s.messages.find((m) => m.id === f.thread && !m.parent)?.id;
   const id = crypto.randomUUID();
+  const run = extra.run && s.runs.find((r) => r.id === extra.run);
   recordMessage(
     s,
     {
       id: "agent:" + role,
-      name: agentName(role),
+      name: run?.template?.name || agentName(role, s),
       agent: role,
       card: { issue: i.id, cycle: f.cycle, ...extra },
     },
@@ -64,6 +66,14 @@ function newRun(s, i, role, opts = {}) {
   const f = i.flow,
     id = "run-" + crypto.randomUUID().slice(0, 12),
     now = Date.now();
+  // Publish, deploy and monitor share the release identity approved for this
+  // cycle. The repository still controls the actual deployment target.
+  const publisher = ["deploy", "monitor"].includes(role)
+    ? s.runs.find((r) => r.id === f.release)
+    : null;
+  const template =
+    opts.template ||
+    structuredClone(publisher?.template || roleTemplate(s, role));
   const r = {
     id,
     issue: i.id,
@@ -71,7 +81,8 @@ function newRun(s, i, role, opts = {}) {
     role,
     cycle: f.cycle,
     executor: "hosted",
-    harness: "Workers AI",
+    template,
+    harness: template.harness === "Hosted" ? "Hosted AI" : template.harness,
     status: "Queued",
     created: now,
     branch: "runs/" + id,
@@ -84,11 +95,9 @@ function newRun(s, i, role, opts = {}) {
   s.runs.unshift(r);
   logRun(
     r,
-    "Queued for " +
-      (r.executor === "local" ? r.harness : agentName(role)) +
-      ".",
+    "Queued for " + (r.executor === "local" ? r.harness : template.name) + ".",
   );
-  event(s, "agent", agentName(role), "queued a session", i.title, i.id, r.id);
+  event(s, "agent", template.name, "queued a session", i.title, i.id, r.id);
   if (r.executor === "hosted") schedule(s, r, r.notBefore);
   return r;
 }
@@ -109,27 +118,32 @@ function build(s, i, opts = {}) {
   const selected = opts.provider
     ? s.providers.find((p) => p.id === opts.provider)
     : null;
+  const developer = roleTemplate(s, "developer");
   const linked =
-    selected ||
+    developer.autoRoute &&
+    !opts.harness &&
+    !selected &&
     s.providers.find(
-      (p) =>
-        !p.sample &&
-        p.protocol >= 2 &&
-        p.seen > Date.now() - 120000 &&
-        (!opts.harness || p.harness === opts.harness),
+      (p) => !p.sample && p.protocol >= 2 && p.seen > Date.now() - 120000,
     );
-  const local = !!(opts.harness || linked);
+  const harness = opts.harness || selected?.harness || linked?.harness;
+  // An explicit builder wins. Automatic routing may choose a connected
+  // harness, but must never forward another harness's model or MCP settings.
+  const builder = opts.builderTemplate
+    ? opts.builderIdentity || selectedTemplates(s, [opts.builderTemplate])[0]
+    : harness
+      ? {
+          ...developer,
+          harness,
+          providerId: selected?.id || "",
+          model: "",
+          effort: "default",
+          mcpServers: [],
+          autoRoute: true,
+        }
+      : developer;
   const r = newRun(s, i, "developer", {
-    executor: local ? "local" : "hosted",
-    harness: opts.harness || linked?.harness || "Workers AI",
-    ...(selected ? { targetProvider: selected.id } : {}),
-    ...(opts.builderTemplate
-      ? configureTemplate(
-          s,
-          opts.builderIdentity ||
-            selectedTemplates(s, [opts.builderTemplate])[0],
-        )
-      : {}),
+    ...configureTemplate(s, builder),
     base: repo.refs.main || null,
     start: opts.start || repo.refs.main || null,
     prompt: repo.cloudflare
@@ -351,7 +365,11 @@ export function completeBuild(s, i, r, head, summary) {
     s,
     i,
     "developer",
-    i.id + " is ready for security, design and QA review. " + summary,
+    i.id +
+      " is ready for review by " +
+      reviewers.map((role) => agentName(role, s)).join(", ") +
+      ". " +
+      summary,
     { run: r.id, head },
   );
 }
@@ -361,7 +379,7 @@ export function completeReview(s, i, r, report) {
   r.verdict = report.verdict;
   r.summary = report.summary;
   r.findings = report.findings || [];
-  logRun(r, report.summary, "result", agentName(r.role));
+  logRun(r, report.summary, "result", r.template?.name || agentName(r.role));
   const f = i.flow;
   if (
     f.cycle !== r.cycle ||
@@ -374,15 +392,18 @@ export function completeReview(s, i, r, report) {
   );
   if (!all.every((x) => x?.status === "Completed")) return;
   const blocking = all.filter((x) => x.verdict !== "pass");
+  const names = (runs) =>
+    runs.map((x) => x.template?.name || agentName(x.role)).join(", ");
   f.phase = blocking.length ? "changes" : "approval";
   f.reviewToken = crypto.randomUUID();
   const site = byId(s.repos, f.repo, "Repository").cloudflare;
   f.reviewTarget = site?.id;
   const message = blocking.length
     ? "Changes requested by " +
-      blocking.map((x) => agentName(x.role)).join(", ") +
+      names(blocking) +
       ". Reply with revision instructions."
-    : "Security, design and QA have signed off. React :lgtm: to this message to ship, or reply with revisions." +
+    : names(all) +
+      " have signed off. React :lgtm: to this message to ship, or reply with revisions." +
       (site
         ? " Approval will publish web files from " +
           site.directory +
@@ -702,7 +723,8 @@ function startMonitor(s, i, r, release) {
     i.id +
       " shipped at " +
       r.head.slice(0, 10) +
-      (release.cloudflare ? " on Cloudflare. " + release.url : ".") + " Impact monitoring is live.",
+      (release.cloudflare ? " on Cloudflare. " + release.url : ".") +
+      " Impact monitoring is live.",
     { run: m.id, release: release.id },
   );
 }
@@ -778,7 +800,10 @@ export function finishAdapter(s, i, r, b) {
 export function observeImpact(s, i, r, release, sample, summary) {
   let count = 3;
   const rules = new Map();
-  for (const note of r.steers || []) {
+  const defaults = r.template?.systemPrompt
+    ? [{ text: r.template.systemPrompt }]
+    : [];
+  for (const note of [...defaults, ...(r.steers || [])]) {
     const n = note.text.match(
       /(?:take|collect|run|watch for)\s+(\d+)\s+(?:samples|checks|observations)/i,
     );

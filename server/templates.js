@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { byId, check, choice, field } from "./domain.js";
+import { byId, check, choice, field, Problem } from "./domain.js";
 import { GitStore, ensureRepo, validPath } from "./git.js";
 import { readState, transact } from "./state.js";
 import {
@@ -18,6 +18,7 @@ import {
   templateOptions,
   supportsModel,
   templateRoster,
+  workflowAgent,
 } from "../public/templates.js";
 
 const oid = /^[a-f0-9]{40}$/;
@@ -134,7 +135,7 @@ export async function saveTemplate(storage, user, b, receipt, hostedModel) {
   const harness = choice(b.harness, templateHarnesses, "harness");
   const kind = choice(
     b.kind,
-    chief ? ["chief"] : ["advice", "implementation"],
+    prior && workflowAgent(prior) ? [prior.kind] : ["advice", "implementation"],
     "session type",
   );
   const model = b.model ?? "";
@@ -185,6 +186,12 @@ export async function saveTemplate(storage, user, b, receipt, hostedModel) {
       .slice(0, 240),
     kind,
     harness,
+    ...(id === "developer" &&
+    harness === "Hosted" &&
+    !model &&
+    b.autoRoute === true
+      ? { autoRoute: true }
+      : {}),
     systemPrompt: field(b.systemPrompt, "system prompt", 10000),
     model,
     effort,
@@ -293,6 +300,7 @@ export function hostedModel(ctx, t) {
 export async function hostedInference(ctx, template, input) {
   const { model, api } = hostedModel(ctx, template);
   const effort = template?.effort !== "default" && template?.effort;
+  const schema = input.response_format?.json_schema;
   if (api === "responses") {
     const result = await ctx.ai.run(model, {
       input: [
@@ -300,13 +308,15 @@ export async function hostedInference(ctx, template, input) {
           role: "system",
           content:
             input.messages[0].content +
-            "\nReturn only JSON matching this schema: " +
-            JSON.stringify(input.response_format.json_schema),
+            (schema
+              ? "\nReturn only JSON matching this schema: " +
+                JSON.stringify(schema)
+              : ""),
         },
         input.messages[1],
       ],
       max_output_tokens: input.max_tokens + 8192,
-      response_format: input.response_format,
+      ...(schema ? { response_format: input.response_format } : {}),
       ...(effort && { reasoning: { effort } }),
     });
     return (
@@ -321,17 +331,51 @@ export async function hostedInference(ctx, template, input) {
       messages: input.messages,
       max_completion_tokens: input.max_tokens + 8192,
       ...(effort && { reasoning_effort: effort }),
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "bitbay",
-          schema: input.response_format.json_schema,
-        },
-      },
+      ...(schema
+        ? {
+            response_format: {
+              type: "json_schema",
+              json_schema: { name: "bitbay", schema },
+            },
+          }
+        : {}),
     });
     return result.choices?.[0]?.message?.content ?? result.response;
   }
   return (await ctx.ai.run(model, input)).response;
+}
+// Protocol 5 supports a JSON response in an empty checkout. Non-chief turns
+// receive no task credential, and their answers never enter the action planner.
+export function localInference(state, job, template, messages, schema) {
+  check(!job.planner, "The linked provider did not respond in time.", 408);
+  if (job.plannerResult) {
+    check(
+      !job.plannerResult.failed,
+      "The linked provider could not answer.",
+      422,
+    );
+    try {
+      return { response: JSON.parse(job.plannerResult.answer) };
+    } catch {
+      throw new Problem("The linked provider returned invalid JSON.", 422);
+    }
+  }
+  check(
+    state.providers.some(
+      (p) => !p.sample && p.protocol >= 5 && canClaimTemplate(p, template),
+    ),
+    "No matching provider. Start the latest Bitbay provider or update the agent template.",
+    409,
+  );
+  return {
+    planner: {
+      systemInstructions:
+        messages[0].content +
+        "\nReturn only JSON matching this schema: " +
+        JSON.stringify(schema),
+      prompt: messages[1].content,
+    },
+  };
 }
 export function providerCatalog(b, harness) {
   const rows = b.models || [];
@@ -370,6 +414,13 @@ export function providerCatalog(b, harness) {
 }
 export function canClaimTemplate(p, t) {
   if (!t) return true;
+  // Automatic builds have no pinned runtime and predate template support.
+  if (t.id === "developer" && t.autoRoute && t.harness !== "Hosted")
+    return (
+      p.protocol >= 2 &&
+      p.harness === t.harness &&
+      (!t.providerId || p.id === t.providerId)
+    );
   return (
     p.harness === t.harness &&
     p.protocol >= (t.kind === "chief" ? 5 : 4) &&
@@ -379,7 +430,7 @@ export function canClaimTemplate(p, t) {
   );
 }
 export function providerRuntime(provider, template) {
-  const row = provider.catalog.models.find((m) =>
+  const row = provider.catalog?.models.find((m) =>
     template.model ? supportsModel(m, template) : m.isDefault,
   );
   return {

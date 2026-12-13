@@ -22,7 +22,8 @@ import { GitStore, repoView } from "../server/git.js";
 import { librarySkills, starterSkills } from "../public/skills.js";
 import { templateInstructions } from "../server/templates.js";
 import { blankState } from "../server/seed.js";
-import { templateOptions, starterTemplates } from "../public/templates.js";
+import { templateHandle, templateOptions, starterTemplates } from "../public/templates.js";
+import { agentDirectory, explicitAgents } from "../public/team.js";
 import { boardLabels } from "../public/workflow.js";
 import { installer, version } from "../scripts/cli-release.mjs";
 
@@ -2961,6 +2962,319 @@ test("template choices require a single provider with the selected model, effort
   });
 });
 
+test("upgrading a saved roster gives each chat agent one editable template without changing existing entries", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  await f.doCommand("workspace.rename", { name: "Existing workspace" });
+  const prior = (await readState(f.storage)).state;
+  const saved = prior.agentTemplates.slice(0, 4);
+  saved[0].name = "Coordinator";
+  saved[0].revision = 7;
+  saved.push({
+    ...saved[2],
+    id: "agent-12345678",
+    name: "Release engineer",
+    skills: [],
+  });
+  prior.agentTemplates = saved;
+  await f.storage.put("workspace.json", JSON.stringify(prior));
+  const state = async () => (await f.api("/api/state")).value.state;
+  const before = await state();
+  assert.deepEqual(before.agentTemplates.slice(0, saved.length), saved);
+  assert.equal(before.channels[0].chief.name, "Coordinator");
+  const roster = before.agentTemplates;
+  assert.equal(new Set(roster.map((t) => t.name)).size, 10);
+  const directory = agentDirectory([], roster);
+  assert.equal(directory.length, roster.length);
+  assert.equal(new Set(directory.map((a) => a.handle)).size, roster.length);
+  for (const template of roster) {
+    const handle = templateHandle(template);
+    const agent = directory.find((a) => a.handle === handle);
+    assert.equal(agent.templateId, template.id);
+    assert.deepEqual(explicitAgents("@" + handle, [], null, roster), [
+      agent.id,
+    ]);
+    await f.doCommand("template.save", {
+      ...template,
+      name: "Edited " + template.id,
+      description: "Custom " + handle,
+      systemPrompt: "Prompt for " + handle,
+    });
+  }
+  const after = await state();
+  assert.equal(after.agentTemplates.length, roster.length);
+  const updated = agentDirectory([], after.agentTemplates);
+  for (const a of directory) {
+    const agent = updated.find((b) => b.id === a.id);
+    assert.equal(agent.handle, a.handle);
+    assert.equal(agent.name, "Edited " + a.templateId);
+    assert.equal(agent.purpose, "Custom " + a.handle);
+    assert.deepEqual(
+      explicitAgents(
+        "<@U123>",
+        [],
+        { agentIds: { [a.id]: "U123" } },
+        after.agentTemplates,
+      ),
+      [a.id],
+    );
+  }
+  await f.doCommand("message.post", { channel: "engineering", body: "/brief" });
+  assert.equal(
+    (await state()).messages.find((m) => m.chief).author,
+    "Edited chief",
+  );
+});
+
+test("workflow chat pins names, models, efforts and Git skills before a later edit", async (t) => {
+  const calls = [],
+    queue = [];
+  const env = {
+    WORK: {
+      async sendBatch(batch) {
+        queue.push(...batch);
+      },
+    },
+    AI: {
+      async run(model, input) {
+        calls.push({ model, input });
+        return input.input
+          ? {
+              output: [
+                {
+                  type: "message",
+                  content: [{ type: "output_text", text: "Ready." }],
+                },
+              ],
+            }
+          : { choices: [{ message: { content: "Reviewed." } }] };
+      },
+    },
+  };
+  const f = await fixture(env);
+  t.after(f.close);
+  const { performWork } = await import("../server/background.js");
+  const state = async () => (await readState(f.storage)).state;
+  const roster = (await state()).agentTemplates;
+  for (const [role, model, effort] of [
+    ["release", "@cf/openai/gpt-oss-120b", "high"],
+    ["security", "@cf/zai-org/glm-5.3", "max"],
+  ]) {
+    const template = {
+      ...roster.find((t) => t.id === role),
+      model,
+      effort,
+      name: "Pinned " + role,
+      systemPrompt: "Use the " + role + " checklist.",
+      skills: [roster[1].skills[0]],
+    };
+    await f.doCommand("template.save", template);
+    const root = await f.doCommand("message.post", {
+      channel: "engineering",
+      body: "@" + role + " What should we check?",
+    });
+    await f.doCommand("template.save", {
+      ...template,
+      revision: 2,
+      name: "Later " + role,
+      systemPrompt: "Later instructions",
+    });
+    await performWork(env, f.storage, queue.shift().body.key, {
+      storage: f.root,
+      origin: f.origin,
+    });
+    const call = calls.shift();
+    assert.equal(call.model, model);
+    assert.equal(
+      call.input.reasoning?.effort || call.input.reasoning_effort,
+      effort,
+    );
+    const prompt = (call.input.messages || call.input.input)[0].content;
+    assert.ok(prompt.includes(template.systemPrompt));
+    assert.match(prompt, /# Verify Local/);
+    assert.doesNotMatch(prompt, /Later instructions/);
+    const reply = (await state()).messages.find((m) => m.parent === root.id);
+    assert.equal(reply.author, template.name);
+    assert.equal(reply.agent, role);
+    assert.equal(reply.body, role === "security" ? "Reviewed." : "Ready.");
+  }
+});
+
+test("delivery uses saved builder, reviewer and release templates, retaining the approved monitoring rules", async (t) => {
+  const calls = [],
+    base = deliveryModel();
+  const f = await fixture({
+    AI: {
+      async run(model, input) {
+        calls.push({ model, system: input.messages[0].content });
+        return base.run(model, input);
+      },
+    },
+  });
+  t.after(f.close);
+  const state = async () => (await readState(f.storage)).state;
+  const roster = (await state()).agentTemplates;
+  const model = "@cf/qwen/qwen2.5-coder-32b-instruct";
+  for (const id of [
+    "developer",
+    "security",
+    "design-review",
+    "qa",
+    "release",
+  ]) {
+    await f.doCommand("template.save", {
+      ...roster.find((t) => t.id === id),
+      model,
+      name: "Custom " + id,
+      systemPrompt:
+        id === "release"
+          ? "Take 5 samples. Alert if downloads > 0."
+          : "Pinned instructions for " + id + ".",
+    });
+  }
+  await f.doCommand("repo.create", { name: "product" });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  const before = await state(),
+    flow = before.issues[0].flow;
+  assert.equal(flow.phase, "approval");
+  assert.equal(calls.length, 4);
+  for (const run of before.runs) {
+    assert.equal(run.template.revision, 2);
+    assert.equal(templateHandle(run.template), run.role);
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.model === model &&
+          c.system.includes("Pinned instructions for " + run.template.id + "."),
+      ),
+    );
+  }
+  assert.ok(before.messages.some((m) => m.author === "Custom developer"));
+  await f.doCommand("message.react", {
+    id: flow.approvalMessage,
+    emoji: "lgtm",
+    on: true,
+  });
+  const published = await state();
+  assert.equal(published.issues[0].flow.phase, "monitoring");
+  assert.equal(calls.length, 4);
+  assert.ok(published.messages.some((m) => m.author === "Custom release"));
+  for (const role of ["release", "monitor"])
+    assert.equal(
+      published.runs.find((r) => r.role === role).template.name,
+      "Custom release",
+    );
+  await f.doCommand("template.save", {
+    ...published.agentTemplates.find((t) => t.id === "release"),
+    systemPrompt: "Take 3 samples.",
+  });
+  const { releaseDownload } = await import("../server/evidence.js");
+  await releaseDownload(f.storage, published.releases[0].id);
+  const { result } = await transact(f.storage, null, (s) => {
+    const job = s.work.find(
+      (w) => w.status === "queued" && w.run === s.issues[0].flow.monitor,
+    );
+    job.notBefore = 0;
+    return job.key;
+  });
+  const { performWork } = await import("../server/background.js");
+  await performWork({}, f.storage, result, {
+    storage: f.root,
+    origin: f.origin,
+  });
+  assert.match((await state()).issues[0].flow.error, /downloads 1/);
+});
+
+test("a local specialist answers chat and reviews the exact candidate without task credentials or chief actions", async (t) => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  const state = async () => (await readState(f.storage)).state;
+  const p = await f.doCommand("provider.create", {
+    name: "Review station",
+    harness: "Claude Code",
+  });
+  const cred = credentials(p.token, "rdp");
+  const claim = () =>
+    providerWork(f.storage, cred, "claim", {
+      protocol: 5,
+      models: [{ harness: "Claude Code", model: "sonnet", efforts: ["high"] }],
+      mcpServers: ["audit"],
+    });
+  const finish = async (job, result) => {
+    assert.equal(job.gitToken, undefined);
+    assert.equal(job.agentToken, undefined);
+    assert.equal(job.template.id, "security");
+    assert.equal(job.runtime.model, "sonnet");
+    assert.match(job.systemInstructions, /Custom checklist/);
+    const response = await f.api(
+      "/api/provider/finish",
+      {
+        run: job.id,
+        lease: job.lease,
+        answer: JSON.stringify(result),
+      },
+      { Authorization: "Bearer " + p.token },
+    );
+    assert.equal(response.status, 200, response.value.error);
+  };
+  await claim();
+  const roster = (await state()).agentTemplates;
+  await f.doCommand("template.save", {
+    ...roster.find((t) => t.id === "security"),
+    systemPrompt: "Custom checklist",
+    providerId: p.id,
+    harness: "Claude Code",
+    model: "sonnet",
+    effort: "high",
+    mcpServers: ["audit"],
+  });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "@security Are we ready?",
+  });
+  await finish((await claim()).job, {
+    reply: "Check access.",
+    actions: [{ type: "repo.create", args: { name: "oops" } }],
+  });
+  assert.equal((await state()).messages[0].body, "Check access.");
+  assert.ok(!(await state()).repos.some((r) => r.id === "oops"));
+  await f.doCommand("repo.create", { name: "product" });
+  await f.doCommand("template.save", {
+    ...roster.find((t) => t.id === "developer"),
+    autoRoute: false,
+  });
+  await f.doCommand("message.post", {
+    channel: "engineering",
+    body: "/issue Add a readiness marker",
+  });
+  const flow = (await state()).issues[0].flow;
+  assert.equal(flow.phase, "reviewing");
+  const review = (await claim()).job;
+  assert.equal(JSON.parse(review.prompt).head, flow.candidate.head);
+  await f.doCommand("session.steer", {
+    id: flow.reviews.security,
+    text: "Check access again",
+  });
+  await finish(review, { summary: "Stale", verdict: "pass", findings: [] });
+  assert.equal((await state()).issues[0].flow.phase, "reviewing");
+  const retry = (await claim()).job;
+  assert.deepEqual(JSON.parse(retry.prompt).steering, ["Check access again"]);
+  await finish(retry, {
+    summary: "Access missing",
+    verdict: "changes_requested",
+    findings: ["Add access checks"],
+  });
+  const after = await state();
+  assert.equal(after.issues[0].flow.phase, "changes");
+  assert.equal(
+    after.runs.find((r) => r.role === "security").summary,
+    "Access missing",
+  );
+});
+
 test("hosted chief uses the selected Workers AI model, effort and output format", async (t) => {
   const calls = [];
   const f = await fixture({
@@ -3326,6 +3640,11 @@ test("fresh and demo workspaces get isolated, pinned starter skills on first use
       ],
       design: ["impeccable", "accessibility"],
       prototyper: ["pixelcore", "webapp-testing"],
+      developer: [],
+      security: [],
+      "design-review": [],
+      qa: [],
+      release: [],
     };
     for (const template of current.agentTemplates) {
       assert.deepEqual(
@@ -3669,7 +3988,7 @@ test("Git skills pin to an immutable commit and template claims enforce provider
   const roster = (await snapshot()).agentTemplates;
   assert.deepEqual(
     roster.map((x) => x.id),
-    ["chief", "engineer", "design", "prototyper"],
+    ["chief", "engineer", "design", "prototyper", "developer", "security", "design-review", "qa", "release"],
   );
   await f.doCommand("repo.create", { name: "playbook" });
   const repo = await repoView(f.storage, "playbook", "main");

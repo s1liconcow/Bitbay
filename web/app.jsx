@@ -22,7 +22,7 @@ const nav = [
 const pages = {
   templates: [
     "Agent templates",
-    "Configure the specialists your channel chief can delegate to.",
+    "Customize the agents that answer in chat, deliver issues and take assignments.",
   ],
   appearance: [
     "Appearance",

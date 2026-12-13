@@ -5,7 +5,8 @@ import {
   hostedInference,
   templateInstructions,
 } from "./templates.js";
-import { templateHandle, templateRoster } from "../public/templates.js";
+import { roleTemplate, templateHandle, templateRoster, workflowAgent } from "../public/templates.js";
+import { mentionPattern } from "../public/team.js";
 import { projectRepos } from "../public/skills.js";
 import { createHash, createHmac } from "node:crypto";
 import { readAuth } from "./auth-store.js";
@@ -202,7 +203,7 @@ function snapshot(s, user, channel, people) {
     agentTemplates: d.agentTemplates.map((t) => ({
       id: t.id,
       name: t.name,
-      handle: t.kind === "chief" ? "chief" : templateHandle(t),
+      handle: templateHandle(t),
       description: t.description,
       kind: t.kind,
       harness: t.harness,
@@ -299,10 +300,11 @@ function namedDelegation(text, s, channel, thread) {
     .sort((a, b) => b.name.length - a.name.length);
   const ids = [];
   for (const t of workers) {
-    const phrases = [
-      normalizedWords(t.name),
-      normalizedWords(templateHandle(t)),
-    ];
+    // A stage name like "Design" isn't a request for the @design agent.
+    const phrases = [normalizedWords(t.name)];
+    const handle = templateHandle(t);
+    if (!workflowAgent(t) || mentionPattern(handle).test(text))
+      phrases.push(normalizedWords(handle));
     if (phrases.some((p) => words.includes(p))) {
       ids.push(t.id);
       for (const p of phrases) words = words.replaceAll(p, " ");
@@ -471,8 +473,7 @@ function validPlan(value) {
   };
 }
 async function plan(ctx, storage, s, user, c, job, msg, people, outputs) {
-  const persona =
-    job.template || templateRoster(s).find((t) => t.kind === "chief");
+  const persona = job.template || roleTemplate(s, "chief");
   const local = persona.harness !== "Hosted";
   if (job.planner) {
     // A pending request only wakes here once its deadline has elapsed.
@@ -714,7 +715,7 @@ async function tool(
     ...user,
     delegationThread: { channel: job.channel, thread: job.thread },
     id: chiefId(job.channel),
-    name: "Chief of Staff",
+    name: job.template?.name || roleTemplate(s, "chief").name,
     chief: true,
   };
   if (Object.hasOwn(accessRoutes, type)) {
@@ -838,7 +839,7 @@ export async function runChief(ctx, storage, job, guard) {
           value: JSON.stringify(value).slice(0, 12000),
         })),
       );
-      if (chosen.planner) return chosen.planner;
+      if (chosen.planner) return chosen;
       await transact(storage, null, (s) => {
         const j = byIdJob(s, job.key);
         guard(j);
@@ -950,7 +951,7 @@ export async function postChiefResult(storage, job, body, actions, guard) {
       s,
       {
         id: chiefId(job.channel),
-        name: "Chief of Staff",
+        name: w.template?.name || roleTemplate(s, "chief").name,
         chief: true,
         actions,
         jobKey: job.key,

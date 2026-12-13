@@ -3,7 +3,7 @@ import {
   TemplateProfile,
   DelegationForm,
 } from "./templates.jsx";
-import { templateRoster } from "../public/templates.js";
+import { templateHandle, templateRoster, workflowAgent, templateIcons } from "../public/templates.js";
 import { projectRepos } from "../public/skills.js";
 import { Delivery, Session } from "./delivery.jsx";
 import { CliSetup } from "./cli-setup.jsx";
@@ -128,8 +128,8 @@ function Search({ data, go, open }) {
       pick: () => go(id),
     })),
     ...templateRoster(data).map((t) => ({
-      name: t.name,
-      icon: "users",
+      name: t.name + " · @" + templateHandle(t),
+      icon: workflowAgent(t)?.icon || templateIcons[t.kind],
       group: "Agent templates",
       pick: () => open("template", t.id),
     })),

@@ -64,17 +64,35 @@ Update the CLI and restart the provider to pick up the new tools. The [memory co
 
 ## Agent templates
 
-Open **Agent templates** to inspect the workspace roster. Bitbay starts with the Chief of Staff, Software engineer, Design reviewer and Prototyper. Workspace admins can edit a template or duplicate one for a new specialty. Choose a harness and a linked provider to see its models and thinking efforts. **Any compatible machine** combines the available choices. A single machine must support the selected model, effort and MCP servers together. **Provider default** lets the provider choose. If a saved selection becomes unavailable, choose a replacement before saving.
+Open **Agent templates** and search by name or chat handle. Workspace admins can edit any agent or duplicate one for a new specialty. Renaming an agent keeps its chat handle and Slack mapping. Older workspaces gain missing templates automatically and keep their existing names, prompts, providers, skills and revisions.
+
+| Chat handle | Default agent | Responsibility |
+|---|---|---|
+| `@chief` | Chief of Staff | Coordinate work in the channel |
+| `@developer` | Developer | Build a delivery candidate unless you select another builder |
+| `@security` | Security engineer | Review the candidate for security risks |
+| `@design` | Product design reviewer | Review the candidate for usability and accessibility |
+| `@qa` | QA reviewer | Review correctness and acceptance evidence |
+| `@release` | Release engineer | Report readiness, publish approved changes and monitor impact |
+| `@template-engineer` | Software engineer | Implement a separately assigned task |
+| `@template-design` | Design reviewer | Provide a separate design consultation |
+| `@template-prototyper` | Prototyper | Build and validate a prototype |
+
+Choose a harness and a linked provider to see its models and thinking efforts. **Any compatible machine** combines the available choices. A single machine must support the selected model, effort and MCP servers together. **Provider default** lets the provider choose. If a saved selection becomes unavailable, choose a replacement before saving. Entries marked **Provider** in chat address linked machines directly. Manage them in **Providers**.
+
+The Developer template initially prefers a connected provider for automatic builds. Clear that option to keep builds hosted, or choose a specific model or local harness. For local chat answers and automatic reviews, use a trusted protocol 5 provider. It receives the prompt, skills and relevant context or candidate evidence without a task credential. Each review must still pass independently.
+
+The Release engineer’s prompt guides chat and consultations. Add monitoring rules such as “Take 5 samples” or “Alert if errors > 0” to the prompt. Each approved release retains its settings through deployment and monitoring. Publishing requires all three reviews and human approval, and the repository controls the deployment destination.
 
 To run the Chief of Staff locally, open **Chief of Staff → Edit template**, select a harness and a trusted machine, then save. Download and restart the latest provider (protocol 5) first. The machine receives the channel request, relevant history, workspace context, prompt and pinned skills. It proposes actions without receiving a Git credential. Bitbay validates the plan, checks the requester's current permissions and replies in the original thread. Each planning turn waits up to ten minutes for the linked provider. Bitbay never falls back to hosted inference for a local chief. Built-in commands such as `/brief` still run directly.
 
-**Hosted** remains the initial setting. Cloudflare workspaces can select structured-output models including GPT-OSS 120B, GLM-5.3 and DeepSeek V4.1 Flash. Vertex AI deployments offer the configured workspace model.
+The six channel and delivery agents start with **Hosted**. Cloudflare workspaces can select structured-output models including GPT-OSS 120B, GLM-5.3 and DeepSeek V4.1 Flash. Vertex AI deployments offer the configured workspace model.
 
 Workspaces upgraded from the previous Bitbay recover their saved role names, prompts, harnesses and pinned model settings. Previously automatic selections follow the paired provider’s defaults. Additional custom roles start as consultations. A previously local chief is also available as a worker template.
 
 Open **Agent templates → Skills repository** to browse the workspace's editable Git library of 20 skills. Each folder contains a standalone Bitbay guide (`SKILL.md`) with a link to the pinned source project. Seventeen folders also include the unmodified source instructions (`UPSTREAM.md`) and license. Vercel React Best Practices, Game Playtest and Remotion Best Practices use links only for their upstream references. Bitbay loads only the selected Markdown. Install any required tools separately on the provider.
 
-| Starter template | Enabled guides | Use |
+| Starter templates with default skills | Enabled guides | Use |
 |---|---|---|
 | Chief of Staff | [To Spec and To Tickets](https://github.com/mattpocock/skills) | Draft specs and sequence work on request |
 | Software engineer | [Verify Local](https://github.com/s1liconcow/verify-local), [Systematic Debugging and Verification Before Completion](https://github.com/obra/superpowers) | Reproduce bugs, test recovery and report evidence |
@@ -214,6 +232,6 @@ npx cf deploy --secrets-file /secure/path/bitbay.env
 
 To serve your own CLI archives, run `npm run build:cli` before `npm run build`. The combined `npm run deploy` command includes both steps. This requires Go 1.26+, tar and Python. Node-only builds fetch CLI binaries from the official Bitbay host and keep login on your own workspace.
 
-For a direct Workers API version upload that preserves an existing asset set with `keep_assets`, use `BITBAY_EMBED_UI=1 npm run build` to include the landing page and workspace HTML, JavaScript and CSS, the shared branding script, and account and CLI HTML in `dist/worker.mjs`. This requires worker-first asset routing. Use a full asset deployment when other public files change.
+For a direct Workers API version upload that preserves an existing asset set with `keep_assets`, use `BITBAY_EMBED_UI=1 npm run build` to include the landing page and workspace HTML, JavaScript and CSS, the shared agent and branding scripts, and account and CLI HTML in `dist/worker.mjs`. This requires worker-first asset routing. Use a full asset deployment when other public files change.
 
 **Google Cloud.** Terraform and cloud-init support a standalone append-proxy pilot for an existing Cloudflare workspace, or a full deployment with Cloud Run, Cloud Tasks, Vertex AI, celld and R2. The guide covers image publication, secrets, rollout, restart recovery and the single-zone availability tradeoff. [Deploy on GCP](deploy/gcp/README.md)

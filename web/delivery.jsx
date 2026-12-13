@@ -5,7 +5,7 @@ import { h } from "preact";
 import { useState, useEffect } from "preact/hooks";
 import { I, Button, CopyButton, Pill, ago } from "./ui.jsx";
 import { Form, Field, Diff } from "./pages.jsx";
-import { agentName, phaseNames, reviewers, team } from "../public/team.js";
+import { agentName, phaseNames, team } from "../public/team.js";
 function link(path, user, q) {
   const url = new URL(path, location.origin);
   if (!user.demo) url.searchParams.set("workspace", user.workspaceId);
@@ -202,9 +202,9 @@ export function Delivery({
           </Field>
           <Field label="Builder template">
             <select name="builderTemplate">
-              <option value="">Automatic routing</option>
+              <option value="">{agentName("developer", data)} · default</option>
               {templateRoster(data)
-                .filter((t) => t.kind === "implementation")
+                .filter((t) => t.kind === "implementation" && t.id !== "developer")
                 .map((t) => (
                   <option value={t.id}>
                     {t.name} · {t.harness}

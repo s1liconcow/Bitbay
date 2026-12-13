@@ -8,7 +8,9 @@ import {
   templateHarnesses,
   templateHandle,
   templateIcons,
+  orderedTemplates,
   templateRoster,
+  workflowAgent,
 } from "../public/templates.js";
 import { laneFor } from "../public/workflow.js";
 import {
@@ -24,6 +26,14 @@ const kinds = {
   advice: "Consultation",
   implementation: "Implementation",
 };
+const sessionType = (t) =>
+  ({
+    developer: "Delivery builder",
+    security: "Security review",
+    design: "Design review",
+    qa: "QA review",
+    release: "Release & monitoring",
+  })[workflowAgent(t)?.id] || kinds[t.kind];
 const canManage = (user) => user.demo || ["owner", "admin"].includes(user.role);
 const blank = {
   name: "",
@@ -44,9 +54,11 @@ export function TemplateDetails({ template: t, data }) {
     <div class="template-details">
       <dl>
         {Object.entries({
-          "Chat mention":
-            "@" + (t.kind === "chief" ? "chief" : templateHandle(t)),
-          "Session type": kinds[t.kind],
+          "Chat mention": "@" + templateHandle(t),
+          "Session type": sessionType(t),
+          ...(t.autoRoute
+            ? { "Delivery routing": "Prefer a connected provider" }
+            : {}),
           Harness: t.harness,
           Provider:
             t.harness === "Hosted"
@@ -89,9 +101,26 @@ export function TemplateDetails({ template: t, data }) {
 }
 export function AgentTemplates({ data, user, open }) {
   const library = data.repos.find((r) => r.skillLibrary);
+  const [query, setQuery] = useState("");
+  const search = query.trim().toLowerCase();
+  const templates = orderedTemplates(data).filter((t) =>
+    [t.name, "@" + templateHandle(t), sessionType(t), t.description].some(
+      (value) => value?.toLowerCase().includes(search),
+    ),
+  );
   return (
     <section class="template-roster">
       <div class="roster-actions">
+        <label class="input-search">
+          <I n="search" size={15} />
+          <input
+            type="search"
+            placeholder="Find by name or @handle"
+            aria-label="Search agent templates"
+            value={query}
+            onInput={(e) => setQuery(e.target.value)}
+          />
+        </label>
         {library && (
           <a class="btn" href={"#repo/" + library.id}>
             <I n="book" size={15} /> Skills repository
@@ -109,7 +138,8 @@ export function AgentTemplates({ data, user, open }) {
         )}
       </div>
       <div class="roster-grid">
-        {templateRoster(data).map((t) => (
+        {!templates.length && <p role="status">No agents match your search.</p>}
+        {templates.map((t) => (
           <button
             key={t.id}
             class={"panel roster-card kind-" + t.kind}
@@ -117,12 +147,16 @@ export function AgentTemplates({ data, user, open }) {
           >
             <span class="card-line">
               <span class="roster-icon">
-                <I n={templateIcons[t.kind]} size={22} />
+                <I
+                  n={workflowAgent(t)?.icon || templateIcons[t.kind]}
+                  size={22}
+                />
               </span>
               <small>v{t.revision}</small>
             </span>
-            <span class="roster-kind">{kinds[t.kind]}</span>
+            <span class="roster-kind">{sessionType(t)}</span>
             <h2>{t.name}</h2>
+            <small class="mono">@{templateHandle(t)}</small>
             <p>{t.description || t.systemPrompt}</p>
             <span class="roster-meta">
               <I n="terminal" size={13} />
@@ -149,7 +183,7 @@ export function TemplateProfile({ template: t, data, user, open }) {
     <div class="dialog-body">
       <header class="template-heading">
         <Pill>
-          {kinds[t.kind]} · v{t.revision}
+          {sessionType(t)} · v{t.revision}
         </Pill>
         <h3>{t.name}</h3>
         <p>{t.description}</p>
@@ -185,6 +219,8 @@ export function TemplateEditor({
       ? {
           ...template,
           id: undefined,
+          handle: undefined,
+          autoRoute: undefined,
           revision: undefined,
           name: (template.name + " copy").slice(0, 64),
           kind: template.kind === "chief" ? "advice" : template.kind,
@@ -199,7 +235,7 @@ export function TemplateEditor({
   const missingProvider =
     v.providerId && !devices.some((p) => p.id === v.providerId);
   const needsUpdate =
-    v.kind === "chief" &&
+    workflowAgent(v) &&
     devices.length > 0 &&
     !devices.some(
       (p) => (!v.providerId || p.id === v.providerId) && p.protocol >= 5,
@@ -246,17 +282,19 @@ export function TemplateEditor({
         </Field>
         <Field label="Session type">
           <select
-            disabled={v.kind === "chief"}
+            disabled={!!workflowAgent(v)}
             value={v.kind}
             onChange={(e) => update("kind", e.target.value)}
           >
-            {Object.keys(kinds)
-              .filter((k) =>
-                v.kind === "chief" ? k === "chief" : k !== "chief",
-              )
-              .map((k) => (
-                <option value={k}>{kinds[k]}</option>
-              ))}
+            {workflowAgent(v) ? (
+              <option value={v.kind}>
+                {sessionType(v)} · @{templateHandle(v)}
+              </option>
+            ) : (
+              Object.keys(kinds)
+                .filter((k) => k !== "chief")
+                .map((k) => <option value={k}>{kinds[k]}</option>)
+            )}
           </select>
         </Field>
       </div>
@@ -277,6 +315,14 @@ export function TemplateEditor({
           onInput={(e) => update("systemPrompt", e.target.value)}
         />
       </Field>
+      {v.id === "release" && (
+        <p class="note">
+          The prompt guides release answers and consultations. Set monitoring
+          rules with “Take 5 samples” or “Alert if errors &gt; 0”. Publishing
+          still requires all three reviews and human approval. Deployment
+          targets come from the repository.
+        </p>
+      )}
       <div class="field-grid">
         <Field label="Harness">
           <select
@@ -377,12 +423,29 @@ export function TemplateEditor({
           thinking efforts.
         </p>
       )}
-      {v.kind === "chief" && v.harness !== "Hosted" && (
+      {v.id === "developer" && v.harness === "Hosted" && !v.model && (
+        <label class="check-line">
+          <input
+            type="checkbox"
+            checked={!!v.autoRoute}
+            onChange={(e) => update("autoRoute", e.target.checked)}
+          />
+          Prefer a connected provider for automatic builds. Chat stays hosted.
+        </label>
+      )}
+      {workflowAgent(v) && v.harness !== "Hosted" && (
         <p class="note">
-          The selected machine receives channel context and proposes actions.
+          The selected machine receives channel context
+          {v.kind === "chief"
+            ? " and proposes actions."
+            : v.kind === "implementation"
+              ? " and runs builds."
+              : v.id === "release"
+                ? " for release questions."
+                : " and candidate evidence for reviews."}
           {needsUpdate
-            ? "Download and restart the latest Bitbay provider before asking the chief."
-            : "Use a trusted machine running the latest Bitbay provider."}
+            ? " Download and restart the latest Bitbay provider."
+            : " Use a trusted machine running the latest Bitbay provider."}
         </p>
       )}
       {mcpHarness(v.harness) && (

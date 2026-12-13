@@ -634,8 +634,8 @@ function claimPlanner(w, provider, token, now, workspaceId) {
   planner.expires = now + 180000;
   w.runtime = providerRuntime(provider, template);
   logRun(w, "Planning on " + provider.name + ".");
-  // The short-lived task token permits workspace tools. Chief tool calls
-  // recheck the requester's current role before mutations.
+  // Protocol 5 calls a JSON-only turn "chief". Only an actual chief job
+  // receives workspace tools. Reviews and chat replies only see their input.
   return {
     job: {
       id: w.key,
@@ -646,7 +646,9 @@ function claimPlanner(w, provider, token, now, workspaceId) {
       systemInstructions: planner.systemInstructions,
       prompt: planner.prompt,
       lease: token,
-      agentToken: "rdr." + workspaceId + "." + w.key + "." + token,
+      ...(w.kind === "chief"
+        ? { agentToken: "rdr." + workspaceId + "." + w.key + "." + token }
+        : {}),
     },
   };
 }
@@ -660,7 +662,7 @@ function plannerWork(w, provider, action, b, proof, now) {
       p?.provider === provider.id &&
       p.expires > now &&
       p.lease === proof,
-    "The chief planning lease expired or was cancelled.",
+    "The planning lease expired or was cancelled.",
     409,
   );
   if (action === "heartbeat") {
@@ -671,10 +673,10 @@ function plannerWork(w, provider, action, b, proof, now) {
   }
   check(action === "finish", "Unknown provider action.", 404);
   recordProviderUsage(w, b.usage, proof);
-  logRun(w, b.failed ? "Local planning failed." : "Local plan received. Applying actions.");
+  logRun(w, b.failed ? "Local request failed." : "Local response received.");
   w.plannerResult = b.failed
     ? { failed: true }
-    : { answer: field(b.answer, "a chief plan", 20000) };
+    : { answer: field(b.answer, "a provider response", 20000) };
   w.finishedPlannerLease = proof;
   delete w.planner;
   delete w.notBefore;
@@ -748,9 +750,30 @@ export async function providerWork(storage, cred, action, b) {
             w.notBefore > now &&
             !(w.planner.expires > now) &&
             canClaimTemplate(provider, w.template) &&
-            s.messages.some((m) => m.id === w.message && !m.deleted),
+            (w.kind === "session"
+              ? s.runs.some(
+                  (r) =>
+                    r.id === w.run &&
+                    r.dispatch === w.dispatch &&
+                    r.status === "Running",
+                )
+              : s.messages.some((m) => m.id === w.message && !m.deleted)),
         );
-        if (pending) return claimPlanner(pending, provider, token, now, storage.workspaceId);
+        if (pending) {
+          const result = claimPlanner(
+            pending,
+            provider,
+            token,
+            now,
+            storage.workspaceId,
+          );
+          if (pending.kind === "session") {
+            const run = byId(s.runs, pending.run, "Review");
+            run.runtime = pending.runtime;
+            logRun(run, "Reviewing on " + provider.name + ".");
+          }
+          return result;
+        }
       }
       const job = busy
         ? null
@@ -759,7 +782,8 @@ export async function providerWork(storage, cred, action, b) {
               (r) =>
                 r.executor !== "hosted" &&
                 (!r.role || provider.protocol >= 2) &&
-                canClaimTemplate(provider, r.template) &&
+                (["deploy", "monitor"].includes(r.role) ||
+                  canClaimTemplate(provider, r.template)) &&
                 (!r.targetProvider || r.targetProvider === provider.id) &&
                 (!r.notBefore || r.notBefore <= now) &&
                 r.harness === provider.harness &&
@@ -786,7 +810,10 @@ export async function providerWork(storage, cred, action, b) {
       job.attempt = (job.attempt || 0) + 1;
       job.branch = "runs/" + job.id + "-" + job.attempt;
       job.provider = provider.id;
-      if (job.template) job.runtime = providerRuntime(provider, job.template);
+      // Deployment adapters use the repository's target and credentials.
+      // Do not forward the release agent's private model configuration.
+      const template = !["deploy", "monitor"].includes(job.role) && job.template;
+      if (template) job.runtime = providerRuntime(provider, template);
       if (b.streamed) job.streamed = true;
       job.lease = tokenHash(token);
       job.expires = now + 180000;
@@ -809,8 +836,8 @@ export async function providerWork(storage, cred, action, b) {
           id: job.id,
           ...(b.streamed ? { streamed: true } : {}),
           role: job.role,
-          ...(job.template
-            ? { template: job.template, runtime: job.runtime }
+          ...(template
+            ? { template, runtime: job.runtime }
             : {}),
           start: job.start,
           steers: job.steers || [],
@@ -834,8 +861,22 @@ export async function providerWork(storage, cred, action, b) {
       };
     }
     const proof = tokenHash(String(b.lease || ""));
-    const chief = s.work?.find((w) => w.kind === "chief" && w.key === b.run);
-    if (chief) return plannerWork(chief, provider, action, b, proof, now);
+    const turn = s.work?.find(
+      (w) =>
+        w.key === b.run &&
+        (w.kind === "chief" || w.planner || w.finishedPlannerLease),
+    );
+    if (turn) {
+      if (turn.kind === "session" && turn.planner) {
+        const run = byId(s.runs, turn.run, "Review");
+        check(
+          run.dispatch === turn.dispatch && run.status === "Running",
+          "The review was cancelled or superseded.",
+          409,
+        );
+      }
+      return plannerWork(turn, provider, action, b, proof, now);
+    }
     const r = byId(s.runs, b.run, "Run");
     if (
       action === "finish" &&
@@ -1033,7 +1074,7 @@ export async function authorizeGit(storage, repo, token, context) {
       };
       validate(state);
       await (await import("./chief.js")).principal(context, storage, chief, state);
-      return { name: "Chief of Staff", write: false, recheck: validate };
+      return { name: chief.template?.name || "Chief of Staff", write: false, recheck: validate };
     }
     const validate = (s) => {
       const r = s.runs.find(

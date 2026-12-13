@@ -1,5 +1,7 @@
 import { executeSession } from "./session-worker.js";
 import { handleAddress } from "./address.js";
+import { agentName } from "../public/team.js";
+import { roleTemplate } from "../public/templates.js";
 import { markFailure, flowPost, logRun, revision } from "./delivery.js";
 import { recordMessage } from "./chat.js";
 import { check, Problem } from "./domain.js";
@@ -98,6 +100,7 @@ export async function performWork(env, storage, key, options = {}) {
             x.channel === j.channel &&
             x.status !== "done" &&
             x.status !== "failed" &&
+            !(x.planner && x.kind !== "chief") &&
             (j.kind !== "slack" ||
               (![
                 "history",
@@ -133,29 +136,13 @@ export async function performWork(env, storage, key, options = {}) {
     ctx = instrumentWork({ ...appContext(env), ...options }, storage, j, () => signal(env, storage));
   try {
     await ctx.progress(j.attempt > 1 ? "Retrying background work." : "Starting background work.");
-    if (j.kind === "chief") {
-      const planner = await runChief(ctx, storage, j, guard);
-      if (planner) {
-        // Release the queue lease between model turns. The provider's finish
-        // wakes the same job, and the delayed delivery bounds offline waits.
-        await transact(storage, null, (s) => {
-          const w = byIdJob(s, key);
-          guard(w);
-          w.planner = planner;
-          w.status = "queued";
-          w.notBefore = Date.now() + 600000;
-          w.attempt = 0;
-          logRun(w, "Waiting for a compatible " + w.template.harness + " provider.");
-          delete w.enqueued;
-          delete w.owner;
-          delete w.until;
-          return {};
-        });
-        return;
-      }
-    } else if (j.kind === "session")
-      await executeSession(ctx, storage, j, guard);
-    else if (j.kind === "address") await handleAddress(ctx, storage, j, guard);
+    let turn;
+    if (j.kind === "chief")
+      turn = await runChief(ctx, storage, j, guard);
+    else if (j.kind === "session")
+      turn = await executeSession(ctx, storage, j, guard);
+    else if (j.kind === "address")
+      turn = await handleAddress(ctx, storage, j, guard);
     else {
       const { state } = await readState(storage),
         connection = state.integrations?.find((c) => c.id === j.connection);
@@ -167,6 +154,31 @@ export async function performWork(env, storage, key, options = {}) {
           botToken(ctx, storage, connection),
           historyToken(ctx, storage, connection),
         );
+    }
+    if (turn?.planner) {
+      // Release the queue lease between model turns. A provider response
+      // wakes this job, and the delayed delivery bounds offline waits.
+      await transact(storage, null, (s) => {
+        const w = byIdJob(s, key);
+        guard(w);
+        const run = w.kind === "session" && s.runs.find((r) => r.id === w.run);
+        if (run && (run.dispatch !== w.dispatch || run.status !== "Running")) {
+          w.status = "done";
+          return {};
+        }
+        w.template ||= run ? run.template : roleTemplate(s, w.role);
+        if (run) w.steerCount = turn.steerCount;
+        w.planner = turn.planner;
+        w.status = "queued";
+        w.notBefore = Date.now() + 600000;
+        w.attempt = 0;
+        logRun(run || w, "Waiting for a compatible " + w.template.harness + " provider.");
+        delete w.enqueued;
+        delete w.owner;
+        delete w.until;
+        return {};
+      });
+      return;
     }
     await transact(storage, null, (s) => {
       const w = byIdJob(s, key);
@@ -222,7 +234,7 @@ export async function performWork(env, storage, key, options = {}) {
       if (!retry && j.kind === "address") {
         recordMessage(
           s,
-          { id: "agent:chief", name: "Chief of Staff", agent: "chief" },
+          { id: "agent:chief", name: agentName("chief", s), agent: "chief" },
           { channel: j.channel, parent: j.thread, body: detail },
           crypto.randomUUID(),
         );

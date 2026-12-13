@@ -104,7 +104,7 @@ function inline(str, data, message) {
       )?.[0];
       const name =
         integration?.botUser === id
-          ? "Chief of Staff"
+          ? agentName("chief", data)
           : agent
             ? agentDirectory(data.providers, templateRoster(data)).find(
                 (a) => a.id === agent,
@@ -600,7 +600,9 @@ function Composer({
                 <span>
                   <strong>{a.name}</strong>
                   <small>
-                    {a.kind === "agent" ? "@" + a.handle : a.purpose}
+                    {a.kind === "agent"
+                      ? (a.templateId ? "" : "Provider · ") + "@" + a.handle
+                      : a.purpose}
                   </small>
                 </span>
               </button>
@@ -1388,7 +1390,7 @@ export function Chat({
             {!!activeJobs.length && (
               <div class={"chief-working " + (activeJobs.some((j) => j.status === "working") ? "is-running" : "is-queued")} role="status">
                 <ChiefMark />
-                {activeJobs.find((j) => j.status === "working")?.progress || activeJobs[0]?.progress || "Chief of Staff request queued…"}
+                {activeJobs.find((j) => j.status === "working")?.progress || activeJobs[0]?.progress || channel.chief.name + " request queued…"}
               </div>
             )}
             {typers("")}
@@ -1429,7 +1431,7 @@ export function Chat({
           {activeJobs.some((j) => j.thread === root.id) && (
             <div class={"chief-working " + (activeJobs.some((j) => j.thread === root.id && j.status === "working") ? "is-running" : "is-queued")} role="status">
               <ChiefMark />
-              {activeJobs.find((j) => j.thread === root.id)?.progress || "Chief of Staff request queued…"}
+              {activeJobs.find((j) => j.thread === root.id)?.progress || channel.chief.name + " request queued…"}
             </div>
           )}
           {typers(root.id)}
@@ -1453,7 +1455,7 @@ export function Chat({
                     <ChiefMark />
                   </span>
                   <span>
-                    Chief of Staff<small>Channel agent</small>
+                    {channel.chief.name}<small>Channel agent</small>
                   </span>
                 </div>
               )}
@@ -1536,7 +1538,7 @@ export function Chat({
                 <div class="chief-info">
                   <ChiefMark />
                   <div>
-                    <strong>Chief of Staff</strong>
+                    <strong>{channel.chief.name}</strong>
                     <p>
                       Mention @chief to create an issue, dispatch a coding agent
                       or ask about workspace activity.

@@ -22,7 +22,10 @@ export const legacyTemplateId = (id) => ids.get(id) || "legacy-" + id;
 // Reading it must recover the same identities as a board opened for the first time.
 export function restoreLegacyTemplates(state) {
   if (state.agentTemplates || !state.roles?.length) return state;
-  const roster = new Map(starterTemplates.map((t) => [t.id, t]));
+  const original = new Set(ids.values());
+  const roster = new Map(
+    starterTemplates.filter((t) => original.has(t.id)).map((t) => [t.id, t]),
+  );
   for (const role of state.roles) {
     if (!role?.id || !role.name) continue;
     const id = legacyTemplateId(role.id),

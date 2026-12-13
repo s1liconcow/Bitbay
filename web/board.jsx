@@ -386,11 +386,11 @@ export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
           )}
         </div>
       </div>
-      <section class="chief-banner" aria-label="Chief of Staff briefing">
+      <section class="chief-banner" aria-label="Channel briefing">
         <div class="brief-copy">
           <span>
             <I n="terminal" size={15} />
-            Chief of Staff
+            {chief?.chief?.name || "Chief of Staff"}
           </span>
           <h2>
             {review

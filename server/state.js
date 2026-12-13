@@ -1,7 +1,7 @@
 import { memoryHeads, memoryDelta, rememberCommitted } from "./memory-index.js";
 import { restoreLegacyTemplates } from "./legacy-templates.js";
 import { blankState, demoState } from "./seed.js";
-import { templateRoster } from "../public/templates.js";
+import { roleTemplate, templateRoster } from "../public/templates.js";
 import { defaultLanes } from "../public/workflow.js";
 import { dmVisible, channelName, chiefId } from "./chat.js";
 import { Problem } from "./domain.js";
@@ -20,6 +20,7 @@ export async function readState(storage) {
       ? demoState(storage.demoTime)
       : (await readLegacyState(storage)) ?? blankState();
   const publishSkills = await stageSkillLibrary(storage, state);
+  state.agentTemplates = templateRoster(state);
   return { state, etag: object?.etag ?? null, publishSkills };
 }
 export async function transact(storage, receipt, fn) {
@@ -63,6 +64,7 @@ export function event(state, type, actor, action, detail, ref, target) {
   state.events = state.events.slice(0, 1200);
 }
 export function publicState(s, user, people = [], hostedModel) {
+  const chief = roleTemplate(s, "chief");
   const channels = s.channels.filter((c) => dmVisible(c, user));
   const ids = new Set(channels.map((c) => c.id));
   const messages = s.messages.filter((m) => ids.has(m.channel));
@@ -82,7 +84,7 @@ export function publicState(s, user, people = [], hostedModel) {
       ...c,
       name: channelName(c, user, people),
       ...(c.kind !== "dm"
-        ? { chief: { id: chiefId(c.id), name: "Chief of Staff" } }
+        ? { chief: { id: chiefId(c.id), name: chief.name } }
         : {}),
     })),
     people,
@@ -195,10 +197,11 @@ export function publicState(s, user, people = [], hostedModel) {
     runs: s.runs.map(({ lease, finishedLease, expires, usageCheckpoint, ...r }) => {
       const job = s.work?.find((w) => w.kind === "session" && w.run === r.id && w.dispatch === r.dispatch);
       const retrying = job?.status === "queued" && job.error;
+      const waiting = job?.planner && !(job.planner.expires > Date.now());
       return {
         ...r,
         ...(retrying ? { waitingReason: "Waiting to retry · " + job.error } : {}),
-        status: r.status === "Running" && (retrying || (expires && expires < Date.now()) || (job?.status === "working" && job.until < Date.now())) ? "Queued" : r.status,
+        status: r.status === "Running" && (waiting || retrying || (expires && expires < Date.now()) || (job?.status === "working" && job.until < Date.now())) ? "Queued" : r.status,
       };
     }),
   };

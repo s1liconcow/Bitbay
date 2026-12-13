@@ -130,7 +130,19 @@ export function templateOptions({ providers, hostedModel }, t) {
   };
 }
 
-// These identities and prompts originated in the Bitbay agent roster.
+// Workflow mentions have stable routing IDs. In particular, @design reviews a
+// candidate while @template-design is the independently delegated consultant.
+export const workflowAgents = [
+  { id: "chief", templateId: "chief", icon: "terminal" },
+  { id: "developer", templateId: "developer", icon: "code" },
+  { id: "security", templateId: "security", icon: "shield" },
+  { id: "design", templateId: "design-review", icon: "design" },
+  { id: "qa", templateId: "qa", icon: "checks" },
+  { id: "release", templateId: "release", icon: "cloud" },
+];
+export const workflowAgent = (t) =>
+  workflowAgents.find((a) => a.templateId === t.id);
+
 export const starterTemplates = [
   [
     "chief",
@@ -164,6 +176,46 @@ export const starterTemplates = [
     "Prototyping & validation",
     "Develop and validate interaction prototypes. Attach findings and coordinate with the team before handing work to the next step.",
   ],
+  [
+    "developer",
+    "Developer",
+    "implementation",
+    "Hosted",
+    "Build delivery candidates and produce artifacts.",
+    "Implement the requested change, verify the acceptance criteria and report the files changed, checks performed and any remaining risks.",
+  ],
+  [
+    "security",
+    "Security engineer",
+    "advice",
+    "Hosted",
+    "Review proposed changes for security risks.",
+    "Perform a defensive static security review of this candidate's changes. Look for concrete authorization, data handling or injection regressions.",
+  ],
+  [
+    "design-review",
+    "Product design reviewer",
+    "advice",
+    "Hosted",
+    "Check usability and accessibility.",
+    "Review product design, usability and accessibility of changes relevant to the issue. A backend-only change can pass without UI work.",
+  ],
+  [
+    "qa",
+    "QA reviewer",
+    "advice",
+    "Hosted",
+    "Check correctness, tests and acceptance criteria.",
+    "Review correctness, actual test evidence and the acceptance criteria. Distinguish inspection from tests that were executed.",
+  ],
+  [
+    "release",
+    "Release engineer",
+    "advice",
+    "Hosted",
+    "Publish approved work and monitor its impact.",
+    "Explain release readiness, approval status, deployment results and measured impact. Identify missing evidence and the next step for the operator.",
+  ],
 ].map(([id, name, kind, harness, description, systemPrompt]) => ({
   id,
   name,
@@ -177,9 +229,39 @@ export const starterTemplates = [
   mcpServers: [],
   skills: [],
   revision: 1,
+  ...(id === "developer" ? { autoRoute: true } : {}),
 }));
 export function templateRoster(state) {
-  return state.agentTemplates || starterTemplates;
+  const saved = state.agentTemplates;
+  if (!saved) return starterTemplates;
+  const missing = starterTemplates.filter(
+    (t) => !saved.some((s) => s.id === t.id),
+  );
+  if (!missing.length) return saved;
+  // Preserve saved IDs, names, revisions and pins, even if a member already
+  // created a custom role with the same display name as a new starter.
+  const names = new Set(saved.map((t) => t.name.toLowerCase()));
+  return saved.concat(
+    missing.map((t) => {
+      let name = t.name;
+      for (let n = 1; names.has(name.toLowerCase()); n++)
+        name = t.name + (n === 1 ? " (built-in)" : " (built-in " + n + ")");
+      names.add(name.toLowerCase());
+      return { ...structuredClone(t), name };
+    }),
+  );
+}
+export function roleTemplate(state, role) {
+  const id = ["deploy", "monitor"].includes(role) ? "release" : role;
+  const agent = workflowAgents.find((a) => a.id === id);
+  return agent && templateRoster(state).find((t) => t.id === agent.templateId);
+}
+export function orderedTemplates(state) {
+  const roster = templateRoster(state);
+  return [
+    ...workflowAgents.map((a) => roster.find((t) => t.id === a.templateId)),
+    ...roster.filter((t) => !workflowAgent(t)),
+  ];
 }
 export const templateIcons = {
   chief: "terminal",
@@ -188,6 +270,8 @@ export const templateIcons = {
 };
 
 export function templateHandle(t) {
+  const agent = workflowAgent(t);
+  if (agent) return agent.id;
   if (t.handle) return t.handle;
   if (!t.id.startsWith("agent-") && !t.id.startsWith("legacy-"))
     return "template-" + t.id;

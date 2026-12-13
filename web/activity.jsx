@@ -14,7 +14,7 @@ export function WorkStatus({ run, providers = [], compact = false }) {
 }
 const tokens = (u) => u?.inputTokens == null || u?.outputTokens == null ? "Not reported" : (u.inputTokens + u.outputTokens).toLocaleString() + (u.missingTokens ? "+" : "");
 const money = (u) => u?.costUsd == null ? "Not reported" : (u.estimated ? "≈ " : "") + "$" + u.costUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: u.costUsd < 1 ? 4 : 2 }) + (u.missingCost ? "+" : "");
-const models = (r) => r.usage?.models?.length ? r.usage.models.join(", ") : r.runtime?.model || r.template?.model || "Not reported";
+const models = (r) => r.usage?.models?.length ? r.usage.models.join(", ") : r.runtime?.model || (!["deploy", "monitor", "release"].includes(r.role) && r.template?.model) || "Not reported";
 export function UsageDetails({ run }) {
   const u = run.usage;
   return <dl class="task-usage-details">
@@ -63,7 +63,7 @@ export function MissionWork({ data, open, hours, online }) {
       </div>
       <p class="usage-note">Active tasks and tasks started or completed in the selected period. ≈ uses published model rates; + marks partial usage. Missing reports are excluded from totals. Infrastructure and subscription fees are excluded.</p>
       {!!recent.length && <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>Task</th><th>Model</th><th>Tokens</th><th>Cost</th></tr></thead><tbody>
-        {recent.slice(0, all ? recent.length : 8).map((r) => <tr key={r.id}><td><button onClick={() => open("run", r.id)}><strong>{title(r)}</strong><small>{r.issue || "Chief of Staff"} · {r.status}</small></button></td><td title={models(r)}>{models(r)}</td><td>{tokens(r.usage)}</td><td>{money(r.usage)}</td></tr>)}
+        {recent.slice(0, all ? recent.length : 8).map((r) => <tr key={r.id}><td><button onClick={() => open("run", r.id)}><strong>{title(r)}</strong><small>{r.issue || r.template?.name || "Chief of Staff"} · {r.status}</small></button></td><td title={models(r)}>{models(r)}</td><td>{tokens(r.usage)}</td><td>{money(r.usage)}</td></tr>)}
       </tbody></table></div>}
       {!recent.length && <Empty title="No task usage yet">Usage appears when a model or provider reports it.</Empty>}
       {recent.length > 8 && <button class="panel-link" onClick={() => A(!all)}>{all ? "Show fewer tasks" : "Show all " + recent.length + " tasks"}</button>}
