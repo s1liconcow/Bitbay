@@ -979,7 +979,7 @@ export function Dialog({
       );
   }
   if (m.kind === "run" && run)
-    body = <Session key={run.id} {...{ run, data, user, open, go, mutate, notify, api }} />;
+    body = <Session key={run.id} {...{ run, data, user, go, mutate, notify, api }} />;
   const issuePairing = async (b) => setPairing(await mutate("provider.pair", b));
   if (m.kind === "linkProvider")
     body = user.demo ? (

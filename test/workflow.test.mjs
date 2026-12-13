@@ -724,6 +724,10 @@ test(
             ? [{ path: "README.md", content: "An incomplete proposal." }]
             : [
                 { path: "status.txt", content: "ready\n" },
+                { path: ".gitignore", content: ".bitbay/artifacts/\nignored.txt\n" },
+                { path: "ignored.txt", content: "local only" },
+                { path: ".bitbay/config.json", content: "{}" },
+                { path: ".bitbay/artifacts/test.log", content: "passed\n" },
                 {
                   path: ".relaydeck/artifacts/readiness.txt",
                   content: "ready\n",
@@ -790,7 +794,7 @@ test(
     assert.match(prompt, /FILE README.md/);
     assert.equal(localTurns, 2);
     assert.match(prompt, /omitted these new files: status.txt/);
-    assert.ok(job.artifacts.some((a) => a.name === "readiness.txt"));
+    assert.deepEqual(job.artifacts.map((a) => a.name).sort(), ["readiness.txt", "test.log"]);
     const diff = await repoView(
       f.storage,
       "edge-api",
@@ -801,6 +805,9 @@ test(
     assert.equal(diff.diff.after, "ready\n");
     assert.equal(diff.diff.before, "");
     assert.equal(diff.changes[0].status, "Added");
+    assert.deepEqual(diff.changes.map((c) => c.path).sort(), [
+      ".bitbay/config.json", ".gitignore", "status.txt",
+    ]);
     const state = (await f.api("/api/state")).value.state;
     assert.equal(state.providers[0].hash, undefined);
     assert.equal(state.runs[0].finishedLease, undefined);

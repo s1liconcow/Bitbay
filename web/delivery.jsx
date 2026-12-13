@@ -1,5 +1,5 @@
 import { TemplateDetails } from "./templates.jsx";
-import { WorkStatus, UsageDetails } from "./activity.jsx";
+import { runHash, WorkStatus, UsageDetails } from "./activity.jsx";
 import { deliveryLanes } from "../public/workflow.js";
 import { templateRoster, templateIcons } from "../public/templates.js";
 import { h } from "preact";
@@ -547,7 +547,7 @@ function useRunTrace(run, user) {
   }, [scope, active, run.streamed]);
   return run.streamed && log?.scope === scope ? log : {entries: [], error: ""};
 }
-export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
+export function Session({ run: r, data, user, go, mutate, notify, api }) {
   const [tab, T] = useState(r.sample && r.status === "Review" && r.branch ? "Diff" : "Activity"),
     [text, S] = useState(""),
     [err, E] = useState(""),
@@ -618,8 +618,10 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
       <AgentPrompt run={r} issue={i} />
       <UsageDetails run={r} />
       <div class="session-refs">
+        <CopyButton label="Copy link" description="Copy run link"
+          value={location.origin + link("/app", user) + runHash(r.id)} />
         {i && (
-          <button onClick={() => open("issue", i.id)}>
+          <button onClick={() => go("issues", i.id)}>
             <I n="issue" size={13} />
             {i.id}
           </button>

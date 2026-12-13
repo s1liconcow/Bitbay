@@ -69,6 +69,8 @@ Task pushes go to the task's review branch, including in other workspace reposit
 
 JSON results go to stdout, JSON errors go to stderr with exit status 1, and no prompts or terminal styling are used. `--no-input` prevents prompts in scripts. For noninteractive login, use `--token-stdin` or `BITBAY_TOKEN`; do not put credentials in command arguments. Missing usage is shown as unreported; estimates use `≈` and partial costs use `+`.
 
+If Git reports an ignored `.bitbay/artifacts` or `.relaydeck/artifacts` directory during collection, update to CLI 0.2.5 or later and restart the provider. Keep the ignore rules in place. The provider uploads these files separately from the source changes. For a blocked delivery, open the issue and choose **Request revision** to start another attempt.
+
 ## Live activity and hooks
 
 Upgrade to Bitbay 0.2.3 or later and restart `bitbay provider start`. The bundled provider automatically forwards supported model turn events, tool names and outcomes, public commentary and reasoning summaries to the running session. Events enter the workspace activity index during the run. Visibility depends on what the selected harness emits.

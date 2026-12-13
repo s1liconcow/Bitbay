@@ -394,6 +394,67 @@ test("a busy provider lists each running session from Mission control and Provid
   await page.locator(".session-refs").getByText("ENG-139").waitFor();
 });
 
+test("run links support copy, reload, history and Chief sessions within the workspace", async (t) => {
+  const page = await workspace(t, "runs");
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const list = url.replace("#", "?workspace=" + id + "#runs");
+  await page.route("**/api/state*", async route => {
+    const response = await route.fetch({ url: new URL("/api/state", url).href });
+    const json = await response.json();
+    Object.assign(json.user, { workspaceId: id, demo: false, role: "viewer" });
+    await route.fulfill({ response, json });
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto(list);
+  const dialog = page.getByRole("dialog", { name: "Agent session" });
+  const failed = dialog.locator(".session-summary").filter({ hasText: "Export stopped" });
+  await page.locator('a[href="#runs/run-75"]').click();
+  await failed.waitFor();
+  assert.equal(page.url(), list + "/run-75");
+  await dialog.getByRole("button", { name: "Copy run link" }).click();
+  await dialog.getByText("Copied", { exact: true }).waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copied, page.url());
+  await page.goBack();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(page.url(), list);
+  await page.goForward();
+  await failed.waitFor();
+  await page.reload();
+  await failed.waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForURL(list);
+  await page.locator('a[href="#runs/chief-palette"]').click();
+  await dialog.getByText("Chief of Staff", { exact: true }).first().waitFor();
+  await dialog.getByRole("button", { name: "Copy run link" }).click();
+  await dialog.getByText("Copied", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), list + "/chief-palette");
+  await dialog.getByLabel("Close dialog").click();
+  await page.waitForURL(list);
+  await page.goto(list + "/missing%2");
+  await dialog.getByText("Item is unavailable").waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForURL(list);
+});
+
+test("opening a run from Mission Control links it and closing returns to the source", async (t) => {
+  const page = await workspace(t, "overview");
+  await page.locator(".attention-row").filter({ hasText: "ENG-141" }).click();
+  await page.waitForURL(url + "runs/run-82");
+  await page.getByLabel("Close dialog").click();
+  await page.waitForURL(url + "overview");
+  await page.locator(".attention-row").filter({ hasText: "ENG-141" }).waitFor();
+});
+
+test("sign-in preserves the linked run and workspace", async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const target = url.replace("#", "?workspace=12345678-1234-1234-1234-123456789abc#runs/run-75");
+  await page.goto(target);
+  await page.getByRole("link", { name: "Sign in" }).click({ timeout: 8000 });
+  await page.waitForURL(target.replace("/app?", "/login?"), { timeout: 8000 });
+});
+
 test("inspect an active assignment, preview a report inline, and reload a candidate branch", async t => {
   const page = await workspace(t, "runs/run-83", 390);
   await page.locator(".agent-prompt p").waitFor();
@@ -520,4 +581,8 @@ test("the issue log shows agent handoffs and sandboxed, downloadable mockups on 
   assert.ok(await log.evaluate(el => el.scrollWidth <= el.clientWidth));
   await log.getByRole("button", { name: "Prototyper", exact: true }).click();
   await page.locator(".session-top h3").filter({ hasText: "Prototyper" }).waitFor();
+  assert.equal(page.url(), url + "runs/run-78");
+  await page.getByLabel("Close dialog").click();
+  await log.waitFor();
+  assert.equal(page.url(), url + "issues/ENG-139");
 });

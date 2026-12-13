@@ -5,6 +5,8 @@ import { activeRun, runActivity } from "../public/activity.js";
 import { agentName } from "../public/team.js";
 import { sumUsage } from "../public/usage.js";
 
+export const runHash = (id) => "#runs/" + encodeURIComponent(id);
+
 export function WorkStatus({ run, providers = [], compact = false }) {
   if (!run) return null;
   const active = activeRun(run), running = run.status === "Running";

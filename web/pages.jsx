@@ -1,5 +1,5 @@
 import { agentName } from "../public/team.js";
-import { WorkStatus } from "./activity.jsx";
+import { runHash, WorkStatus } from "./activity.jsx";
 import { CliSetup } from "./cli-setup.jsx";
 import { MemorySearch } from "./memory.jsx";
 import { h } from "preact";
@@ -92,7 +92,12 @@ function RunTable({ data, sessions, open }) {
         <span>Started</span>
       </div>
       {sessions.map((r) => (
-        <button class="table-row run-grid" onClick={() => open("run", r.id)}>
+        <a key={r.id} class="table-row run-grid" href={runHash(r.id)}
+          onClick={(e) => {
+            if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            open("run", r.id);
+          }}>
           <span class="row-main">
             <small>
               {r.issue || "#" + r.channel} ·{" "}
@@ -117,7 +122,7 @@ function RunTable({ data, sessions, open }) {
             </Pill>
           </span>
           <span class="mono subtle">{ago(r.created)}</span>
-        </button>
+        </a>
       ))}
       {!sessions.length && (
         <Empty icon="terminal" title="No agent runs yet">

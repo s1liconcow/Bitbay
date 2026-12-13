@@ -1111,8 +1111,10 @@ async function work(job, ctrl) {
               "-A",
               "--",
               ".",
-              ":(exclude).bitbay/artifacts/**",
-              ":(exclude).relaydeck/artifacts/**",
+              // Avoid a literal prefix: Git rejects explicitly named ignored
+              // directories even when the pathspec excludes them.
+              ":(exclude,glob)[.]bitbay/artifacts/**",
+              ":(exclude,glob)[.]relaydeck/artifacts/**",
             ]);
             if ((await git(["diff", "--cached", "--name-only"])).trim())
               await git([

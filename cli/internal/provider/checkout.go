@@ -50,7 +50,9 @@ func (s *session) publish(ctx context.Context, output payload) error {
 	if err := s.checkpoint(ctx, "Collecting Git changes and build artifacts."); err != nil {
 		return err
 	}
-	if _, err := s.git(ctx, "add", "-A", "--", ".", ":(exclude).bitbay/artifacts/**", ":(exclude).relaydeck/artifacts/**"); err != nil {
+	// Match the leading dot as a glob. A literal prefix makes git add
+	// complain about explicitly named ignored directories even on exclusions.
+	if _, err := s.git(ctx, "add", "-A", "--", ".", ":(exclude,glob)[.]bitbay/artifacts/**", ":(exclude,glob)[.]relaydeck/artifacts/**"); err != nil {
 		return err
 	}
 	diff, err := s.git(ctx, "diff", "--cached", "--name-only")

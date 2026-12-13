@@ -1,4 +1,6 @@
 import { activeRun } from "../public/activity.js";
+import { workspacePath } from "../public/permissions.js";
+import { runHash } from "./activity.jsx";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { applyDocumentBrand, brandIdentity } from "../public/branding.js";
@@ -51,12 +53,20 @@ const pages = {
   ],
   activity: ["Activity log", "Workspace events in chronological order."],
 };
+function routePart(value = "") {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    // A truncated link should show the unavailable item, not break the app.
+    return value;
+  }
+}
 const route = () => {
   const [view, id, detail] = location.hash.slice(1).split("/");
   return {
     view: pages[view] || ["repo", "channel"].includes(view) ? view : view ? "issues" : "",
-    id: decodeURIComponent(id || ""),
-    detail: decodeURIComponent(detail || ""),
+    id: routePart(id),
+    detail: routePart(detail),
   };
 };
 async function call(
@@ -219,6 +229,12 @@ function App() {
   }
   function open(kind, id = null, extra = {}) {
     B(false);
+    if (kind === "run" && id) {
+      // Remember in-app visits so closing can return to the source view.
+      history.pushState({ runOpener: true }, "", runHash(id));
+      P(route());
+      return;
+    }
     if (kind === "thread") {
       const msg = session?.state?.messages.find((x) => x.id === id);
       if (msg) {
@@ -369,7 +385,8 @@ function App() {
             <p>{error}</p>
             <Button onClick={() => R(retry + 1)}>Retry</Button>
             <a href="/app">Open my workspaces</a>
-            <a href="/login">Sign in</a>
+            <a href={workspacePath("/login" + location.hash,
+              new URLSearchParams(location.search).get("workspace"))}>Sign in</a>
           </>
         ) : (
           <span>Connecting to workspace…</span>
@@ -715,8 +732,13 @@ function App() {
           key={modal.kind + ":" + modal.id}
           modal={modal}
           close={() => {
-            if (view === "issues" && page.id && modal.kind === "issue") go("issues");
-            else M(null);
+            if (view === "issues" && page.id && modal.kind === "issue") return go("issues");
+            if (view === "runs" && page.id) {
+              if (history.state?.runOpener) return history.back();
+              history.replaceState(null, "", "#runs");
+              P(route());
+            }
+            M(null);
           }}
           {...{ open, go, data, user, mutate, notify, cliPlatform }}
           api={(path, body) => call(path, body, user.demo ? null : user.workspaceId)}
