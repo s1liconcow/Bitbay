@@ -1,3 +1,4 @@
+import { demoPeople } from "./demo.js";
 import { memoryCommand, memoryGuidance, recall } from "./memory.js";
 import { boardLabels, defaultLanes, laneFor } from "../public/workflow.js";
 import {
@@ -27,13 +28,7 @@ import {
 } from "./integrations.js";
 
 export async function directory(ctx, storage) {
-  if (storage.demo)
-    return [
-      { id: "demo-operator", name: "Demo operator", role: "operator" },
-      ...["Maya Chen", "Alex Rivera", "Jordan Lee", "Noah Park"].map(
-        (name, i) => ({ id: "sample-" + i, name, role: "operator" }),
-      ),
-    ];
+  if (storage.demo) return demoPeople();
   const auth = (await readAuth(ctx))?.state;
   if (!auth) return [];
   return auth.memberships

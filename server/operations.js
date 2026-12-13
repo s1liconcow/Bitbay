@@ -1,3 +1,4 @@
+import { advanceDemo, queueDemoRun } from "./demo-runs.js";
 import {
   saveTemplate,
   selectedTemplates,
@@ -130,7 +131,8 @@ export async function command(
     field(b.message, "a commit message", 200);
     return editFile(storage, user, { ...b, requestId: receipt });
   }
-  if (type === "run.queue" || type === "agent.delegate")
+  const demo = storage.demo && user.demo;
+  if ((type === "run.queue" && !demo) || type === "agent.delegate")
     await ensureRepo(storage, b.repo);
   if (type === "run.merge") {
     const { state } = await readState(storage);
@@ -297,7 +299,8 @@ export async function command(
             check(r.status === "Paused", "Session is not paused.", 409);
             r.status = "Queued";
             logRun(r, "Resumed by " + user.name + ".");
-            if (r.executor === "hosted") schedule(s, r);
+            if (demo && r.sample) r.nextDemoStep = now + 2000;
+            else if (r.executor === "hosted") schedule(s, r);
           }
           return { id: r.id };
         }
@@ -476,7 +479,11 @@ export async function command(
           }
           return {};
         }
+        case "demo.advance":
+          check(demo, "Demo workspace required.", 403);
+          return advanceDemo(s, user, now);
         case "run.queue": {
+          if (demo) return queueDemoRun(s, b, user);
           const issue = byId(s.issues, b.issue, "Issue"),
             r = byId(s.repos, b.repo, "Repository");
           if (issue.flow) {

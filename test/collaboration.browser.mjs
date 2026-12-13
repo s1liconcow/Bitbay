@@ -204,10 +204,15 @@ test("board and list keyboard navigation, grouping, filters, drag, command palet
     await page.evaluate(() => document.activeElement.closest("[data-issue]").dataset.issue),
     "ENG-141",
   );
+  const nextId = await page.locator("[data-issue]").evaluateAll((cards) => {
+    const ids = cards.map((c) => c.dataset.issue);
+    return ids[ids.indexOf("ENG-141") + 1];
+  });
+  assert.ok(nextId);
   await press("j");
   assert.equal(
     await page.evaluate(() => document.activeElement.closest("[data-issue]").dataset.issue),
-    "ENG-135",
+    nextId,
   );
   await press("k");
   await press("Enter");
@@ -263,21 +268,21 @@ test("read-only mobile board exposes navigation without edit commands", async (t
 
 test("channel search, saved messages, DM completion, and formatting", async (t) => {
   const page = await workspace(t, "channel/engineering");
-  const article = page.locator(".sl-post").filter({ hasText: "reconnect fix" });
+  const article = page.locator(".sl-post").filter({ hasText: "edge logs" });
   await article.hover();
   await article.getByLabel("Save for later").click();
   await article.getByLabel("Remove from saved").waitFor();
   await page.getByRole("button", { name: "Search this conversation" }).click();
   const search = page.getByLabel("Search workspace");
   assert.equal(await search.inputValue(), "in:#engineering ");
-  await search.fill("in:#engineering from:maya is:saved");
+  await search.fill("in:#engineering from:maya is:saved edge logs");
   assert.equal(await page.getByRole("option").count(), 1);
   await search.press("Enter");
   await page.locator(".sl-thread").waitFor();
   await page.getByRole("button", { name: "Later", exact: false }).first().click();
   await page
     .getByRole("dialog")
-    .getByText(/reconnect fix/)
+    .getByText(/edge logs/)
     .waitFor();
   await page.keyboard.press("Escape");
   await page.getByLabel("New direct message").click();
@@ -295,4 +300,20 @@ test("channel search, saved messages, DM completion, and formatting", async (t) 
   await dm.fill("A draft");
   await page.reload();
   assert.equal(await dm.inputValue(), "A draft");
+});
+
+test("mention links highlight the right reply and keep the composer in the thread", async (t) => {
+  const page = await workspace(t, "mentions");
+  await page.locator(".mention-row").filter({ hasText: "check the replay" }).click();
+  const thread = page.locator(".sl-thread");
+  await thread.locator(".mentioned-post").filter({ hasText: "check the replay" }).waitFor();
+  const input = thread.getByLabel("Reply to thread");
+  await input.fill("Looking now :eyes");
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "Looking now 👀 ");
+  assert.equal(await page.getByLabel("Message #engineering", { exact: true }).inputValue(), "");
+  await page.getByRole("button", { name: "Close thread" }).click();
+  await page.locator(".sl-tabs").getByRole("button", { name: "Work" }).click();
+  await page.locator(".channel-work").getByText("ENG-142").click();
+  await page.getByRole("dialog", { name: "Issue details" }).waitFor();
 });

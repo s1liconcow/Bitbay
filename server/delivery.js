@@ -323,6 +323,7 @@ export function sessionControl(s, user, b) {
   });
   check(r.steers.length <= 80, "Session steering limit reached.");
   logRun(r, text, "instruction", user.name);
+  if (r.sample && user.demo) r.nextDemoStep ??= Date.now() + 2000;
   return { id: r.id };
 }
 export function completeBuild(s, i, r, head, summary) {

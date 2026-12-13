@@ -126,6 +126,7 @@ export function publicState(s, user, people = [], hostedModel) {
       .map((w) => ({
         id: w.key,
         role: "chief",
+        ...(w.sample && { sample: true }),
         channel: w.channel,
         thread: w.thread,
         message: w.message,

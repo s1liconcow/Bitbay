@@ -1,3 +1,4 @@
+import { addressDemoRun } from "./demo-runs.js";
 import { memoryGuidance, recall } from "./memory.js";
 import { roleTemplate, templateRoster } from "../public/templates.js";
 import { hostedInference, localInference, templateInstructions } from "./templates.js";
@@ -45,7 +46,7 @@ export function memberMentions(text, people = [], picked = []) {
   }
   return { mentioned, routingBody };
 }
-function related(s, c, m, body) {
+function related(s, c, m, body, demo) {
   const refs = [
     ...new Set((body.match(/\b[A-Z][A-Z0-9]{0,15}-\d+\b/gi) || []).map((x) => x.toUpperCase())),
   ];
@@ -55,6 +56,7 @@ function related(s, c, m, body) {
   const items = s.issues.filter(
     (i) =>
       (i.flow?.channel === c.id && i.flow.thread === thread) ||
+      (demo && i.source === thread) ||
       s.runs.some(
         (r) => r.issue === i.id && r.thread === thread && r.channel === c.id,
       ),
@@ -81,7 +83,7 @@ export function routeAddress(s, c, m, who, config = null) {
       normalized,
     );
   if (!workers.length && !lgtm && !revise) return false;
-  const issue = related(s, c, m, text);
+  const issue = related(s, c, m, text, who.demo);
   const targetRoles = workers.length
     ? workers
     : [lgtm ? "release" : "developer"];
@@ -219,6 +221,14 @@ export async function handleAddress(ctx, storage, job, guard) {
     /\?|\b(status|progress|inspect|summari[sz]e|update me|what|how far|show me|findings|report back)\b/i.test(
       job.body,
     );
+  if (storage.demo && job.operation === "address" && job.issue &&
+      ["developer", "qa", "security", "design"].includes(job.role) &&
+      state.issues.some((i) => i.id === job.issue && !i.flow)) {
+    return transact(storage, "address-effect:" + job.key, (s) => {
+      guard(byIdJob(s, job.key));
+      return addressDemoRun(s, job, who);
+    });
+  }
   if (
     (ctx.ai || local) &&
     job.operation === "address" &&

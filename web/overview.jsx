@@ -1,6 +1,8 @@
 import { h } from "preact";
 import { useState } from "preact/hooks";
-import { MissionWork } from "./activity.jsx";
+import { LiveWork, TaskUsage } from "./activity.jsx";
+import { Mentions } from "./mentions.jsx";
+import { activeRun } from "../public/activity.js";
 import {
   I,
   Pill,
@@ -165,11 +167,49 @@ export function Stream({ events, openEvent, expanded = false, go }) {
     </section>
   );
 }
-export function Overview({ data, hours, open, go, openEvent, user, online }) {
+function Attention({ data, open }) {
+  const [all, showAll] = useState(false);
+  const pending = [
+    ...data.issues.filter((i) => i.stage === "In review" ||
+      ["blocked", "approval", "changes"].includes(i.flow?.phase)).map((i) => {
+        const review = !i.flow && data.runs.find((r) => r.issue === i.id && r.status === "Review");
+        return {
+          id: i.id, title: i.title, run: review?.id,
+          label: ({ blocked: "Blocked", approval: "Approval", changes: "Changes" })[i.flow?.phase] ||
+            (review ? "Review diff" : "In review"),
+        };
+      }),
+    ...data.runs.filter((r) => r.status === "Paused").map((r) => ({
+      id: r.issue, title: data.issues.find((i) => i.id === r.issue)?.title || r.id,
+      label: "Paused", run: r.id,
+    })),
+  ];
+  if (!pending.length) return null;
+  return (
+    <section class="panel attention-panel">
+      <header class="panel-heading">
+        <div class="heading-with-icon">
+          <I n="review" /><h2>Needs attention</h2><span class="count">{pending.length}</span>
+        </div>
+      </header>
+      {pending.slice(0, all ? pending.length : 4).map((item) => (
+        <button class="attention-row" key={item.run || item.id}
+          onClick={() => item.run ? open("run", item.run) : open("issue", item.id)}>
+          <span><small>{item.id}</small><strong>{item.title}</strong></span>
+          <span class="attention-action">{item.label} <I n="next" size={13} /></span>
+        </button>
+      ))}
+      {pending.length > 4 && <button class="panel-link" onClick={() => showAll(!all)}>
+        {all ? "Show fewer" : "Show all " + pending.length + " items"}
+      </button>}
+    </section>
+  );
+}
+export function Overview({ data, hours, open, go, openEvent, user, online, mentions }) {
   const now = Date.now(),
     visible = data.events.filter((e) => e.at >= now - hours * 3600000),
     series = bins(visible, hours),
-    runs = [...data.runs, ...(data.chiefSessions || [])].filter((r) => r.status === "Running").length,
+    runs = [...data.runs, ...(data.chiefSessions || [])].filter(activeRun).length,
     issues = data.issues.filter((i) => i.stage !== "Done").length;
   const metrics = [
     ["Active runs", runs, "agent", "runs"],
@@ -252,10 +292,17 @@ export function Overview({ data, hours, open, go, openEvent, user, online }) {
           })}
         </div>
       </section>
-      <MissionWork {...{ data, hours, open, online }} />
+      <div class="mission-panels">
+        <LiveWork {...{ data, open, go, online }} />
+        <Mentions compact {...{ data, user, mentions, go }} />
+      </div>
       <div class="dashboard-grid">
-        <Stream events={visible} openEvent={openEvent} go={go} />
         <div class="dashboard-aside">
+          <Stream events={visible} openEvent={openEvent} go={go} />
+          <TaskUsage {...{ data, hours, open }} />
+        </div>
+        <div class="dashboard-aside">
+          <Attention data={data} open={open} />
           <Fleet data={data} open={open} go={go} />
           <section class="panel">
             <header class="panel-heading">
