@@ -111,7 +111,7 @@ func (w *worker) work(ctx context.Context, j *job) error {
 		}
 		if len(res.Instructions) == 0 {
 			if j.Role != "chief" {
-				fmt.Fprintln(w.out, j.Issue, res.Status)
+				w.log(w.out, j.Issue, res.Status)
 			}
 			return nil
 		}

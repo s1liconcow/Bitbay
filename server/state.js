@@ -63,6 +63,29 @@ export function event(state, type, actor, action, detail, ref, target) {
   });
   state.events = state.events.slice(0, 1200);
 }
+export const activeLease = (run, at = Date.now()) =>
+  run.status === "Running" && run.expires > at;
+
+// Checkouts and JSON-only turns share the machine's capacity. Derive it from
+// leases so a cancelled review or a crashed provider cannot strand a slot.
+export function providerSessions(s, provider, now, channels) {
+  const sessions = s.runs
+    .filter(r => r.provider === provider.id &&
+      (provider.sample ? r.status === "Running" : activeLease(r, now)))
+    .map(r => ({ run: r.id }));
+  for (const w of s.work || []) {
+    if (w.planner?.provider !== provider.id || w.status !== "queued" ||
+        !(w.planner.expires > now && w.notBefore > now)) continue;
+    if (w.kind === "session") {
+      if (s.runs.some(r => r.id === w.run && r.dispatch === w.dispatch && r.status === "Running"))
+        sessions.push({ run: w.run });
+    } else if (!channels || channels.has(w.channel)) {
+      sessions.push(w.kind === "chief" ? { run: w.key } : { thread: w.thread, name: w.template.name });
+    }
+  }
+  return sessions;
+}
+
 export function publicState(s, user, people = [], hostedModel) {
   const chief = roleTemplate(s, "chief");
   const channels = s.channels.filter((c) => dmVisible(c, user));
@@ -194,8 +217,11 @@ export function publicState(s, user, people = [], hostedModel) {
       }),
     ),
     repos: s.repos.map(({ keys, ...r }) => r),
-    providers: s.providers.map(({ hash, pairing, ...p }) =>
-      pairing ? { ...p, awaitingPairing: true } : p),
+    providers: s.providers.map(({ hash, pairing, ...p }) => ({
+      ...p,
+      ...(pairing && { awaitingPairing: true }),
+      sessions: providerSessions(s, p, Date.now(), ids),
+    })),
     runs: s.runs.map(({ lease, finishedLease, expires, usageCheckpoint, ...r }) => {
       const job = s.work?.find((w) => w.kind === "session" && w.run === r.id && w.dispatch === r.dispatch);
       const retrying = job?.status === "queued" && job.error;

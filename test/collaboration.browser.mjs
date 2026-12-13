@@ -368,6 +368,28 @@ test("mention links highlight the right reply and keep the composer in the threa
   await page.getByRole("dialog", { name: "Issue details" }).waitFor();
 });
 
+test("a busy provider lists each running session from Mission control and Providers", async t => {
+  const page = await workspace(t, "overview");
+  await page.route("**/api/state*", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const provider = json.state.providers.find(p => p.id === "p-codex");
+    Object.assign(provider, { sample: false, concurrency: 3, sessions: [{ run: "run-84" }, { run: "run-83" }] });
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await page.locator(".fleet-row").filter({ hasText: "2 running" }).click();
+  const details = page.getByRole("dialog", { name: "Provider details" });
+  await details.getByText("2 of 3", { exact: true }).waitFor();
+  assert.equal(await details.locator(".delegate-link").count(), 2);
+  await details.getByRole("button", { name: /ENG-142/ }).click();
+  await page.locator(".session-refs").getByText("ENG-142").waitFor();
+  await page.goto(url + "providers");
+  await page.locator(".repo-card").filter({ hasText: "2 of 3 sessions running" }).click();
+  await details.getByRole("button", { name: /ENG-139/ }).click();
+  await page.locator(".session-refs").getByText("ENG-139").waitFor();
+});
+
 test("inspect an active assignment, preview a report inline, and reload a candidate branch", async t => {
   const page = await workspace(t, "runs/run-83", 390);
   await page.locator(".agent-prompt p").waitFor();

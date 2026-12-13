@@ -133,8 +133,11 @@ The Bitbay CLI includes its provider and runs without Node.js. Install Git and c
 
 The provider polls outbound, clones the assigned repository and pushes to an attempt-specific branch. Screenshots, reports and binaries placed in `.bitbay/artifacts/` appear in the session and approved release. Existing providers can continue to use the original endpoint and environment variables.
 
+Bitbay CLI 0.2.4 runs up to two sessions at once on one linked provider. Run the installer again to upgrade and reuse your saved login. To choose a different limit, restart with `bitbay provider start --concurrency 4`. Open **Providers** and select your machine to see its running sessions. Each checkout has its own branch and task credential. Planning turns, reviews and builds share the limit.
+
 | Optional provider setting | Contract |
 |---|---|
+| `BITBAY_PROVIDER_CONCURRENCY` | Maximum simultaneous sessions on this provider, from 1 to 8. Defaults to 2. The CLI flag takes precedence. |
 | `BITBAY_MCP_CONFIG` | Path to a local JSON file defining named MCP servers for Claude Code or Codex CLI. The machine advertises the aliases. |
 | `BITBAY_CAPABILITIES` | Optional JSON array overriding native model discovery, e.g. `[{"harness":"Ollama","model":"qwen3:8b","efforts":["default"]}]`. Declare only model and effort combinations supported by this installation. |
 | `BITBAY_CHECK_COMMAND` | Absolute path to an executable. Reads the checkout, repository, issue and commit as JSON on stdin. Writes a result with `passed` and `summary`, or `{"skip":true}`. |

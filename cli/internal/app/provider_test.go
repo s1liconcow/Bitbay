@@ -62,10 +62,10 @@ func TestProviderLoginAndOllamaTaskWithoutNode(t *testing.T) {
 			fmt.Fprint(w, `{"workspace":"Test"}`)
 		case "/api/provider/claim":
 			var v struct {
-				Protocol int
-				Models   []struct{ Model string }
+				Protocol, Concurrency int
+				Models                []struct{ Model string }
 			}
-			if json.NewDecoder(r.Body).Decode(&v) != nil || v.Protocol != 5 || len(v.Models) != 1 || v.Models[0].Model != "local" {
+			if json.NewDecoder(r.Body).Decode(&v) != nil || v.Protocol != 5 || v.Concurrency != 1 || len(v.Models) != 1 || v.Models[0].Model != "local" {
 				t.Error("invalid claim")
 			}
 			if claims.Add(1) > 1 {
@@ -100,7 +100,7 @@ func TestProviderLoginAndOllamaTaskWithoutNode(t *testing.T) {
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		cmd.SetOut(&log)
 		cmd.SetErr(&log)
-		args := []string{"provider", "start", "--login", "--url", srv.URL, "--no-input"}
+		args := []string{"provider", "start", "--login", "--url", srv.URL, "--no-input", "--concurrency", "1"}
 		if i == 0 {
 			args = append(args, "--token-stdin")
 			cmd.SetIn(strings.NewReader(code + "\r\n"))
@@ -123,5 +123,15 @@ func TestProviderChecksGitBeforePairing(t *testing.T) {
 	_, err := runCLI(t, "provider", "start", "--login", "--token-stdin", "--no-input")
 	if err == nil || !strings.Contains(err.Error(), "install Git") {
 		t.Fatal(err)
+	}
+}
+
+func TestProviderConcurrencyValidatedBeforeLogin(t *testing.T) {
+	for _, value := range []string{"0", "9", "-1", "1.5", "many"} {
+		t.Setenv("BITBAY_PROVIDER_CONCURRENCY", value)
+		_, err := runCLI(t, "provider", "start", "--login", "--no-input")
+		if err == nil || !strings.Contains(err.Error(), "--concurrency") {
+			t.Fatalf("accepted invalid concurrency %q: %v", value, err)
+		}
 	}
 }

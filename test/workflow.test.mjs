@@ -812,6 +812,105 @@ test(
     assert.equal((await readState(f.storage)).state.issues[0].stage, "Done");
   },
 );
+test("downloadable provider runs two checkouts together and reuses only the cancelled slot", { timeout: 60000 }, async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const harness = "Ollama", repo = "parallel";
+  const provider = await f.doCommand("provider.create", { name: "Shared machine", harness });
+  await f.doCommand("repo.create", { name: repo });
+  const issue = await f.doCommand("issue.create", { title: "Test independent sessions" });
+  const ids = new Map();
+  for (const name of ["alpha", "beta", "gamma"]) {
+    const run = await f.doCommand("run.queue", { issue: issue.id, harness, repo, prompt: "Session " + name });
+    ids.set(name, run.id);
+  }
+  // Hold inference open until both checkouts have reached the model. A
+  // serial worker cannot pass this barrier by quickly finishing its first job.
+  const requests = new Map();
+  const model = await server(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const name = JSON.parse(body).prompt.match(/Session (alpha|beta|gamma)/)[1];
+    requests.set(name, res);
+  });
+  t.after(model.close);
+  const child = startProvider({
+    env: { ...process.env, BITBAY_URL: f.origin, BITBAY_TOKEN: provider.token,
+      BITBAY_CAPABILITIES: "[]", BITBAY_PROVIDER_CONCURRENCY: "", OLLAMA_HOST: model.origin },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(() => child.kill());
+  let log = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { log += chunk; });
+  const waitFor = async predicate => {
+    for (let n = 0; n < 200 && child.exitCode === null; n++) {
+      const state = (await readState(f.storage)).state;
+      if (predicate(state)) return state;
+      await delay(80);
+    }
+    assert.fail(log + JSON.stringify((await readState(f.storage)).state.runs.map(r => [r.status, r.summary])));
+  };
+  await waitFor(() => requests.size >= 2);
+  const [cancelled, survivor] = requests.keys();
+  const visible = (await f.api("/api/state")).value.state;
+  assert.equal(visible.providers[0].concurrency, 2);
+  assert.deepEqual(new Set(visible.providers[0].sessions.map(s => s.run)), new Set([ids.get(cancelled), ids.get(survivor)]));
+  assert.equal(visible.runs.filter(r => r.status === "Queued").length, 1);
+  await f.doCommand("run.cancel", { id: ids.get(cancelled) });
+  await waitFor(() => requests.size === 3);
+  requests.delete(cancelled);
+  for (const [name, res] of requests) {
+    res.end(JSON.stringify({ done: true, response: JSON.stringify({
+      summary: name, files: [{ path: "result.txt", content: name }],
+    }) }));
+  }
+  const state = await waitFor(s => s.runs.every(r => !["Queued", "Running"].includes(r.status)));
+  assert.equal(state.runs.find(r => r.id === ids.get(cancelled)).status, "Cancelled");
+  for (const name of requests.keys()) {
+    const run = state.runs.find(r => r.id === ids.get(name));
+    assert.equal(run.status, "Review", run.summary);
+    assert.equal(run.summary, name);
+    assert.equal((await repoView(f.storage, repo, run.branch, "result.txt")).content, name);
+  }
+});
+
+test("a linked provider shares capacity across planning and Git leases and keeps old clients serial", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const harness = "Codex CLI", repo = "shared";
+  const p = await f.doCommand("provider.create", { name: "Planner", harness });
+  const cred = credentials(p.token, "rdp");
+  const claim = async concurrency => (await providerWork(f.storage, cred, "claim", { protocol: 5, concurrency })).job;
+  for (const invalid of [0, 9, -1, 1.5, "2", null])
+    await assert.rejects(() => claim(invalid), e => e.status === 400);
+  await claim();
+  await f.doCommand("repo.create", { name: repo });
+  const issue = await f.doCommand("issue.create", { title: "Capacity" });
+  const queue = () => f.doCommand("run.queue", { issue: issue.id, harness, repo });
+  const first = await queue();
+  const run = await claim();
+  assert.equal(run.id, first.id);
+  await f.doCommand("template.save", { ...starterTemplates[0], harness, providerId: p.id });
+  const root = await f.doCommand("message.post", { channel: "engineering", body: "@chief What's in progress?" });
+  const second = await queue();
+  assert.equal(await claim(), null);
+  const planner = await claim(2);
+  assert.equal(planner.id, "chief-" + root.id);
+  assert.equal(await claim(2), null);
+  assert.deepEqual((await f.api("/api/state")).value.state.providers[0].sessions,
+    [{ run: run.id }, { run: planner.id }]);
+  await assert.rejects(() => providerWork(f.storage, cred, "heartbeat", {
+    run: run.id, lease: planner.lease,
+  }), e => e.status === 409);
+  await providerWork(f.storage, cred, "finish", { run: planner.id, lease: planner.lease, answer: "{}" });
+  const next = await claim(2);
+  assert.equal(next.id, second.id);
+  assert.notEqual(next.agentToken, run.agentToken);
+  assert.notEqual(next.branch, run.branch);
+  await f.doCommand("provider.revoke", { id: p.id });
+  assert.ok((await readState(f.storage)).state.runs.every(r => r.status === "Queued" && !r.lease));
+});
+
 test("a stale run lease cannot finish a reassigned attempt or mutate main", async () => {
   const s = tenantStorage(r2Storage(bucket()), crypto.randomUUID()),
     user = { id: "owner", name: "Owner", role: "owner" };

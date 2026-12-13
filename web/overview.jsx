@@ -67,18 +67,17 @@ export function Fleet({ data, open, go }) {
       </header>
       <div class="fleet-list">
         {providers.slice(0, 4).map((p) => {
-          const run = data.runs.find(
-            (r) => r.provider === p.id && r.status === "Running",
-          );
+          const sessions = p.sessions || [];
+          const single = sessions.length === 1 ? sessions[0] : null;
           const online = p.sample || Date.now() - p.seen < 110000;
-          const status = run ? "Running" : online ? "Idle" : "Offline";
+          const status = sessions.length > 1
+            ? sessions.length + " running"
+            : single ? "Running" : online ? "Idle" : "Offline";
           return (
             <button
               class="fleet-row"
               key={p.id}
-              onClick={() =>
-                run ? open("run", run.id) : open("provider", p.id)
-              }
+              onClick={() => single?.run ? open("run", single.run) : open("provider", p.id)}
             >
               <AgentMark harness={p.harness} />
               <div class="grow">
@@ -87,7 +86,7 @@ export function Fleet({ data, open, go }) {
                   {p.harness} <span>·</span> {p.machine || "unpaired"}
                 </small>
               </div>
-              <span class={"state-label " + (run ? "mint" : "muted")}>
+              <span class={"state-label " + (sessions.length ? "mint" : "muted")}>
                 <i />
                 {status}
               </span>

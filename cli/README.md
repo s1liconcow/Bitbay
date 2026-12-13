@@ -43,6 +43,14 @@ The installer starts the bundled provider using its absolute path. If another sh
 
 `--url https://your-bitbay.example` selects a self-hosted origin. `NO_COLOR=1` disables terminal colors. `bitbay completion` generates shell completions. `q`, Esc, or Ctrl+C exits the live dashboard.
 
+## Concurrent sessions
+
+Starting with 0.2.4, one provider can run two sessions at once by default. Stop the old process and run the installer again to upgrade. Your saved login still works. To allow four sessions, start the provider with `bitbay provider start --concurrency 4`. Use `--concurrency 1` to run one at a time.
+
+Choose a limit from 1 to 8 to suit your machine and model quota. The CLI and standalone Node.js provider both read `BITBAY_PROVIDER_CONCURRENCY`. The CLI flag overrides that setting. Older providers that omit `concurrency` when claiming work keep a limit of one.
+
+Each session has its own lease, temporary directory and activity log. Git tasks also get separate review branches. Cancelling or steering one session leaves the others running. Extra work waits in the queue until capacity is available. Open **Providers** and select the machine to inspect its sessions.
+
 ## Agent tools
 
 The provider supplies `BITBAY_AGENT_TOKEN` and `BITBAY_URL` to native harnesses. These credentials expire with the active task and give access to repositories, artifacts and shared memory in that workspace. Use `bitbay tools` for the machine-readable command contract.

@@ -141,7 +141,10 @@ export function Providers({ data, open, cliPlatform, user }) {
               </Pill>
             </span>
             <h2>{p.name}</h2>
-            <p>{p.harness}</p>
+            <p>
+              {p.harness}
+              {p.concurrency && ` · ${p.sessions.length} of ${p.concurrency} ${p.concurrency === 1 ? "session" : "sessions"} running`}
+            </p>
             <small>
               <I n="monitor" size={13} />
               {p.machine || "Awaiting local connection"}

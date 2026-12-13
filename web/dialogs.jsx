@@ -9,7 +9,7 @@ import { projectRepos } from "../public/skills.js";
 import { Delivery, Session } from "./delivery.jsx";
 import { CliSetup } from "./cli-setup.jsx";
 import { GitHubConnect, GitHubSync } from "./github.jsx";
-import { agentDirectory } from "../public/team.js";
+import { agentDirectory, agentName } from "../public/team.js";
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import {
@@ -1058,6 +1058,30 @@ export function Dialog({
                 ? "Last heartbeat " + ago(provider.seen) + "."
                 : "Waiting for this machine to check in."}
         </p>
+        {(provider.concurrency || provider.sessions?.length > 0) && (
+          <section class="issue-delegates">
+            <header>
+              <h4>Running sessions</h4>
+              <small>{provider.sessions.length}{provider.concurrency && " of " + provider.concurrency}</small>
+            </header>
+            {provider.sessions.map(({ run, thread, name }) => {
+              const task = data.runs.find(r => r.id === run) || data.chiefSessions.find(r => r.id === run);
+              const label = name || task?.template?.name || (task?.role ? agentName(task.role, data) : run);
+              return (
+                <button class="delegate-link" title={task?.prompt} onClick={() => run ? open("run", run) : open("thread", thread)}>
+                  <span>{label}</span>
+                  <small>{task?.issue || (task?.channel ? "#" + task.channel : "Open thread")}</small>
+                </button>
+              );
+            })}
+            {!provider.sample && (
+              <p class="note">
+                Bitbay CLI 0.2.4 or later supports 1 to 8 sessions.
+                To run up to four, restart with <code>bitbay provider start --concurrency 4</code>.
+              </p>
+            )}
+          </section>
+        )}
         {isAdmin && provider.awaitingPairing && (
           <Button primary icon="link" onClick={() => act(() => issuePairing({ id: provider.id }))}>
             Create new setup command

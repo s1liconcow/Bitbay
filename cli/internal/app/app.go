@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -241,12 +242,19 @@ func (a *application) runs() *cobra.Command {
 func (a *application) providers() *cobra.Command {
 	g := &cobra.Command{Use: "provider", Short: "Run agents on this computer"}
 	var login, stdin bool
+	var concurrency int
 	start := &cobra.Command{Use: "start", Short: "Start the built-in provider with Git and your model harness", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if a.json {
 			return errors.New("provider start is a long-running worker; use runs list --json for status")
 		}
 		if stdin && !login {
 			return errors.New("--token-stdin requires --login")
+		}
+		if raw := os.Getenv("BITBAY_PROVIDER_CONCURRENCY"); raw != "" && !c.Flags().Changed("concurrency") {
+			concurrency, _ = strconv.Atoi(raw)
+		}
+		if concurrency < 1 || concurrency > 8 {
+			return errors.New("--concurrency or BITBAY_PROVIDER_CONCURRENCY must be an integer from 1 to 8")
 		}
 		var cl *client
 		var err error
@@ -265,8 +273,9 @@ func (a *application) providers() *cobra.Command {
 		if !strings.HasPrefix(cl.Token, "rdp.") {
 			return errors.New("provider start needs a provider token")
 		}
-		return provider.Run(c.Context(), cl.HTTP, cl.URL, cl.Token, c.OutOrStdout(), c.ErrOrStderr())
+		return provider.Run(c.Context(), cl.HTTP, cl.URL, cl.Token, concurrency, c.OutOrStdout(), c.ErrOrStderr())
 	}}
+	start.Flags().IntVar(&concurrency, "concurrency", 2, "Maximum simultaneous sessions (1 to 8, overrides BITBAY_PROVIDER_CONCURRENCY)")
 	start.Flags().BoolVar(&login, "login", false, "Sign in first or reuse the saved provider for this origin")
 	start.Flags().BoolVar(&stdin, "token-stdin", false, "Read a setup code or provider token from stdin")
 	g.AddCommand(start, &cobra.Command{

@@ -44,6 +44,10 @@ if (
   !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)
 )
   throw Error("Use HTTPS or loopback.");
+const concurrency = Number(process.env.BITBAY_PROVIDER_CONCURRENCY || 2);
+if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)
+  throw Error("BITBAY_PROVIDER_CONCURRENCY must be an integer from 1 to 8.");
+const shutdown = new AbortController();
 let token = process.env.BITBAY_TOKEN || process.env.RELAYDECK_TOKEN;
 if (!token) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -73,7 +77,7 @@ async function api(action, body) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(20000)]),
   });
   const value = await res.json();
   if (!res.ok)
@@ -787,13 +791,12 @@ function adapterPath(role) {
         process.env.RELAYDECK_IMPACT_COMMAND;
   return executable && path.isAbsolute(executable) ? executable : null;
 }
-async function work(job) {
+async function work(job, ctrl) {
   // macOS /var and Windows temp aliases can resolve to a different spelling.
   // Compare canonical paths so an ordinary temp checkout is not mistaken for
   // an artifact symlink escape.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "bitbay-"))),
     cwd = path.join(root, "repo"),
-    ctrl = new AbortController(),
     lease = { run: job.id, lease: job.lease };
   const known = new Map((job.steers || []).map((s) => [s.id, s])),
     applied = new Set();
@@ -916,7 +919,7 @@ async function work(job) {
         if (live && tick % 5 === 0) await checkpoint();
       } catch (e) {
         if (!live || ctrl.signal.aborted) return;
-        if (e.status === 401 || e.status === 409) {
+        if ([401, 403, 409].includes(e.status)) {
           ctrl.abort();
           turn?.abort();
           return;
@@ -956,8 +959,8 @@ async function work(job) {
           applied: [...applied],
         });
       } catch (e) {
-        if ([401, 403, 409].includes(e.status) || n >= 3) throw e;
-        await pause(1500 * (n + 1));
+        if (ctrl.signal.aborted || [401, 403, 409].includes(e.status) || n >= 3) throw e;
+        await pause(1500 * (n + 1), null, { signal: ctrl.signal });
       }
     }
   }
@@ -1208,19 +1211,27 @@ async function work(job) {
     await rm(root, { recursive: true, force: true });
   }
 }
-let connected = false;
+let connected = false, wakePoller;
+const sessions = new Map();
+function stop() {
+  shutdown.abort();
+  for (const ctrl of sessions.keys()) ctrl.abort();
+  wakePoller?.();
+}
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, stop);
 console.log("Connecting provider to " + origin + "…");
-while (true) {
+while (!shutdown.signal.aborted) {
   try {
     const { job, harness } = await api("claim", {
       machine: os.hostname(),
       protocol: 5,
+      concurrency,
       models,
       mcpServers: Object.keys(localMcp),
       deployCapable: !!(adapterPath("deploy") && adapterPath("monitor")),
     });
     if (!connected) {
-      console.log("Provider connected. Leave this terminal open to accept work.");
+      console.log(`Provider connected (session limit ${concurrency}). Leave this terminal open to accept work.`);
       connected = true;
     }
     if (!reported && harness && Date.now() >= nextDiscovery) {
@@ -1230,11 +1241,35 @@ while (true) {
         nextDiscovery = Date.now() + 30000;
       });
     }
-    if (job) await work(job);
-    else await pause(5000);
+    if (job) {
+      const ctrl = new AbortController();
+      const task = work(job, ctrl)
+        .catch(e => {
+          if (!shutdown.signal.aborted) console.error(redactLocal(e.message));
+        })
+        .finally(() => {
+          sessions.delete(ctrl);
+          wakePoller?.();
+        });
+      sessions.set(ctrl, task);
+      if (sessions.size < concurrency) continue;
+    }
+    // Only one poller waits for capacity, regardless of the session limit.
+    const ready = Promise.withResolvers();
+    wakePoller = ready.resolve;
+    const timer = !job && setTimeout(wakePoller, 5000);
+    await ready.promise;
+    clearTimeout(timer);
+    wakePoller = undefined;
   } catch (e) {
+    if (shutdown.signal.aborted) break;
     console.error(e.message);
-    if (e.status === 401 || e.status === 403) process.exit(1);
-    await pause(7000);
+    if (e.status === 401 || e.status === 403) {
+      process.exitCode = 1;
+      stop();
+      break;
+    }
+    await pause(7000, null, { signal: shutdown.signal }).catch(() => {});
   }
 }
+await Promise.all(sessions.values());

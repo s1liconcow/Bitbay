@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "bitbay-provider-leases",
+  "adapter": ["node", "test/verify-providers.mjs"],
+  "identity_files": [
+    "test/verify-providers.mjs", "server/operations.js", "server/state.js", "server/seed.js",
+    "server/auth-store.js", "server/templates.js", "server/legacy-templates.js", "server/skill-library.js",
+    "server/domain.js", "server/requirements.js", "server/memory-index.js", "server/memory.js",
+    "server/activity.js", "public/templates.js", "public/usage.js", "package-lock.json"
+  ],
+  "contract_files": ["test/verify-providers.mjs"],
+  "required_properties": ["provider.reply", "provider.capacity", "provider.isolation"],
+  "required_witnesses": ["racing-claims", "overlap", "expired-rejected", "reclaimed"],
+  "boundary": {
+    "controlled": ["Three queued runs, one provider with two slots, concurrent claims, conditional in-memory writes, virtual time, heartbeat and finish order"],
+    "uncontrolled": ["Real network and storage scheduling, provider processes, planning turns and Git operations. Random secrets and event IDs are excluded from observations."]
+  }
+}

@@ -47,7 +47,7 @@ import { recall, memoryGuidance } from "./memory.js";
 import { activeSeat, randomToken, tokenHash, readAuth } from "./auth-store.js";
 import { recordProviderUsage } from "../public/usage.js";
 import { hasRole } from "../public/permissions.js";
-import { event, transact, readState } from "./state.js";
+import { activeLease, event, providerSessions, transact, readState } from "./state.js";
 import { ensureRepo, editFile } from "./git.js";
 import { saveBranding } from "./branding.js";
 import { projectRepos } from "../public/skills.js";
@@ -78,8 +78,7 @@ export function createRepository(s, value, description, created, refs = {}) {
   resumeWaiting(s, name);
   return name;
 }
-export const activeLease = (run, at = Date.now()) =>
-  run.status === "Running" && run.expires > at;
+export { activeLease };
 export async function command(
   storage,
   user,
@@ -697,8 +696,7 @@ function plannerWork(w, provider, action, b, proof, now, target = w) {
 }
 export async function providerWork(storage, cred, action, b) {
   let registeredHarness;
-  const token = randomToken(),
-    now = Date.now();
+  const token = randomToken();
   if (action === "pair") {
     // Consume the setup code and mint a different, durable credential in one
     // conditional write. A concurrent redemption must see the consumed code.
@@ -731,6 +729,7 @@ export async function providerWork(storage, cred, action, b) {
     if (pending) await ensureRepo(storage, pending.repo);
   }
   const { result, state } = await transact(storage, null, (s) => {
+    const now = Date.now();
     const provider = s.providers.find(
       (p) => p.id === cred.id && p.hash === cred.hash,
     );
@@ -740,21 +739,22 @@ export async function providerWork(storage, cred, action, b) {
       registeredHarness = provider.harness;
       const previousCatalog = JSON.stringify(provider.catalog);
       const previousProtocol = provider.protocol;
+      const previousConcurrency = provider.concurrency;
+      // Clients predating concurrent sessions advertise no limit.
+      const concurrency = b.concurrency === undefined ? 1 : b.concurrency;
+      check(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 8,
+        "Provider concurrency must be an integer from 1 to 8.");
+      provider.concurrency = concurrency;
       provider.protocol = Number(b.protocol) || 1;
       if (provider.protocol >= 4)
         provider.catalog = providerCatalog(b, provider.harness);
       else delete provider.catalog;
       provider.deployCapable = !!b.deployCapable;
       provider.machine = String(b.machine || "local").slice(0, 80);
-      const busy =
-        s.runs.some((r) => r.provider === provider.id && activeLease(r)) ||
-        s.work?.some(
-          (w) =>
-            w.planner?.provider === provider.id &&
-            w.planner.expires > now &&
-            w.notBefore > now,
-        );
-      if (!busy && provider.protocol >= 5) {
+      // Count and assign within the same conditional write, including retries
+      // from simultaneous claims using the same provider credential.
+      const full = providerSessions(s, provider, now).length >= concurrency;
+      if (!full && provider.protocol >= 5) {
         const pending = s.work?.find(
           (w) =>
             w.status === "queued" &&
@@ -787,7 +787,7 @@ export async function providerWork(storage, cred, action, b) {
           return result;
         }
       }
-      const job = busy
+      const job = full
         ? null
         : s.runs
             .filter(
@@ -801,11 +801,12 @@ export async function providerWork(storage, cred, action, b) {
                 r.harness === provider.harness &&
                 !r.sample &&
                 (r.status === "Queued" ||
-                  (r.status === "Running" && !activeLease(r))),
+                  (r.status === "Running" && !activeLease(r, now))),
             )
             .sort((a, b) => a.created - b.created)[0];
       if (!job) {
         const changed =
+          previousConcurrency !== concurrency ||
           previousProtocol !== provider.protocol ||
           previousCatalog !== JSON.stringify(provider.catalog);
         if (!changed && now - (provider.lastSaved || 0) < 30000)

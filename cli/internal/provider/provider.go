@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,7 @@ type worker struct {
 	http                       *http.Client
 	origin, token, tenant, cli string
 	out                        io.Writer
+	logMu                      sync.Mutex
 	servers                    map[string]json.RawMessage
 	secrets                    []string
 	check, ship, impact        string
@@ -131,8 +133,15 @@ func (w *worker) redact(s string) string {
 	return credentialPattern.ReplaceAllString(s, "[credential]")
 }
 
+// The CLI may use one shared writer for both output streams.
+func (w *worker) log(dst io.Writer, args ...any) {
+	w.logMu.Lock()
+	defer w.logMu.Unlock()
+	fmt.Fprintln(dst, args...)
+}
+
 // Run polls a validated workspace origin using the CLI's non-redirecting client.
-func Run(ctx context.Context, client *http.Client, origin, token string, out, stderr io.Writer) error {
+func Run(ctx context.Context, client *http.Client, origin, token string, concurrency int, out, stderr io.Writer) error {
 	match := tokenPattern.FindStringSubmatch(token)
 	if match == nil {
 		return errors.New("invalid provider token")
@@ -155,16 +164,22 @@ func Run(ctx context.Context, client *http.Client, origin, token string, out, st
 	aliases := slices.AppendSeq([]string{}, maps.Keys(w.servers))
 	slices.Sort(aliases)
 	claim := payload{
-		"machine": machine, "protocol": 5, "mcpServers": aliases,
+		"machine": machine, "protocol": 5, "mcpServers": aliases, "concurrency": concurrency,
 		"deployCapable": filepath.IsAbs(w.ship) && filepath.IsAbs(w.impact),
 	}
 	fmt.Fprintf(out, "Connecting provider to %s…\n", origin)
 	connected := false
 	var nextDiscovery time.Time
 	var pending chan catalog
+	var sessions sync.WaitGroup
+	// A single poller owns discovery and claims. A buffered completion per
+	// slot lets every session clean up even when the poller is shutting down.
+	completed := make(chan error, concurrency)
+	running := 0
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
 		cancel()
+		sessions.Wait()
 		if pending != nil {
 			<-pending // Wait for a running catalog probe to release its process.
 		}
@@ -183,7 +198,7 @@ func Run(ctx context.Context, client *http.Client, origin, token string, out, st
 		r, err := w.api(ctx, "claim", claim)
 		if err == nil {
 			if !connected {
-				fmt.Fprintln(out, "Provider connected. Leave this terminal open to accept work.")
+				fmt.Fprintf(out, "Provider connected (session limit %d). Leave this terminal open to accept work.\n", concurrency)
 				connected = true
 			}
 			// Discovery may involve a slow harness. Never hold up an assigned lease.
@@ -192,17 +207,32 @@ func Run(ctx context.Context, client *http.Client, origin, token string, out, st
 				pending = make(chan catalog, 1)
 				go func(ch chan catalog) { ch <- discover(ctx, r.Harness) }(pending)
 			}
-			if r.Job == nil {
-				_ = pause(ctx, 5*time.Second)
+			var retry <-chan time.Time
+			if r.Job != nil {
+				running++
+				sessions.Go(func() { completed <- w.work(ctx, r.Job) })
+				if running < concurrency {
+					continue
+				}
 			} else {
-				err = w.work(ctx, r.Job)
+				retry = time.After(5 * time.Second)
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-retry:
+			case workErr := <-completed:
+				running--
+				if workErr != nil && ctx.Err() == nil {
+					w.log(stderr, w.redact(workErr.Error()))
+				}
 			}
 		}
 		if err != nil && ctx.Err() == nil {
 			if status(err) == 401 || status(err) == 403 {
 				return errors.New(w.redact(err.Error()))
 			}
-			fmt.Fprintln(stderr, w.redact(err.Error()))
+			w.log(stderr, w.redact(err.Error()))
 			_ = pause(ctx, 7*time.Second)
 		}
 	}
