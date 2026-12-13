@@ -54,7 +54,7 @@ export async function principal(ctx, storage, job, s) {
     };
   }
   const auth = (await readAuth(ctx))?.state;
-  check(auth, "Workspace membership is unavailable.", 403);
+  check(auth && !auth.closedWorkspaces?.[storage.workspaceId], "Workspace membership is unavailable.", 403);
   let id = job.principal.id;
   if (job.principal.slackUser) {
     const c = byId(

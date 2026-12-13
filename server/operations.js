@@ -41,7 +41,7 @@ import {
   laneFor,
 } from "../public/workflow.js";
 import { recall, memoryGuidance } from "./memory.js";
-import { randomToken, tokenHash, readAuth } from "./auth-store.js";
+import { activeSeat, randomToken, tokenHash, readAuth } from "./auth-store.js";
 import { recordProviderUsage } from "../public/usage.js";
 import { hasRole } from "../public/permissions.js";
 import { event, transact, readState } from "./state.js";
@@ -1072,7 +1072,7 @@ export async function authorizeGit(storage, repo, token, context) {
       (m) =>
         m.workspaceId === storage.workspaceId &&
         m.id === key.member &&
-        !m.removed,
+        activeSeat(a.state, m),
     );
     check(hasRole(seat, "viewer"), "Repository access was removed.", 403);
     write = write && hasRole(seat, "operator");

@@ -1,4 +1,5 @@
 import { hasRole } from "../public/permissions.js";
+import { workspaceClosed } from "./auth-store.js";
 import { Problem, check, choice, field } from "./domain.js";
 import { bodyOf, jsonResponse, mutationOrigin } from "./http.js";
 import { activeMailbox, mailboxFor, mailRoutes, receiveMessage, sendMessage } from "./mail.js";
@@ -9,8 +10,10 @@ export async function incomingEmail(message, env) {
   // Use the routed SMTP recipient only. To/Cc and reply headers are untrusted.
   const workspaceId = mailRoutes(env).get(message.to.toLowerCase());
   const mailbox = workspaceId && mailboxFor(env, workspaceId);
-  if (!mailbox) return message.setReject("Mailbox unavailable.");
-  const storage = tenantStorage(appStorage(env), workspaceId);
+  const root = appStorage(env);
+  if (!mailbox || await workspaceClosed(root, workspaceId))
+    return message.setReject("Mailbox unavailable.");
+  const storage = tenantStorage(root, workspaceId);
   const { state } = await readState(storage);
   if (!activeMailbox(state, mailbox)) return message.setReject("Mailbox unavailable.");
   try {

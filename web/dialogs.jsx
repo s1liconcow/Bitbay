@@ -10,7 +10,7 @@ import { CliSetup } from "./cli-setup.jsx";
 import { GitHubConnect, GitHubSync } from "./github.jsx";
 import { agentDirectory } from "../public/team.js";
 import { h } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import {
   I,
   Button,
@@ -55,7 +55,6 @@ const names = {
   rename: "Name your workspace",
   search: "Command palette",
   account: "Workspace access",
-  newWorkspace: "Create workspace",
   members: "Workspace members",
 };
 function SlackSetup() {
@@ -106,46 +105,6 @@ function Access({ why }) {
           Sign in
         </a>
       </div>
-    </div>
-  );
-}
-function WorkspaceList({ api, user, go, open, accessApi }) {
-  const [items, S] = useState(null),
-    [error, E] = useState("");
-  useEffect(() => {
-    if (!user.demo)
-      api("/api/workspaces")
-        .then((x) => S(x.workspaces))
-        .catch((e) => E(e.message));
-  }, []);
-  if (user.demo) return <Access />;
-  return (
-    <div class="dialog-body">
-      <div class="list">
-        {(items || []).map((w) => (
-          <button
-            onClick={async () => {
-              try {
-                await accessApi("/api/workspaces/select", { id: w.id });
-                location.assign("/?workspace=" + w.id);
-              } catch (e) {
-                E(e.message);
-              }
-            }}
-          >
-            <I n="boxes" />
-            <span>{w.name || "Untitled workspace"}</span>
-            <Pill>{w.role}</Pill>
-            {w.id === user.workspaceId && <I n="check" />}
-          </button>
-        ))}
-      </div>
-      <div class="actions">
-        <Button icon="plus" onClick={() => open("newWorkspace")}>
-          Create workspace
-        </Button>
-      </div>
-      {error && <p class="form-error">{error}</p>}
     </div>
   );
 }
@@ -331,7 +290,6 @@ export function Dialog({
   user,
   api,
   mutate,
-  accessApi,
   notify,
 }) {
   const [token, K] = useState(""),
@@ -750,39 +708,22 @@ export function Dialog({
     }
   }
   if (m.kind === "search") body = <Search {...{ data, go, open }} />;
-  if (m.kind === "workspaces")
-    body = <WorkspaceList {...{ api, user, go, open, accessApi }} />;
+  if (m.kind === "workspaces") body = <Access />;
   if (m.kind === "members" || m.kind === "account")
     body = (
       <Access why="Sign in to manage members, invitations and passkeys for your team." />
     );
-  if (m.kind === "rename" || m.kind === "newWorkspace")
+  if (m.kind === "rename")
     body = (
       <Form
-        label={m.kind === "rename" ? "Save workspace" : "Create workspace"}
-        submit={async (b) => {
-          if (m.kind === "newWorkspace") {
-            const w = await accessApi("/api/workspaces", {
-              operationId: crypto.randomUUID(),
-            });
-            await accessApi(
-              "/api/command",
-              {
-                type: "workspace.rename",
-                name: b.name,
-                requestId: crypto.randomUUID(),
-              },
-              w.workspaceId,
-            );
-            location.assign("/?workspace=" + w.workspaceId);
-          } else await finish("workspace.rename", b, "Workspace named.");
-        }}
+        label="Save workspace"
+        submit={(b) => finish("workspace.rename", b, "Workspace named.")}
       >
         <Field label="Workspace name">
           <input
             data-focus
             name="name"
-            defaultValue={m.kind === "rename" ? data.workspace : ""}
+            defaultValue={data.workspace}
             required
             maxLength={60}
             placeholder="Engineering team"

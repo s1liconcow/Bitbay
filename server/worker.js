@@ -16,7 +16,7 @@ import { uploadFile, downloadFile } from "./files.js";
 import { Buffer } from "node:buffer";
 import { isAuthPath, handleAuth } from "./auth.js";
 import { isAccessPath, handleAccess } from "./access.js";
-import { identify, randomToken, tokenHash } from "./auth-store.js";
+import { identify, randomToken, tokenHash, workspaceClosed } from "./auth-store.js";
 import { appStorage, tenantStorage, validTenant } from "./tenants.js";
 import { Problem, check, field } from "./domain.js";
 import { bodyOf, jsonResponse, mutationOrigin } from "./http.js";
@@ -107,7 +107,15 @@ async function main(request, env, execution) {
         })),
   };
   if (isAuthPath(p)) return handleAuth(ctx, p);
-  if (isAccessPath(p)) return handleAccess(ctx, p);
+  if (isAccessPath(p)) {
+    ctx.changed = (id) => env.LIVE?.getByName(id).changed();
+    return handleAccess(ctx, p);
+  }
+  async function serviceTenant(id) {
+    const tenant = tenantStorage(storage, id);
+    check(!(await workspaceClosed(storage, id)), "Workspace unavailable.", 403);
+    return tenant;
+  }
   if (p.startsWith("/hooks/")) {
     const hook =
       /^\/hooks\/(slack|linear)\/([a-z0-9-]+)\/([a-f0-9-]{36})$/.exec(p);
@@ -116,7 +124,7 @@ async function main(request, env, execution) {
       "Integration not found.",
       404,
     );
-    const tenant = tenantStorage(storage, hook[2]);
+    const tenant = await serviceTenant(hook[2]);
     const response = await receiveIntegration(ctx, tenant, hook[3], hook[1]);
     const after = async () => {
       await wake(env, tenant, execution);
@@ -137,7 +145,7 @@ async function main(request, env, execution) {
       });
     const token =
         Buffer.from(header.slice(6), "base64").toString().split(":")[1] || "",
-      tenant = tenantStorage(storage, m[1]);
+      tenant = await serviceTenant(m[1]);
     return transport(
       request,
       tenant,
@@ -148,7 +156,7 @@ async function main(request, env, execution) {
   }
   if (p === "/api/cli" || p === "/api/cli/artifact") {
     const cred = cliCredential((request.headers.get("Authorization") || "").replace(/^Bearer /, ""));
-    const tenant = tenantStorage(storage, cred.tenant);
+    const tenant = await serviceTenant(cred.tenant);
     const response = await handleCli(request, tenant, ctx, cred);
     if (request.method === "POST") {
       const update = async () => { await wake(env, tenant, execution); await signal(env, tenant); };
@@ -163,7 +171,7 @@ async function main(request, env, execution) {
       (request.headers.get("Authorization") || "").replace(/^Bearer /, ""),
       action === "pair" ? "rdc" : "rdp",
     );
-    const tenant = tenantStorage(storage, c.tenant);
+    const tenant = await serviceTenant(c.tenant);
     if (action === "release-archive") {
       const { state } = await readState(tenant);
       const r = verifyProviderSession(
@@ -202,6 +210,10 @@ async function main(request, env, execution) {
   if (p.startsWith("/api/")) {
     const user = await identify(ctx);
     check(user || !ctx.workspaceId, "Sign in to this workspace.", 401);
+    if (user && !user.workspaceId) {
+      check(p === "/api/state" && request.method === "GET", "Choose a workspace first.", 403);
+      return jsonResponse({ user, state: null, live: false });
+    }
     const current = user
       ? { user, storage: tenantStorage(storage, user.workspaceId) }
       : demoContext(ctx);
@@ -432,6 +444,8 @@ async function main(request, env, execution) {
     pageUser = await identify(ctx);
     if (pageUser && ["/login", "/signup"].includes(p))
       return Response.redirect(origin + workspacePath("/app", pageUser.workspaceId), 302);
+    if (pageUser && !pageUser.workspaceId && p === "/settings/access")
+      return Response.redirect(origin + "/app", 302);
     if (!pageUser && ["/account", "/settings/access"].includes(p))
       return Response.redirect(origin + workspacePath("/login", ctx.workspaceId), 302);
     page = "/identity.html";
@@ -485,9 +499,9 @@ async function main(request, env, execution) {
         }
       }
       let tenant;
-      if (pageUser && p !== "/accept-invite") {
+      if (pageUser?.workspaceId && p !== "/accept-invite") {
         tenant = tenantStorage(storage, pageUser.workspaceId);
-      } else if (page === "/index.html" && !ctx.workspaceId) {
+      } else if (!pageUser && page === "/index.html" && !ctx.workspaceId) {
         const demo = demoContext(ctx);
         if (!demo.cookie) tenant = demo.storage;
       }

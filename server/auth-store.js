@@ -152,6 +152,17 @@ export function authResponse(value, status = 200, set = {}) {
   return jsonResponse(value, status, headers);
 }
 
+// Archive status lives in the same conditional write as membership and invites.
+// Closed workspaces can also receive requests without a browser session.
+export async function workspaceClosed(storage, workspaceId) {
+  if (workspaceId.startsWith("demo-")) return false;
+  return !!(await readAuth({ storage }))?.state.closedWorkspaces?.[workspaceId];
+}
+
+export function activeSeat(state, seat) {
+  return !seat.removed && !state.closedWorkspaces?.[seat.workspaceId];
+}
+
 export function sessionMember(state, context, at = Date.now()) {
   const hash = cookieHash(context, "session");
   if (!hash || !state) return null;
@@ -163,9 +174,11 @@ export function sessionMember(state, context, at = Date.now()) {
     session && state.members.find((entry) => entry.id === session.memberId);
   if (!account) return null;
   const seats = state.memberships.filter(
-    (seat) => seat.accountId === account.id && !seat.removed,
+    (seat) => seat.accountId === account.id && activeSeat(state, seat),
   );
-  if (!seats.length) return null;
+  // A signed-in account can create or restore a workspace even with no active seats.
+  if (!seats.length && context.workspaceId == null)
+    return { account, session, workspaceId: null, member: null };
   const seat =
     context.workspaceId != null
       ? seats.find((entry) => entry.workspaceId === context.workspaceId)
@@ -186,20 +199,27 @@ export function sessionMember(state, context, at = Date.now()) {
   };
 }
 
+export function requireAccount(state, context, at, recent = false) {
+  const identity = sessionMember(state, context, at);
+  if (!identity) throw new Problem("Sign in to Bitbay.", 401);
+  if (recent && identity.session.created <= at - 10 * minute)
+    throw new Problem("Sign out and sign in again to manage passkeys.", 403);
+  return identity;
+}
+
 export function requireMember(
   state,
   context,
   at,
   role = "viewer",
-  recent = false,
 ) {
   let identity;
-  if (context.actingSeat && !recent) {
+  if (context.actingSeat) {
     const seat = state?.memberships.find(
       (x) =>
         x.workspaceId === context.workspaceId &&
         x.id === context.actingSeat &&
-        !x.removed,
+        activeSeat(state, x),
     );
     const account = seat && state.members.find((x) => x.id === seat.accountId);
     if (account)
@@ -219,8 +239,6 @@ export function requireMember(
   if (!identity) throw new Problem("Sign in to Bitbay.", 401);
   if (!hasRole(identity.member, role))
     throw new Problem("Your workspace role cannot perform this action.", 403);
-  if (recent && identity.session.created <= at - 10 * minute)
-    throw new Problem("Sign out and sign in again to manage passkeys.", 403);
   return identity;
 }
 
@@ -228,7 +246,7 @@ export async function identify(context) {
   if (!cookieHash(context, "session")) return null;
   const identity = sessionMember((await readAuth(context))?.state, context);
   if (!identity) return null;
-  const { id, name, role } = identity.member;
+  const { id, name, role } = identity.member ?? identity.account;
   return {
     id,
     name,

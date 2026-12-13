@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "bitbay-workspaces",
+  "adapter": ["node", "test/verify-workspaces.mjs"],
+  "identity_files": ["test/verify-workspaces.mjs", "server/access.js", "server/auth-store.js", "server/tenants.js", "server/state.js", "server/domain.js", "server/http.js", "server/seed.js", "public/permissions.js", "package-lock.json"],
+  "contract_files": ["test/verify-workspaces.mjs"],
+  "required_properties": ["workspace.transition", "workspace.visibility", "workspace.isolation"],
+  "required_witnesses": ["archive", "restore", "delete", "denied", "conflict"],
+  "boundary": {
+    "controlled": ["Owner and admin sessions, each owning a second workspace", "Lifecycle actions, confirmation, retries and one conditional write conflict", "In-memory auth storage and clock"],
+    "uncontrolled": ["Real R2 concurrency and durability", "External services, live connections and browser behavior"]
+  }
+}

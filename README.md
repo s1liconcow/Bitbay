@@ -15,6 +15,12 @@ Use **Sign up** for a private workspace with verified email, passkeys, invitatio
 
 When the chief creates an issue, it uses the board's label list. If the model suggests an unsupported label, the chief leaves the issue unlabeled and mentions the omission in the thread. Direct issue submissions and edits still enforce the board's label list.
 
+### Archive, restore or delete a workspace
+
+Open the workspace switcher in the sidebar. Owners can choose **Archive**, type the workspace name and confirm. Members lose access, pending invitations expire and Bitbay stops accepting new work for that workspace. Work already in progress may finish. If you archive your last workspace, you can still sign in to create or restore one.
+
+Under **Archived**, owners can **Restore** the workspace with its members and contents, or choose **Delete** and type the name again to confirm. Restoring can resume integrations and queued work. Deletion permanently removes access in Bitbay. It does not purge stored files or backups. Published sites stay online after either action.
+
 ### Recover an earlier label failure
 
 If the chief created a repository and then stopped with “Choose a valid label.”, check **Agent runs** and the issue board for a later attempt first. A Cloudflare operator can resume the saved issue step by sending a JSON message to the deployment's private work queue. Use the original workspace ID, chief job key, repository ID and the failed job's exact `completed` timestamp in milliseconds.

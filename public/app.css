@@ -1842,6 +1842,68 @@ select option {
 .list > button .pill {
   margin-left: auto;
 }
+.workspace-home {
+  min-height: 100dvh;
+  padding: 16px;
+  display: grid;
+  place-items: center;
+}
+.workspace-row,
+.workspace-choice {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 12px;
+}
+.workspace-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.workspace-choice {
+  min-width: 0;
+  min-height: 34px;
+  flex: 1;
+  padding: 0;
+}
+.workspace-choice svg {
+  flex: none;
+  color: var(--muted);
+}
+.workspace-choice[aria-current] svg,
+button.workspace-choice:hover {
+  color: var(--mint);
+}
+.workspace-choice span:first-of-type {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.workspace-warning {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.workspace-warning strong {
+  white-space: pre-wrap;
+  font-size: 16px;
+}
+.modal .workspace-list .workspace-delete.btn,
+.workspace-list .form-error {
+  color: var(--rose-ink, #ffab9d);
+}
+.modal .form:has([data-action="delete"]) .btn.primary {
+  background: #ac3028;
+  border-color: #ac3028;
+  color: white;
+}
+@media (max-width: 480px) {
+  .workspace-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .workspace-choice {
+    flex: 1 0 100%;
+  }
+}
 .note,
 .access-box p,
 .dialog-body > p {

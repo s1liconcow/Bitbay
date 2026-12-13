@@ -2,9 +2,10 @@ import { Problem } from "./domain.js";
 import { bodyOf, mutationOrigin } from "./http.js";
 import { brandIdentity } from "../public/branding.js";
 import { readState } from "./state.js";
-import { originalWorkspace, tenantStorage } from "./tenants.js";
+import { originalWorkspace, tenantStorage, validTenant } from "./tenants.js";
 import { hasRole, roles } from "../public/permissions.js";
 import {
+  activeSeat,
   auditAccess,
   authResponse,
   day,
@@ -16,6 +17,7 @@ import {
   memberName,
   randomToken,
   readAuth,
+  requireAccount,
   requireMember,
   tokenHash,
   useBudget,
@@ -293,7 +295,112 @@ async function changeAccess(context, path, body) {
   return authResponse(result, 200, result.signedOut ? { session: null } : {});
 }
 
+async function workspaceList(context) {
+  const state = (await readAuth(context))?.state;
+  const { account } = requireAccount(state, context, Date.now());
+  const seats = state.memberships.filter(
+    (seat) => seat.accountId === account.id && !seat.removed,
+  );
+  const active = seats.filter((seat) => activeSeat(state, seat));
+  const workspaces = await Promise.all(
+    active.map(async ({ workspaceId, role }) => {
+      const { state: board } = await readState(
+        tenantStorage(context.storage, workspaceId),
+      );
+      return { id: workspaceId, name: board.workspace, role };
+    }),
+  );
+  const archived = [];
+  for (const { workspaceId: id, role } of seats) {
+    const closed = state.closedWorkspaces?.[id];
+    if (role === "owner" && closed?.archivedAt)
+      archived.push({ id, name: closed.name, archivedAt: closed.archivedAt });
+  }
+  return authResponse({ workspaces, archived });
+}
+
+function moveSessions(state, id) {
+  const fallback = new Map();
+  for (const seat of state.memberships)
+    if (activeSeat(state, seat) && !fallback.has(seat.accountId))
+      fallback.set(seat.accountId, seat.workspaceId);
+  for (const account of state.members)
+    if (account.lastWorkspaceId === id)
+      account.lastWorkspaceId = fallback.get(account.id);
+  for (const session of state.sessions)
+    if (session.workspaceId === id)
+      session.workspaceId = fallback.get(session.memberId);
+}
+
+async function manageWorkspace(context, action, body) {
+  const { id, confirmation } = body;
+  if (
+    !validTenant(id) || id.startsWith("demo-") ||
+    (context.workspaceId != null && context.workspaceId !== id)
+  )
+    throw new Problem("Choose the workspace you want to manage.");
+  // Address the target explicitly, even when the owner has no active board.
+  const unscoped = { ...context, workspaceId: null };
+  function owner(state, at) {
+    const identity = requireAccount(state, unscoped, at);
+    const seat = seatsFor(state, id).find(
+      (s) => s.accountId === identity.account.id && !s.removed,
+    );
+    if (seat?.role !== "owner")
+      throw new Problem("Only workspace owners can do this.", 403);
+    return identity;
+  }
+  let name;
+  if (action === "archive") {
+    requireMember((await readAuth(context))?.state, { ...context, workspaceId: id }, Date.now(), "owner");
+    const board = await readState(tenantStorage(context.storage, id));
+    name = board.state.workspace;
+  }
+  const result = await editAuth(context, (state, at) => {
+    const { account, session } = owner(state, at);
+    const closed = (state.closedWorkspaces ??= {});
+    const archive = closed[id];
+    const currentArchive = archive?.archivedAt && archive.archivedAt === body.archivedAt;
+    if (action === "archive" ? archive : !currentArchive)
+      throw new Problem("This workspace changed. Reopen Workspaces and try again.", 409);
+    const label = (archive?.name ?? name) || "Untitled workspace";
+    if (action !== "restore" && confirmation !== label)
+      throw new Problem("Enter the exact workspace name to confirm.");
+    if (action === "archive") {
+      closed[id] = { name, archivedAt: at };
+      for (const invite of invitesFor(state, id)) revokeInvite(state, invite);
+      moveSessions(state, id);
+      auditAccess(state, at, "Archived workspace", account.email, label, id);
+    } else if (action === "restore") {
+      delete closed[id];
+      account.lastWorkspaceId = session.workspaceId = id;
+      auditAccess(state, at, "Restored workspace", account.email, label, id);
+    } else {
+      // A permanent tombstone also blocks old credentials and queued work.
+      // Tenant blobs and backups have their own retention policies.
+      closed[id] = { deletedAt: at };
+      for (const seat of seatsFor(state, id)) seat.removed ||= at;
+      auditAccess(state, at, "Deleted workspace", account.email, label, id);
+    }
+    return { workspaceId: requireAccount(state, unscoped, at).workspaceId };
+  });
+  if (action === "archive") {
+    try {
+      await context.changed?.(id);
+    } catch {
+      // The archive is committed. Open tabs also poll for access changes.
+    }
+  }
+  return authResponse(result);
+}
+
+const workspaceActions = new Map([
+  ["/api/workspaces/archive", "archive"],
+  ["/api/workspaces/restore", "restore"],
+  ["/api/workspaces/delete", "delete"],
+]);
 const accessPaths = new Set([
+  ...workspaceActions.keys(),
   "/api/workspaces",
   "/api/workspaces/select",
   "/api/workspace/tour",
@@ -313,36 +420,24 @@ export async function handleAccess(context, path) {
   const { request } = context;
   if (request.method === "GET" && path === "/api/workspace/access")
     return accessView(context);
-  if (request.method === "GET" && path === "/api/workspaces") {
-    const state = (await readAuth(context))?.state;
-    const { account } = requireMember(state, context, Date.now());
-    const seats = state.memberships.filter(
-      (seat) => seat.accountId === account.id && !seat.removed,
-    );
-    const workspaces = await Promise.all(
-      seats.map(async ({ workspaceId, role }) => {
-        const { state: board } = await readState(
-          tenantStorage(context.storage, workspaceId),
-        );
-        return { id: workspaceId, name: board.workspace, role };
-      }),
-    );
-    return authResponse({ workspaces });
-  }
+  if (request.method === "GET" && path === "/api/workspaces")
+    return workspaceList(context);
   if (request.method !== "POST" || path === "/api/workspace/access")
     throw new Problem("Method not allowed.", 405);
   mutationOrigin(request, context.origin);
   const body = await bodyOf(request, 8192);
+  if (workspaceActions.has(path))
+    return manageWorkspace(context, workspaceActions.get(path), body);
   if (path === "/api/workspaces" || path === "/api/workspaces/select") {
     const result = await editAuth(context, (state, at) => {
-      const { account, session } = requireMember(state, context, at);
+      const { account, session } = requireAccount(state, context, at);
       let seat;
       if (path === "/api/workspaces/select") {
         seat = state.memberships.find(
           (entry) =>
             entry.workspaceId === body.id &&
             entry.accountId === account.id &&
-            !entry.removed,
+            activeSeat(state, entry),
         );
         if (!seat)
           throw new Problem("You do not have access to this workspace.", 403);
@@ -367,7 +462,7 @@ export async function handleAccess(context, path) {
           };
           state.memberships.push(seat);
         }
-        if (seat.removed)
+        if (!activeSeat(state, seat))
           throw new Problem("You do not have access to this workspace.", 403);
       }
       account.lastWorkspaceId = session.workspaceId = seat.workspaceId;
@@ -381,7 +476,7 @@ export async function handleAccess(context, path) {
     path === "/api/workspace/tour"
   ) {
     const result = await editAuth(context, (state, at) => {
-      const { account, session } = requireMember(state, context, at);
+      const { account, session } = requireAccount(state, context, at);
       if (path === "/api/workspace/tour") {
         account.needsTour = false;
         return { completed: true };

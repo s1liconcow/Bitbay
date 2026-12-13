@@ -219,6 +219,131 @@ async function fixture(bindings = {}) {
   };
   return { ...app, git, tenant, root, storage, request, api, doCommand };
 }
+test("workspace removal requires a same-origin owner session and exact confirmation for the target", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  await f.doCommand("workspace.rename", { name: "Workshop" });
+  const id = f.tenant, path = "/api/workspaces/archive";
+  const body = { id, confirmation: "Workshop" };
+  const other = await f.api("/api/workspaces", { operationId: crypto.randomUUID() });
+  assert.equal((await f.api(path)).status, 405);
+  assert.equal((await f.api(path, body, { Cookie: "" })).status, 401);
+  assert.equal((await f.api(path, body, { Origin: "https://other.test" })).status, 403);
+  assert.equal((await f.api(path, { id })).status, 400);
+  assert.equal((await f.api(path, { ...body, confirmation: "workshop" })).status, 400);
+  assert.equal((await f.api(path + "?workspace=" + other.value.workspaceId, body)).status, 400);
+  assert.equal((await f.api("/api/workspaces/delete", body)).status, 409);
+  for (const role of ["admin", "operator", "viewer", "removed"]) {
+    await editAuth({ storage: f.root }, (state, at) => {
+      const seat = state.memberships.find(s => s.workspaceId === id);
+      seat.role = role === "removed" ? "owner" : role;
+      if (role === "removed") seat.removed = at;
+    });
+    assert.equal((await f.api(path, body)).status, 403);
+  }
+  assert.equal((await f.api("/api/state")).value.user.workspaceId, other.value.workspaceId);
+});
+
+test("archive closes all member and service access, cancels invites and preserves work for restore", async t => {
+  const queue = [];
+  const f = await fixture({
+    EMAIL: { async send() {} },
+    WORK: { async sendBatch(batch) { queue.push(...batch); } },
+  });
+  t.after(f.close);
+  const id = f.tenant, token = randomToken();
+  const admin = { Cookie: "__Host-bitbay-session=" + token };
+  await editAuth({ storage: f.root }, (s, at) => {
+    s.members.push({ id: "a", name: "Admin", email: "a@example.test" });
+    s.memberships.push({ id: "a", accountId: "a", workspaceId: id, role: "admin" });
+    s.sessions.push({ hash: tokenHash(token), memberId: "a", workspaceId: id,
+      origin: f.origin, created: at, expires: at + 3600000 });
+  });
+  await f.doCommand("workspace.rename", { name: "Shared" });
+  const invite = await f.api("/api/workspace/invitations", {
+    name: "Guest", email: "guest@example.test", role: "viewer",
+  });
+  const link = new URL(invite.value.acceptUrl).hash.slice("#invite=".length);
+  await f.doCommand("repo.create", { name: "app" });
+  const key = await f.doCommand("repo.key", { repo: "app" });
+  const git = () => f.request("/git/" + id + "/app.git/info/refs?service=git-upload-pack",
+    undefined, { Authorization: "Basic " + Buffer.from("user:" + key.token).toString("base64") });
+  const provider = await f.doCommand("provider.create", { name: "QA", harness: "Codex CLI" });
+  const bearer = { Authorization: "Bearer " + provider.token };
+  const cli = () => f.api("/api/cli", { command: "status" }, bearer);
+  assert.equal((await cli()).status, 200);
+  assert.equal((await git()).status, 200);
+  await f.doCommand("message.post", { channel: "engineering", body: "@chief Plan the release" });
+  const other = (await f.api("/api/workspaces", { operationId: crypto.randomUUID() })).value.workspaceId;
+  await f.api("/api/workspaces/select", { id });
+  const archive = () => f.api("/api/workspaces/archive", { id, confirmation: "Shared" });
+  const concurrent = await Promise.all([archive(), archive()]);
+  assert.equal(concurrent.filter(r => r.status === 200).length, 1);
+  assert.ok(concurrent.every(r => [200, 403, 409].includes(r.status)));
+  assert.equal((await f.api("/api/state")).value.user.workspaceId, other);
+  const list = (await f.api("/api/workspaces")).value;
+  assert.deepEqual(list.workspaces.map(w => w.id), [other]);
+  const [archived] = list.archived;
+  assert.equal(archived.id, id);
+  assert.equal(archived.name, "Shared");
+  assert.deepEqual((await f.api("/api/workspaces", undefined, admin)).value, { workspaces: [], archived: [] });
+  assert.equal((await f.api("/api/state", undefined, admin)).value.state, null);
+  for (const headers of [admin, {}]) {
+    for (const path of ["/api/state", "/api/workspace/access", "/api/live"])
+      assert.equal((await f.api(path + "?workspace=" + id, undefined, headers)).status, 403);
+    assert.equal((await f.api("/api/workspaces/select", { id }, headers)).status, 403);
+  }
+  for (const action of ["restore", "delete"])
+    assert.equal((await f.api("/api/workspaces/" + action, { ...archived, confirmation: "Shared" }, admin)).status, 403);
+  assert.equal((await f.api("/auth/invite/branding", { invite: link })).status, 404);
+  assert.equal((await cli()).status, 403);
+  assert.equal((await git()).status, 403);
+  assert.equal((await f.api("/api/provider/claim", { protocol: 5 }, bearer)).status, 403);
+  assert.equal((await f.api("/hooks/slack/" + id + "/" + crypto.randomUUID(), {})).status, 403);
+  let ack = false;
+  await worker.queue({ messages: [{ body: queue[0].body, ack() { ack = true; }, retry() {} }] }, { GIT: f.git });
+  assert.ok(ack);
+  assert.equal((await readState(f.storage)).state.work[0].status, "queued");
+  assert.equal((await f.api("/api/workspaces/restore", archived)).status, 200);
+  assert.equal((await f.api("/api/state", undefined, admin)).value.user.role, "admin");
+  const access = (await f.api("/api/workspace/access")).value;
+  assert.deepEqual(access.invitations, []);
+  assert.deepEqual(access.events.slice(0, 2).map(e => e.action), ["Restored workspace", "Archived workspace"]);
+  assert.equal((await cli()).status, 200);
+  assert.equal((await git()).status, 200);
+});
+
+test("deletion is final, rejects stale confirmations and leaves the last workspace's account usable", async t => {
+  const f = await mailFixture(t);
+  await f.connect();
+  const id = f.tenant, confirmation = "Untitled workspace";
+  const list = async () => (await f.api("/api/workspaces")).value;
+  assert.equal((await f.api("/api/workspaces/archive", { id, confirmation })).value.workspaceId, null);
+  const [archived] = (await list()).archived;
+  assert.equal((await f.api("/api/state")).value.state, null);
+  assert.equal((await f.api("/api/command", { type: "workspace.rename", name: "Gone" })).status, 403);
+  assert.match(await f.receive("Subject: Test\r\n\r\nHello"), /unavailable/);
+  const remove = body => f.api("/api/workspaces/delete", body);
+  assert.equal((await remove(archived)).status, 400);
+  assert.equal((await remove({ ...archived, confirmation, archivedAt: archived.archivedAt - 1 })).status, 409);
+  assert.equal((await f.api("/api/workspaces/restore", archived)).status, 200);
+  assert.equal((await remove({ ...archived, confirmation })).status, 409);
+  await f.api("/api/workspaces/archive", { id, confirmation });
+  const [latest] = (await list()).archived;
+  assert.equal((await remove({ ...latest, confirmation })).status, 200);
+  assert.deepEqual(await list(), { workspaces: [], archived: [] });
+  assert.equal((await f.api("/api/workspaces/restore", latest)).status, 403);
+  assert.equal((await f.api("/api/state?workspace=" + id)).status, 403);
+  assert.equal((await f.api("/api/passkeys")).status, 200);
+  assert.match(await f.receive("Subject: Test\r\n\r\nHello"), /unavailable/);
+  const operationId = crypto.randomUUID();
+  const next = (await f.api("/api/workspaces", { operationId })).value.workspaceId;
+  assert.ok(next && next !== id);
+  assert.equal((await f.api("/api/state")).value.user.workspaceId, next);
+  await f.api("/api/workspaces/archive", { id: next, confirmation });
+  assert.equal((await f.api("/api/workspaces", { operationId })).status, 403);
+});
+
 test("workspace branding persists, merges independent edits and keeps logos tenant-scoped", async (t) => {
   const f = await fixture();
   t.after(f.close);

@@ -51,6 +51,7 @@ await build({
       "/landing.js": await readFile("dist/assets/landing.js", "utf8"),
       "/index.html": await readFile("dist/assets/index.html", "utf8"),
       "/identity.html": await readFile("dist/assets/identity.html", "utf8"),
+      "/identity.js": await readFile("dist/assets/identity.js", "utf8"),
       "/cli.html": await readFile("dist/assets/cli.html", "utf8"),
       "/branding.js": await readFile("dist/assets/branding.js", "utf8"),
       "/app.js": await readFile("dist/assets/app.js", "utf8"),

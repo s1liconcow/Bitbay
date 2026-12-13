@@ -8,6 +8,7 @@ import { runChief, byIdJob, postChiefResult } from "./chief.js";
 import { deliverSlack } from "./slack.js";
 import { botToken, historyToken } from "./integrations.js";
 import { appStorage, tenantStorage } from "./tenants.js";
+import { workspaceClosed } from "./auth-store.js";
 import { instrumentWork } from "./telemetry.js";
 export function appContext(env) {
   return {
@@ -293,6 +294,7 @@ export async function wake(env, storage, context, options = {}) {
       let pending = jobs.filter((w) => !(w.notBefore > Date.now()));
       for (let round = 0; round < 8 && pending.length; round++) {
         for (const w of pending) {
+          if (await workspaceClosed(appStorage(env), storage.workspaceId)) return;
           attempted.add(w.key);
           try {
             await performWork(env, storage, w.key, options);
@@ -356,16 +358,19 @@ function retryPush(storage, id, retry) {
     return next;
   });
 }
+export async function dispatchWork(env, { tenant, key, retryPush: push, retryIssue }) {
+  const root = appStorage(env), storage = tenantStorage(root, tenant);
+  if (await workspaceClosed(root, tenant)) return;
+  if (push) await retryPush(storage, key, push);
+  else await performWork(env, storage, key, { retryIssue });
+  await wake(env, storage);
+  await signal(env, storage);
+}
 export async function consume(batch, env) {
   await Promise.all(
     batch.messages.map(async (message) => {
-      const b = message.body,
-        storage = tenantStorage(appStorage(env), b.tenant);
       try {
-        if (b.retryPush) await retryPush(storage, b.key, b.retryPush);
-        else await performWork(env, storage, b.key, { retryIssue: b.retryIssue });
-        await wake(env, storage);
-        await signal(env, storage);
+        await dispatchWork(env, message.body);
         message.ack();
       } catch (e) {
         const delay =

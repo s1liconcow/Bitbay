@@ -235,7 +235,7 @@ function listRow(title, description, actions = []) {
 async function loadAccount() {
   document.title = "Your account · " + brandName;
   const info = await call("/api/passkeys");
-  $("account-email").textContent = `${info.email} · ${roleLabels[info.role]}`;
+  $("account-email").textContent = info.role ? `${info.email} · ${roleLabels[info.role]}` : info.email;
   $("passkey-note").textContent = !canUsePasskeys
     ? unsupported
     : !info.canManage

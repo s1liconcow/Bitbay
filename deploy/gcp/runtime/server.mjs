@@ -3,12 +3,8 @@ import { isIP } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import worker from "../../../server/worker.js";
-import { performWork, signal, wake } from "../../../server/background.js";
-import {
-  tenantStorage,
-  appStorage,
-  validTenant,
-} from "../../../server/tenants.js";
+import { dispatchWork } from "../../../server/background.js";
+import { validTenant } from "../../../server/tenants.js";
 import { bodyOf } from "../../../server/http.js";
 
 function appRequest(req, origin) {
@@ -69,10 +65,7 @@ export function appServer({ role, env, liveURL }) {
           res.writeHead(400).end();
           return;
         }
-        const store = tenantStorage(appStorage(env), tenant);
-        await performWork(env, store, key);
-        await wake(env, store);
-        await signal(env, store);
+        await dispatchWork(env, { tenant, key });
         res.writeHead(204).end();
         return;
       }

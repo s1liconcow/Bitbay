@@ -9,6 +9,7 @@ import { Runs, Repos, Repository, Providers, Integrations } from "./pages.jsx";
 import { IssueBoard } from "./board.jsx";
 import { Chat } from "./chat.jsx";
 import { Dialog } from "./dialogs.jsx";
+import { Workspaces } from "./workspaces.jsx";
 import { EmailPage } from "./email.jsx";
 
 const nav = [
@@ -75,7 +76,8 @@ async function call(
       : {}),
   });
   const v = await r.json().catch(() => ({}));
-  if (!r.ok) throw Error(v.error || "The request failed. Please retry.");
+  if (!r.ok)
+    throw Object.assign(Error(v.error || "The request failed. Please retry."), { status: r.status });
   return v;
 }
 function Clock() {
@@ -153,7 +155,7 @@ function App() {
         const v = await call("/api/state");
         if (live && seq === epoch.current && !writes.current) {
           if (
-            !v.user.demo &&
+            v.user.workspaceId && !v.user.demo &&
             !new URLSearchParams(location.search).has("workspace")
           ) {
             const u = new URL(location.href);
@@ -168,6 +170,12 @@ function App() {
         }
       } catch (e) {
         if (live) {
+          if (e.status === 401 || e.status === 403) {
+            allowSocket = false;
+            socket?.close();
+            S(null);
+            M(null);
+          }
           E(e.message);
           On(false);
         }
@@ -208,7 +216,7 @@ function App() {
   function open(kind, id = null, extra = {}) {
     B(false);
     if (kind === "thread") {
-      const msg = session?.state.messages.find((x) => x.id === id);
+      const msg = session?.state?.messages.find((x) => x.id === id);
       if (msg) {
         go("channel", msg.channel, msg.parent || msg.id);
         return;
@@ -239,23 +247,23 @@ function App() {
   }, []);
   useEffect(() => {
     if (
-      session &&
+      session?.state &&
       !session.user.demo &&
       !session.state.workspace &&
       session.user.role === "owner" &&
       !modal
     )
       open("rename");
-  }, [session?.user.workspaceId, session?.state.workspace]);
+  }, [session?.user.workspaceId, session?.state?.workspace]);
   function mutate(type, b) {
     const pending = writeQueue.current.then(() => write(type, b));
     writeQueue.current = pending.catch(() => {});
     return pending;
   }
   useEffect(() => {
-    if (session && page.id && ["issues", "runs"].includes(page.view))
+    if (session?.state && page.id && ["issues", "runs"].includes(page.view))
       M({ kind: page.view === "issues" ? "issue" : "run", id: page.id });
-  }, [!!session, page.view, page.id]);
+  }, [!!session?.state, page.view, page.id]);
   async function write(type, b) {
     writes.current++;
     epoch.current++;
@@ -323,6 +331,7 @@ function App() {
           <>
             <p>{error}</p>
             <Button onClick={() => R(retry + 1)}>Retry</Button>
+            <a href="/app">Open my workspaces</a>
             <a href="/login">Sign in</a>
           </>
         ) : (
@@ -330,6 +339,7 @@ function App() {
         )}
       </div>
     );
+  if (!data) return <Workspaces user={user} call={call} />;
   return (
     <div class="shell">
       {mobile && (
@@ -685,7 +695,9 @@ function App() {
           </div>
         </main>
       </div>
-      {modal && (
+      {modal?.kind === "workspaces" && !user.demo ? (
+        <Workspaces user={user} call={call} close={() => M(null)} />
+      ) : modal && (
         <Dialog
           key={modal.kind + ":" + modal.id}
           modal={modal}
@@ -694,7 +706,6 @@ function App() {
           api={(path) =>
             call(path, undefined, user.demo ? null : user.workspaceId)
           }
-          accessApi={call}
         />
       )}
       {toast && (

@@ -23,7 +23,7 @@ import {
   minute,
   randomToken,
   readAuth,
-  requireMember,
+  requireAccount,
   tokenHash,
   useBudget,
 } from "./auth-store.js";
@@ -55,6 +55,7 @@ function eligibleMember(state, email, inviteHash, origin, signup) {
   if (
     account &&
     (signup ||
+      state.passkeys.some((key) => key.memberId === account.id) ||
       state.memberships.some(
         (seat) => seat.accountId === account.id && !seat.removed,
       ))
@@ -207,13 +208,7 @@ async function verifyEmail(context, body) {
 
 function enrollmentSource(state, context, at, purpose) {
   if (purpose === "add") {
-    const { account, session } = requireMember(
-      state,
-      context,
-      at,
-      "viewer",
-      true,
-    );
+    const { account, session } = requireAccount(state, context, at, true);
     return { member: account, proof: session.hash, inviteHash: null };
   }
   const hash = cookieHash(context, "enroll");
@@ -393,12 +388,8 @@ async function signInPasskey(context, body) {
       current.publicKey !== key.publicKey
     )
       throw invalidPasskey();
-    if (
-      !state.memberships.some(
-        (seat) => seat.accountId === member.id && !seat.removed,
-      )
-    )
-      throw invalidPasskey();
+    // Workspace deletion keeps the account and its passkeys. Removing the
+    // last membership explicitly still revokes credentials in changeAccess.
     current.counter = result.authenticationInfo.newCounter;
     current.lastUsed = at;
     addSession(state, context, at, member.id, key.id, token);
@@ -468,6 +459,8 @@ async function registerPasskey(context, body, purpose) {
       );
       workspaceId = joinInvitation(state, invite, account, at);
     } else if (
+      purpose === "enroll" &&
+      !keys.length &&
       !state.memberships.some(
         (seat) => seat.accountId === account.id && !seat.removed,
       )
@@ -553,11 +546,11 @@ async function logout(context) {
 export async function passkeyAccount(context) {
   const at = Date.now();
   const state = (await readAuth(context))?.state;
-  const { account, member, session } = requireMember(state, context, at);
+  const { account, member, session } = requireAccount(state, context, at);
   return authResponse({
-    name: member.name,
-    email: member.email,
-    role: member.role,
+    name: account.name,
+    email: account.email,
+    role: member?.role,
     canManage: session.created > at - 10 * minute,
     passkeys: state.passkeys
       .filter((key) => key.memberId === account.id)
@@ -572,13 +565,7 @@ export async function passkeyAccount(context) {
 
 async function removePasskey(context, body) {
   const signedOut = await editAuth(context, (state, at) => {
-    const { account, session } = requireMember(
-      state,
-      context,
-      at,
-      "viewer",
-      true,
-    );
+    const { account, session } = requireAccount(state, context, at, true);
     const keys = state.passkeys.filter(
       (entry) => entry.memberId === account.id,
     );
