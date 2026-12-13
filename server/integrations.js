@@ -332,7 +332,7 @@ function linearEvent(s, payload) {
       0,
       6000,
     ),
-    stage,
+    stage: existing?.flow ? existing.stage : stage,
     priority:
       { 1: "Urgent", 2: "High", 3: "Medium", 4: "Low" }[d.priority] ||
       existing?.priority ||

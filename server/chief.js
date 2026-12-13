@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { downloadFile } from "./files.js";
 import { demoPeople } from "./demo.js";
 import { memoryCommand, memoryGuidance, recall } from "./memory.js";
-import { boardColors, boardLabels, defaultLanes, laneFor } from "../public/workflow.js";
+import { boardColors, boardLabels, boardLanes, laneFor } from "../public/workflow.js";
 import {
   canClaimTemplate,
   hostedInference,
@@ -125,7 +125,7 @@ const catalog = {
   "repo.read":
     "{repo,branch?,path?,compare?} list files, commits, read a file or diff a branch",
   "issue.create":
-    "{title,description?,priority?,label?,lane?,assignee?,repo?,builderTemplate?,requiredFiles?} requiredFiles is an array of exact repository-relative output paths explicitly requested for creation or modification. Omit it if none are specified. Creating an issue automatically starts implementation and specialist review. Set repo if the requester names one. Priority Low, Medium, High or Urgent." + labelGuidance,
+    "{title,description?,priority?,label?,lane?,assignee?,repo?,builderTemplate?,requiredFiles?} requiredFiles is an array of exact repository-relative output paths explicitly requested for creation or modification. Omit it if none are specified. Creating an issue starts the configured board workflow at its first active step. Design agents attach mockups before implementation. Assigned reviewers inspect the candidate. Do not queue a separate run or advance the lane. Set repo if the requester names one. Priority Low, Medium, High or Urgent." + labelGuidance,
   "issue.update":
     "{id,title?,description?,stage?,priority?,assignee?,lane?,label?} stages Backlog, In progress, In review, Done." + labelGuidance,
   "run.queue":
@@ -143,13 +143,13 @@ const catalog = {
   "channel.routing": "{channel,repo} set the channel default repository. Use empty repo to clear.",
   "session.pause": "{id} pause an active run",
   "session.resume": "{id} resume a paused run",
-  "delivery.start": "{id,repo?,builderTemplate?} start delivery on an existing issue",
+  "delivery.start": "{id,repo?,builderTemplate?} start the board workflow on an existing issue",
   "repo.delivery": "{repo,provider? OR cloudflare?,directory?,app?:{sqlite?:boolean,objects?:boolean}} configure a release target. Only enable an app or storage when explicitly requested. Cloudflare apps run .bitbay/worker.js with Wasm and optional D1 and R2. Omit app for static sites. Omit both targets only to explicitly reset to archive delivery.",
   "message.post": "{channel,body,parent?} post only if explicitly requested",
   "message.pin": "{id,on} pin or unpin",
   "message.react": "{id,emoji,on} add or remove emoji",
   "board.workflow":
-    "{lanes:[{id,name,stage,color,staff,templates?}]} replace the ordered board lanes. Preserve unchanged entries and IDs. stage is Backlog, In progress or In review. templates lists suggested worker IDs. Colors are " + boardColors.join(", ") + ".",
+    "{lanes:[{id,name,stage,task?,color,staff,templates?}]} replace the ordered board lanes. Preserve unchanged entries and IDs. stage is Backlog, In progress or In review. For In progress, task is design or build. templates lists assigned worker IDs. Builders must be implementation agents. Colors are " + boardColors.join(", ") + ".",
   "workspace.rename": "{name} rename this workspace",
   "workspace.branding":
     "{theme?,name?,accent?,logoFile?,logo?} set logoFile to a PNG attachment ID on this request (96 KB max, up to 192 × 192). Use logo as an empty string only to remove a logo. Change the workspace theme (" +
@@ -332,7 +332,7 @@ function namedDelegation(text, s, channel, thread) {
     );
   if (!ids.length && !useStage) return null;
   if (!ids.length)
-    ids.push(...(laneFor(issue, s.lanes || defaultLanes)?.templates || []));
+    ids.push(...(laneFor(issue, boardLanes(s))?.templates || []));
   if (!ids.length)
     return {
       actions: [],
@@ -807,6 +807,7 @@ async function tool(
       .find((a) => a.type === "run.queue" && a.args.issue === "$issue");
     if (next) {
       payload.harness = next.args.harness;
+      if (next.args.prompt) payload.prompt = next.args.prompt;
       payload.repo = next.args.repo;
     } else if (args.repo) payload.repo = args.repo;
   }

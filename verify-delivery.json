@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "bitbay-board-delivery",
+  "adapter": ["node", "test/verify-delivery.mjs"],
+  "identity_files": ["test/verify-delivery.mjs", "server/delivery.js", "public/workflow.js", "public/templates.js", "public/team.js", "server/templates.js", "server/chat.js", "server/state.js", "server/domain.js", "package-lock.json"],
+  "contract_files": ["test/verify-delivery.mjs"],
+  "required_properties": ["board.design", "board.build", "board.review", "board.once"],
+  "required_witnesses": ["attached", "retry", "replay", "approval", "changes"],
+  "boundary": {
+    "controlled": ["Default board transitions, completion order, failed design, revision and duplicate completion with fixed time and IDs"],
+    "uncontrolled": ["Synthetic successful model output and artifact references. Storage, providers, live queue scheduling and UI are tested separately."]
+  }
+}

@@ -1,6 +1,7 @@
 import { TemplateDetails } from "./templates.jsx";
 import { WorkStatus, UsageDetails } from "./activity.jsx";
-import { templateRoster } from "../public/templates.js";
+import { deliveryLanes } from "../public/workflow.js";
+import { templateRoster, templateIcons } from "../public/templates.js";
 import { h } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
 import { I, Button, CopyButton, Pill, ago } from "./ui.jsx";
@@ -66,7 +67,7 @@ export function Artifacts({ files, user }) {
               <div>
                 {f.mime?.startsWith("image/")
                   ? <img loading="lazy" alt="" src={url} />
-                  : <I n={f.kind === "report" ? "text" : "file"} size={22} />}
+                  : <I n={f.kind === "mockup" ? "design" : f.kind === "report" ? "text" : "file"} size={22} />}
               </div>
               <span>
                 <strong>{f.name}</strong>
@@ -111,6 +112,90 @@ function ReviewFiles({ runs, user, go, data }) {
       <Artifacts files={r.artifacts} user={user} />
     </div>)}
     {!evidence.length && <p class="note">No files attached. Review the changes on the branch.</p>}
+  </section>;
+}
+
+const runIcon = r => r.role === "mockup" ? "design"
+  : team.find(t => t.id === r.role)?.icon || (r.build ? "checks" : templateIcons[r.template?.kind] || "terminal");
+
+function WorkEntry({ run: r, issue, data, user, open, go }) {
+  const active = ["Queued", "Running", "Paused"].includes(r.status);
+  const branch = !r.build && reviewBranch(data, r);
+  const current = issue.flow?.candidate;
+  const evidence = current && r.cycle === issue.flow.cycle &&
+    (r.id === current.run || r.build === current.run);
+  const status = r.verdict === "changes_requested" ? "Changes requested" :
+    r.verdict === "pass" ? "Passed" : r.status === "Review" ? "Ready for review" : r.status;
+  const tone = r.verdict === "changes_requested" || r.status === "Failed" ? "amber" :
+    r.verdict === "pass" || r.status === "Completed" || r.status === "Merged" ? "mint" : "";
+  const at = r.created;
+  const approval = r.approval || (issue.flow?.release === r.id && issue.flow.approval);
+  return <li class="work-entry">
+    <div class="work-marker"><I n={runIcon(r)} size={15} /></div>
+    <div class="work-content">
+      <div class="work-byline">
+        <button type="button" class="work-agent" onClick={() => open("run", r.id)}
+          title="Open session">
+          {label(r)} <I n="next" size={12} />
+        </button>
+        <span class={"work-outcome " + tone}>{status}</span>
+        {at && <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()}>{ago(at)}</time>}
+      </div>
+      <small>
+        {[r.laneName, r.cycle && "Revision " + r.cycle, r.runtime?.provider || r.harness,
+          r.sample && "Simulation"].filter(Boolean).join(" · ")}
+      </small>
+      {approval && <p>Approved by {approval.name} · {approval.head.slice(0, 9)}</p>}
+      {active && <WorkStatus run={r} providers={data.providers} />}
+      {r.steers?.length > 0 && <details class="work-instructions">
+        <summary>{r.steers.length} {r.steers.length === 1 ? "instruction" : "instructions"}</summary>
+        {r.steers.map(s => <p><b>{s.by}</b> {s.text}</p>)}
+      </details>}
+      {!active && <p>{r.summary || r.log?.at(-1)?.text || r.prompt}</p>}
+      {r.findings?.length > 0 && <ul class="finding-list">
+        {r.findings.map(finding => <li>{finding}</li>)}
+      </ul>}
+      {r.check && <p><b>{r.check.passed ? "Check passed" : "Check failed"}</b> · {r.check.summary}</p>}
+      {(branch || r.head) && <div class="work-commit">
+        {r.head && <code title={r.head}><I n="commit" size={13} /> {r.head.slice(0, 9)}</code>}
+        {branch && <button type="button" onClick={() => go("repo", r.repo, branch)}>View branch</button>}
+      </div>}
+      {r.artifacts?.length > 0 && <div class={evidence ? "review-files" : ""}>
+        <Artifacts files={r.artifacts} user={user} />
+      </div>}
+    </div>
+  </li>;
+}
+
+function IssueLog(props) {
+  const { data, issue, open, user } = props;
+  const runs = data.runs.filter(r => r.issue === issue.id).reverse();
+  const chief = issue.source && data.chiefSessions?.find(r => r.message === issue.source);
+  if (chief) runs.unshift(chief);
+  const entries = runs.map(run => ({ at: run.created, id: run.id, run }));
+  for (const [index, note] of (issue.flow?.revisions || []).entries())
+    entries.push({ at: note.at, id: "revision-" + index, note, revision: index + 2 });
+  entries.sort((a, b) => a.at - b.at || Number(!!b.note) - Number(!!a.note));
+  return <section class="issue-work-log">
+    <header>
+      <h4>Work log</h4>
+      <span class="count">{runs.length}</span>
+      {user.role !== "viewer" && <Button icon="play" onClick={() => open("delegate", issue.id)}>Delegate work</Button>}
+    </header>
+    {!entries.length && <p class="note">Agent updates, files and reviews will appear here.</p>}
+    <ol aria-label="Issue work log">
+      {entries.map(e => e.run
+        ? <WorkEntry key={e.id} {...props} run={e.run} />
+        : <li key={e.id} class="work-entry">
+            <div class="work-marker"><I n="reply" size={15} /></div>
+            <div class="work-content">
+              <div class="work-byline"><strong>{e.note.by}</strong> requested revision {e.revision}
+                <time title={new Date(e.at).toLocaleString()}>{ago(e.at)}</time>
+              </div>
+              <p>{e.note.text}</p>
+            </div>
+          </li>)}
+    </ol>
   </section>;
 }
 
@@ -249,56 +334,54 @@ export function Delivery({
       B(false);
     }
   }
+  const steps = deliveryLanes(data);
+  const log = <IssueLog {...{ issue: i, data, user, open, go }} />;
   if (!f) {
-    const reviews = data.runs.filter(r => r.issue === i.id && (r.status === "Review" ||
-      (i.stage === "In review" && r.artifacts?.length)));
     return <>
-      <ReviewFiles runs={reviews} {...{ user, go, data }} />
       {editable ? (
-      <details class="delivery-start">
-        <summary>
-          <I n="play" size={14} />
-          Start agent delivery
-        </summary>
-        <Form
-          label="Start delivery"
-          submit={(b) =>
-            mutate("delivery.start", { id: i.id, ...b }).then(() =>
-              notify("Delivery started."),
-            )
-          }
-        >
-          <Field label="Repository">
-            <select name="repo">
-              <option value="">Channel default</option>
-              {data.repos.map((r) => (
-                <option value={r.id}>{r.name}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Builder template">
-            <select name="builderTemplate">
-              <option value="">{agentName("developer", data)} · default</option>
-              {templateRoster(data)
-                .filter((t) => t.kind === "implementation" && t.id !== "developer")
-                .map((t) => (
-                  <option value={t.id}>
-                    {t.name} · {t.harness}
-                  </option>
+        <details class="delivery-start">
+          <summary>
+            <I n="play" size={14} />
+            Start agent delivery
+          </summary>
+          <Form
+            label="Start delivery"
+            submit={(b) =>
+              mutate("delivery.start", { id: i.id, ...b }).then(() =>
+                notify("Delivery started."),
+              )
+            }
+          >
+            <Field label="Repository">
+              <select name="repo">
+                <option value="">Channel default</option>
+                {data.repos.map((r) => (
+                  <option value={r.id}>{r.name}</option>
                 ))}
-            </select>
-          </Field>
-        </Form>
-      </details>
-    ) : null}</>;
+              </select>
+            </Field>
+            <Field label="Builder template">
+              <select name="builderTemplate">
+                <option value="">Use board assignments</option>
+                {templateRoster(data)
+                  .filter((t) => t.kind === "implementation")
+                  .map((t) => (
+                    <option value={t.id}>
+                      {t.name} · {t.harness}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+          </Form>
+        </details>
+      ) : null}
+      {log}
+    </>;
   }
-  const list = data.runs
-    .filter((r) => r.issue === i.id && r.cycle === f.cycle)
-    .sort((a, b) => a.created - b.created);
   const release = data.releases.find((r) => r.id === f.published);
   const repo = data.repos.find((r) => r.id === f.repo);
   const site = repo?.cloudflare;
-  const builder = list.find(r => r.id === f.builder);
+  const builder = data.runs.find(r => r.id === f.builder);
   const candidateBranch = f.candidate?.branch || (builder && reviewBranch(data, builder));
   const canLaunch =
     editable &&
@@ -308,172 +391,128 @@ export function Delivery({
     !release.targetProvider &&
     repo.latestRelease === release.id &&
     ["shipped", "monitoring", "blocked"].includes(f.phase);
-  const steps = ["Build", "Review", "Approve", "Ship", "Monitor"];
-  const rank =
-    {
-      waiting: 0,
-      building: 0,
-      reviewing: 1,
-      changes: 1,
-      approval: 2,
-      shipping: 3,
-      monitoring: 4,
-      shipped: 5,
-      blocked: f.release ? 3 : f.candidate ? 1 : 0,
-      cancelled: 0,
-    }[f.phase] || 0;
+  const rank = i.stage === "Done" ? steps.length : steps.findIndex(l => l.id === i.lane);
   return (
     <section class="delivery-panel">
-      <header>
-        <h4>Delivery</h4>
-        <span class="mono subtle">Revision {f.cycle}</span>
-      </header>
-      <div class="delivery-phase">
-        <i class={"phase-dot " + f.phase} />
-        <strong>{phaseNames[f.phase] || f.phase}</strong>
-        {f.repo && (
-          <button onClick={() => go("repo", f.repo, candidateBranch)}>
-            {f.repo}{candidateBranch && " · " + candidateBranch}
-            <I n="up" size={11} />
-          </button>
+      <div class="board-handoff">
+        <div class="delivery-phase">
+          <i class={"phase-dot " + f.phase} />
+          <strong>{phaseNames[f.phase] || f.phase}</strong>
+          <span class="mono subtle">Revision {f.cycle}</span>
+          {f.repo && (
+            <button onClick={() => go("repo", f.repo, candidateBranch)}>
+              {f.repo}
+              <I n="up" size={11} />
+            </button>
+          )}
+        </div>
+        <div class="progress-steps" aria-label="Board workflow">
+          {steps.map((l, n) => (
+            <span key={l.id} class={n < rank ? "past" : n === rank ? "current" : ""}
+              aria-current={n === rank ? "step" : undefined}>
+              {n < rank && <I n="check" size={12} />}
+              {l.name}
+            </span>
+          ))}
+        </div>
+        {f.error && <p class="form-error">{f.error}</p>}
+        {f.phase === "waiting" && (
+          <p class="note">
+            Work starts in {steps[0]?.name} when a repository is available.
+          </p>
         )}
-      </div>
-      <div class="progress-steps">
-        {steps.map((t, n) => (
-          <span class={n < rank ? "past" : n === rank ? "current" : ""}>
-            {n < rank ? <I n="check" size={12} /> : <i />}
-            {t}
-          </span>
-        ))}
-      </div>
-      {f.error && <p class="form-error">{f.error}</p>}
-      {f.phase === "waiting" && (
-        <p class="note">
-          Implementation starts when a repository is available.
-        </p>
-      )}
-      {builder && f.phase === "building" && <AgentPrompt run={builder} issue={i} />}
-      {f.candidate && <ReviewFiles runs={list.filter(r => r.id === f.candidate.run || r.build === f.candidate.run)} {...{ user, go, data }} />}
-      <div class="session-links">
-        {list.map((r) => (
-          <button onClick={() => open("run", r.id)}>
-            <I
-              n={team.find((t) => t.id === r.role)?.icon || "activity"}
-              size={15}
-            />
-            <span>{label(r)}</span>
-            <small
-              class={
-                r.verdict === "changes_requested"
-                  ? "amber"
-                  : r.verdict === "pass"
-                    ? "mint"
-                    : ""
+        <ReleaseLink release={release} user={user} />
+        {site && (canLaunch || f.phase === "approval") && (
+          <LaunchNotice
+            key={site.id + f.candidate.head}
+            {...{ site, issue: i, api }}
+          />
+        )}
+        <div class="inline-actions">
+          {canLaunch && (
+            <Button
+              primary
+              icon="cloud"
+              disabled={busy}
+              onClick={() =>
+                act(
+                  "delivery.launch",
+                  { id: i.id, release: release.id, targetId: site.id },
+                  "Cloudflare launch queued.",
+                )
               }
             >
-              {r.verdict === "changes_requested"
-                ? "Changes requested"
-                : r.verdict === "pass"
-                  ? "Passed"
-                  : r.status}
-            </small>
-            <I n="next" size={12} />
-          </button>
-        ))}
-      </div>
-      {f.approval && (
-        <p class="approval-by">
-          <I n="checks" size={13} />
-          Approved by {f.approval.name} · {f.approval.head.slice(0, 9)}
-        </p>
-      )}
-      <ReleaseLink release={release} user={user} />
-      {site && (canLaunch || f.phase === "approval") && (
-        <LaunchNotice
-          key={site.id + f.candidate.head}
-          {...{ site, issue: i, api }}
-        />
-      )}
-      <div class="inline-actions">
-        {canLaunch && (
-          <Button
-            primary
-            icon="cloud"
-            disabled={busy}
-            onClick={() =>
-              act(
-                "delivery.launch",
-                { id: i.id, release: release.id, targetId: site.id },
-                "Cloudflare launch queued.",
-              )
-            }
+              {release.deployStatus === "Failed"
+                ? "Retry launch"
+                : "Launch on Cloudflare"}
+            </Button>
+          )}
+          {editable && f.phase === "approval" && (
+            <Button
+              primary
+              icon="checks"
+              disabled={busy}
+              onClick={() =>
+                act(
+                  "delivery.approve",
+                  {
+                    id: i.id,
+                    cycle: f.cycle,
+                    head: f.candidate.head,
+                    reviewToken: f.reviewToken,
+                    targetId: site?.id || null,
+                  },
+                  "Release approved.",
+                )
+              }
+            >
+              {site ? "Approve and launch" : "LGTM and ship"}
+            </Button>
+          )}
+          {editable && !["waiting", "shipping"].includes(f.phase) && (
+            <Button icon="reply" onClick={() => showRevise(!revise)}>
+              Request revision
+            </Button>
+          )}
+          {f.thread && (
+            <Button
+              icon="thread"
+              onClick={() => go("channel", f.channel, f.thread)}
+            >
+              Delivery thread
+            </Button>
+          )}
+        </div>
+        {revise && (
+          <Form
+            label="Send revision"
+            submit={async (b) => {
+              await mutate("delivery.revise", { id: i.id, cycle: f.cycle, ...b });
+              showRevise(false);
+              notify("Revision queued.");
+            }}
           >
-            {release.deployStatus === "Failed"
-              ? "Retry launch"
-              : "Launch on Cloudflare"}
-          </Button>
+            {f.builder && !f.restart && steps[0]?.task === "design" && <label class="check-line">
+              <input type="checkbox" name="redesign" /> Restart from {steps[0].name} with new mockups
+            </label>}
+            <Field label="What should change?">
+              <textarea
+                name="text"
+                autoFocus
+                required
+                maxLength={4000}
+                rows={3}
+              />
+            </Field>
+          </Form>
         )}
-        {editable && f.phase === "approval" && (
-          <Button
-            primary
-            icon="checks"
-            disabled={busy}
-            onClick={() =>
-              act(
-                "delivery.approve",
-                {
-                  id: i.id,
-                  cycle: f.cycle,
-                  head: f.candidate.head,
-                  reviewToken: f.reviewToken,
-                  targetId: site?.id || null,
-                },
-                "Release approved.",
-              )
-            }
-          >
-            {site ? "Approve and launch" : "LGTM and ship"}
-          </Button>
-        )}
-        {editable && !["waiting", "shipping"].includes(f.phase) && (
-          <Button icon="reply" onClick={() => showRevise(!revise)}>
-            Request revision
-          </Button>
-        )}
-        {f.thread && (
-          <Button
-            icon="thread"
-            onClick={() => go("channel", f.channel, f.thread)}
-          >
-            Delivery thread
-          </Button>
+        {err && (
+          <p class="form-error" role="alert">
+            {err}
+          </p>
         )}
       </div>
-      {revise && (
-        <Form
-          label="Send revision"
-          submit={async (b) => {
-            await mutate("delivery.revise", { id: i.id, cycle: f.cycle, ...b });
-            showRevise(false);
-            notify("Revision queued.");
-          }}
-        >
-          <Field label="What should change?">
-            <textarea
-              name="text"
-              autoFocus
-              required
-              maxLength={4000}
-              rows={3}
-            />
-          </Field>
-        </Form>
-      )}
-      {err && (
-        <p class="form-error" role="alert">
-          {err}
-        </p>
-      )}
+      {log}
     </section>
   );
 }
@@ -560,7 +599,7 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
       <header class="session-top">
         <div class="session-symbol">
           <I
-            n={team.find((t) => t.id === r.role)?.icon || "activity"}
+            n={runIcon(r)}
             size={22}
           />
         </div>
@@ -636,10 +675,7 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
       {r.status === "Review" && !!artifacts.length && tab !== "Artifacts" &&
         <ReviewFiles runs={[r]} {...{ user, go, data }} />}
       {r.summary && <p class="session-summary">{r.summary}</p>}
-      {(!r.role ||
-        (r.role === "delegate" &&
-          r.template.kind === "implementation" &&
-          !i?.flow)) &&
+      {!i?.flow && (!r.role || (r.role === "delegate" && r.template.kind === "implementation")) &&
         r.status === "Review" &&
         editable && (
           <Button

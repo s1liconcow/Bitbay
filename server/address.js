@@ -19,8 +19,7 @@ import {
   approve,
   revision,
   sessionControl,
-  schedule,
-  logRun,
+  repeatReview,
 } from "./delivery.js";
 import { transact } from "./state.js";
 import { principal, byIdJob } from "./chief.js";
@@ -163,7 +162,8 @@ export async function handleAddress(ctx, storage, job, guard) {
       );
       const prior = job.run
         ? sessions.find((r) => r.id === job.run)
-        : sessions.find((r) => r.thread === job.thread);
+        : sessions.find(r => r.thread === job.thread ||
+            (r.cycle && r.cycle === issue.flow?.cycle && issue.flow.thread === job.thread));
       if (job.run && !prior)
         return reply("That session belongs to a different template.");
       if (/\b(status|progress|how far|latest findings)\b/i.test(job.body)) {
@@ -415,26 +415,12 @@ export async function handleAddress(ctx, storage, job, guard) {
       ["approval", "changes", "reviewing"].includes(f.phase) &&
       r
     ) {
-      r.status = "Queued";
-      delete r.verdict;
-      delete r.completed;
-      r.steers.push({
-        id: crypto.randomUUID(),
-        by: who.name,
-        at: Date.now(),
-        text: job.body,
-      });
-      f.phase = "reviewing";
-      delete f.approvalMessage;
-      schedule(s, r);
-      return reply(
-        "I’m reviewing the candidate again with your instructions.",
-        r,
-      );
+      const next = repeatReview(s, i, r, who, job.body);
+      return reply("I’m reviewing the candidate again with your instructions.", next);
     }
     if (
       !r &&
-      ["building", "reviewing", "waiting", "approval"].includes(f.phase)
+      ["designing", "building", "reviewing", "waiting", "approval"].includes(f.phase)
     ) {
       (f.instructions ||= {})[role] ||= [];
       f.instructions[role].push({

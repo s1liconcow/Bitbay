@@ -2,7 +2,7 @@ import { memoryHeads, memoryDelta, rememberCommitted } from "./memory-index.js";
 import { restoreLegacyTemplates } from "./legacy-templates.js";
 import { blankState, demoState } from "./seed.js";
 import { roleTemplate, templateRoster } from "../public/templates.js";
-import { defaultLanes } from "../public/workflow.js";
+import { boardLanes } from "../public/workflow.js";
 import { dmVisible, channelName, chiefId } from "./chat.js";
 import { Problem } from "./domain.js";
 import { brandingSettings } from "../public/branding.js";
@@ -89,7 +89,7 @@ export function publicState(s, user, people = [], hostedModel) {
     })),
     people,
     prefs: ownPreferences,
-    lanes: s.lanes || defaultLanes,
+    lanes: boardLanes(s),
     chiefActivity: (s.work || [])
       .filter(
         (w) =>

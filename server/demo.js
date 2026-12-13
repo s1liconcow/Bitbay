@@ -1,3 +1,5 @@
+import { renderMockup } from "./mockups.js";
+
 // Fixtures have the same identities as the directory, composer and DM picker.
 export function demoPeople() {
   return [
@@ -9,6 +11,16 @@ export function demoPeople() {
 }
 
 export const demoReports = {
+  "command-palette.html": renderMockup({
+    title: "Command palette",
+    layout: "stack",
+    elements: [
+      { kind: "field", label: "Find a command", detail: "issue" },
+      { kind: "action", label: "Create issue", detail: "Enter to open" },
+      { kind: "row", label: "Go to issue board", detail: "G then I" },
+      { kind: "note", label: "↑ ↓ to navigate  ·  Esc to close", detail: "Restore focus to the launcher on close." },
+    ],
+  }),
   "retry-replay.csv": `delivery,attempt,condition,expected_writes,observed_writes
 wh_715,1,timeout_after_commit,1,1
 wh_715,2,redelivery,0,1

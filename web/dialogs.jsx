@@ -20,7 +20,6 @@ import {
   Avatar,
   AgentMark,
   Empty,
-  Pill,
   ago,
 } from "./ui.jsx";
 import { workspaceQuery } from "./search.js";
@@ -851,24 +850,6 @@ export function Dialog({
           initialRevise={!!m.revise}
           {...{ issue, data, user, mutate, open, go, notify, api }}
         />
-        <section class="issue-delegates">
-          <header>
-            <h4>Delegated sessions</h4>
-            {editable && (
-              <Button icon="play" onClick={() => open("delegate", issue.id)}>
-                Delegate work
-              </Button>
-            )}
-          </header>
-          {data.runs
-            .filter((r) => r.issue === issue.id && r.role === "delegate")
-            .map((r) => (
-              <button class="delegate-link" onClick={() => open("run", r.id)}>
-                <span>{r.template.name}</span>
-                <small>{r.status}</small>
-              </button>
-            ))}
-        </section>
         {issue.external?.url && (
           <a
             class="btn"
@@ -892,21 +873,6 @@ export function Dialog({
           >
             Source message
           </Button>
-        )}
-        {data.runs.some((r) => r.issue === issue.id) && (
-          <div class="linked">
-            <h4>Linked runs</h4>
-            {data.runs
-              .filter((r) => r.issue === issue.id)
-              .map((r) => (
-                <button onClick={() => open("run", r.id)}>
-                  <I n="terminal" size={14} />
-                  {r.harness}
-                  <Pill>{r.status}</Pill>
-                  <I n="next" size={13} />
-                </button>
-              ))}
-          </div>
         )}
       </div>
     );

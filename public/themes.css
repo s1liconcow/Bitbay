@@ -581,16 +581,13 @@
     background: var(--wash);
     color: var(--accent-ink);
   }
-  .delivery-panel {
+  .board-handoff {
     background: linear-gradient(110deg, #f1f0e6, #faf8ef);
     border-color: var(--line);
   }
   .session-symbol {
     background: var(--green-paper);
     border-color: #c5d2c1;
-  }
-  .session-links button {
-    border-color: var(--line);
   }
   .session-timeline i,
   .progress-steps .current:before {
@@ -1468,11 +1465,11 @@
   .channel-work > button,
   .evidence-card,
   .session-tabs,
-  .delivery-panel {
+  .board-handoff {
     border-color: var(--line);
     border-radius: 2px;
   }
-  .delivery-panel,
+  .board-handoff,
   .pulse-top {
     background: linear-gradient(110deg, #152426, #0d181a);
   }
@@ -1528,8 +1525,7 @@
   display: grid;
   gap: 18px;
 }
-.roster-actions,
-.issue-delegates header {
+.roster-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -1651,12 +1647,10 @@
 }
 .template-heading,
 .template-skills,
-.session-template,
-.issue-delegates {
+.session-template {
   margin: 10px 0 16px;
 }
-.template-skills h4,
-.issue-delegates h4 {
+.template-skills h4 {
   margin: 0;
 }
 .skill-filters {
@@ -1785,20 +1779,6 @@
 }
 .session-template summary {
   cursor: pointer;
-}
-.issue-delegates header,
-.delegate-link {
-  justify-content: space-between;
-}
-.delegate-link {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--line);
-}
-.delegate-link small {
-  color: var(--muted);
 }
 @media (max-width: 650px) {
   .skill-inputs {

@@ -24,6 +24,7 @@ export const agentName = (id, state = {}) =>
   roleTemplate(state, id)?.name || "Agent";
 export const phaseNames = {
   waiting: "Waiting for repository",
+  designing: "Creating mockups",
   building: "Building",
   reviewing: "In specialist review",
   approval: "Awaiting LGTM",

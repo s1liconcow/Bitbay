@@ -179,6 +179,10 @@ test("create, edit, and change issue properties from the keyboard", async (t) =>
   const dialog = page.getByRole("dialog");
   await press("c");
   const title = dialog.getByLabel("Title", { exact: true });
+  await dialog.getByLabel("Status · Design").waitFor();
+  const start = dialog.getByLabel("Start agent delivery in Design");
+  assert.ok(await start.isChecked());
+  await start.uncheck();
   await title.fill("Check field shortcuts");
   const desc = dialog.getByLabel("Description", { exact: true });
   await desc.fill("Shortcuts stay local while typing");
@@ -478,4 +482,20 @@ test("review shows the active build and reviewer files together without previous
   assert.equal(await files.locator(".evidence-card").count(), 2);
   await files.getByRole("button", { name: /qa-revision-2.md/ }).click();
   await files.locator(".artifact-preview pre").filter({ hasText: "Keep the focus ring visible" }).waitFor();
+});
+
+test("the issue log shows agent handoffs and sandboxed, downloadable mockups on mobile", async t => {
+  const page = await workspace(t, "issues/ENG-139", 390);
+  const log = page.getByRole("list", { name: "Issue work log" });
+  const agents = await log.locator(".work-agent").allTextContents();
+  assert.deepEqual(agents.map(s => s.trim()), ["Chief of Staff", "Prototyper", "Design reviewer"]);
+  await log.getByText("Store the launcher element", { exact: false }).waitFor();
+  await log.getByRole("button", { name: /command-palette.html/ }).click();
+  const frame = log.locator("iframe");
+  assert.equal(await frame.getAttribute("sandbox"), "");
+  await frame.contentFrame().getByText("Find a command").waitFor();
+  assert.ok(await log.getByRole("link", { name: "Download command-palette.html" }).isVisible());
+  assert.ok(await log.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await log.getByRole("button", { name: "Prototyper", exact: true }).click();
+  await page.locator(".session-top h3").filter({ hasText: "Prototyper" }).waitFor();
 });

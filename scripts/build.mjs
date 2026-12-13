@@ -58,6 +58,8 @@ await build({
       "/identity.js": await readFile("dist/assets/identity.js", "utf8"),
       "/cli.html": await readFile("dist/assets/cli.html", "utf8"),
       "/branding.js": await readFile("dist/assets/branding.js", "utf8"),
+      "/workflow.js": await readFile("dist/assets/workflow.js", "utf8"),
+      "/themes.css": await readFile("dist/assets/themes.css", "utf8"),
       "/team.js": await readFile("dist/assets/team.js", "utf8"),
       "/templates.js": await readFile("dist/assets/templates.js", "utf8"),
       "/app.js": await readFile("dist/assets/app.js", "utf8"),

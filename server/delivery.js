@@ -2,10 +2,10 @@ import { check, byId, field } from "./domain.js";
 import { event } from "./state.js";
 import { recordMessage, queueWork } from "./chat.js";
 import { agentName, reviewers } from "../public/team.js";
-import { roleTemplate } from "../public/templates.js";
+import { roleTemplate, starterTemplates, workflowAgent } from "../public/templates.js";
 import { hasRole } from "../public/permissions.js";
 import { configureTemplate, selectedTemplates } from "./templates.js";
-import { laneFor, defaultLanes } from "../public/workflow.js";
+import { laneFor, boardLanes, deliveryLanes } from "../public/workflow.js";
 import { projectRepos } from "../public/skills.js";
 import { cloudflareInstructions, launchDescription } from "./cloudflare.js";
 
@@ -43,15 +43,24 @@ export function flowPost(s, i, role, body, extra = {}) {
   if (!parent) f.thread = id;
   return id;
 }
-function step(s, i, stage, id) {
-  i.stage = stage;
-  const lanes = s.lanes || defaultLanes;
-  const lane =
-    lanes.find((l) => l.id === id && l.stage === stage) ||
-    lanes.find((l) => l.stage === stage);
-  if (lane) i.lane = lane.id;
-  else delete i.lane;
+// The issue's lane is the cursor. Resolve the next assignment from the board
+// at each handoff. A run keeps its original lane and template for the log.
+function moveTo(i, lane) {
+  i.lane = lane.id;
+  i.stage = lane.stage;
   i.updated = Date.now();
+}
+function nextLane(s, i) {
+  const lanes = deliveryLanes(s);
+  const current = i.lane || laneFor(i, lanes)?.id;
+  const index = lanes.findIndex(l => l.id === current);
+  check(index >= 0, "This board step changed. Request a revision.", 409);
+  return lanes[index + 1];
+}
+export function currentRun(s, i) {
+  return s.runs.find(r => r.issue === i.id && r.cycle === i.flow?.cycle &&
+    r.lane === i.lane && ["Queued", "Running", "Paused"].includes(r.status))
+    || s.runs.find(r => r.id === i.flow?.builder);
 }
 export function schedule(s, r, waitUntil = 0) {
   r.dispatch = (r.dispatch || 0) + 1;
@@ -78,6 +87,8 @@ function newRun(s, i, role, opts = {}) {
   const r = {
     id,
     issue: i.id,
+    lane: i.lane,
+    laneName: laneFor(i, boardLanes(s))?.name,
     repo: f.repo,
     role,
     cycle: f.cycle,
@@ -102,49 +113,49 @@ function newRun(s, i, role, opts = {}) {
   if (r.executor === "hosted") schedule(s, r, r.notBefore);
   return r;
 }
-function build(s, i, opts = {}) {
-  const f = i.flow,
-    repo = byId(s.repos, f.repo, "Repository");
+// Only untouched, unpinned starter presets may use the hosted runtime when
+// their optional local harness isn't linked. Edited templates stay pinned.
+function starterRuntime(s, template) {
+  const original = starterTemplates.find(t => t.id === template.id);
+  if (template.revision !== 1 || template.harness === "Hosted" ||
+      template.harness !== original?.harness || template.providerId ||
+      template.model || template.mcpServers?.length ||
+      template.systemPrompt !== original.systemPrompt ||
+      s.providers.some(p => !p.sample && p.harness === template.harness))
+    return template;
+  return { ...template, harness: "Hosted", autoRoute: template.id === "engineer" };
+}
+
+export function designContext(s, i, excludeLane) {
+  return (i.flow?.designs || [])
+    .map(id => byId(s.runs, id, "Design session"))
+    .filter(r => r.status === "Completed" && r.lane !== excludeLane)
+    .map(r => ({
+      author: r.template.name, step: r.laneName, summary: r.summary,
+      files: r.artifacts.map(({ id, name }) => ({ id, name })),
+      mockups: r.mockups,
+    }));
+}
+
+function build(s, i, lane, opts = {}) {
+  const f = i.flow, repo = byId(s.repos, f.repo, "Repository");
+  const routing = f.routing || {};
   f.phase = "building";
-  f.reviews = {};
-  delete f.approval;
-  delete f.approvalMessage;
-  delete f.reviewTarget;
-  delete f.error;
-  delete f.published;
-  delete f.deploy;
-  delete f.reviewToken;
-  f.release = null;
-  f.monitor = null;
-  const selected = opts.provider
-    ? s.providers.find((p) => p.id === opts.provider)
-    : null;
-  const developer = roleTemplate(s, "developer");
-  const linked =
-    developer.autoRoute &&
-    !opts.harness &&
-    !selected &&
-    s.providers.find(
-      (p) => !p.sample && p.protocol >= 2 && p.seen > Date.now() - 120000,
-    );
-  const harness = opts.harness || selected?.harness || linked?.harness;
-  // An explicit builder wins. Automatic routing may choose a connected
-  // harness, but must never forward another harness's model or MCP settings.
-  const builder = opts.builderTemplate
-    ? opts.builderIdentity || selectedTemplates(s, [opts.builderTemplate])[0]
-    : harness
-      ? {
-          ...developer,
-          harness,
-          providerId: selected?.id || "",
-          model: "",
-          effort: "default",
-          mcpServers: [],
-          autoRoute: true,
-        }
-      : developer;
+  const selected = routing.provider && byId(s.providers, routing.provider, "Provider");
+  const intended = routing.builderIdentity ||
+    selectedTemplates(s, [routing.builderTemplate || lane.templates?.[opts.index || 0]])[0];
+  check(intended.kind === "implementation", "Choose an implementation agent for " + lane.name + ".", 409);
+  const developer = routing.builderTemplate ? intended : starterRuntime(s, intended);
+  const linked = developer.autoRoute && !routing.harness && !selected &&
+    s.providers.find(p => !p.sample && p.protocol >= 2 && p.seen > Date.now() - 120000);
+  const harness = routing.harness || selected?.harness || linked?.harness;
+  const builder = harness ? {
+    ...developer, harness, providerId: selected?.id || "",
+    model: "", effort: "default", mcpServers: [], autoRoute: true,
+  } : developer;
   const r = newRun(s, i, "developer", {
     ...configureTemplate(s, builder),
+    index: opts.index || 0,
     base: repo.refs.main || null,
     start: opts.start || repo.refs.main || null,
     prompt: repo.cloudflare
@@ -153,9 +164,65 @@ function build(s, i, opts = {}) {
   });
   f.builder = r.id;
   f.candidate = null;
-  step(s, i, "In progress", "build");
   return r;
 }
+function enterLane(s, i, lane, opts = {}) {
+  check(lane, "The next board step is missing. Check Workflow and request a revision.", 409);
+  const f = i.flow;
+  moveTo(i, lane);
+  if (!f.repo) return;
+  if (lane.task === "build") return build(s, i, lane, opts);
+  const agents = selectedTemplates(s, lane.templates);
+  if (lane.task === "design") {
+    f.phase = "designing";
+    const repo = byId(s.repos, f.repo, "Repository");
+    return agents.map(t => {
+      const run = newRun(s, i, "mockup", {
+        template: structuredClone(starterRuntime(s, t)),
+        base: repo.refs.main || null, start: opts.start || repo.refs.main || null,
+        prompt: opts.prompt || i.description,
+      });
+      (f.designs ||= []).push(run.id);
+      return run;
+    })[0];
+  }
+  const c = f.candidate;
+  check(c, "A review step needs a build earlier on the board.", 409);
+  f.phase = "reviewing";
+  return agents.map(t => {
+    const specialist = workflowAgent(t)?.id;
+    const role = reviewers.includes(specialist) ? specialist : "review-" + t.id;
+    const run = newRun(s, i, role, {
+      template: structuredClone(starterRuntime(s, t)),
+      base: c.base, head: c.head, build: c.run,
+      prompt: "Review " + i.id + " at " + c.head,
+    });
+    f.reviews[role] = run.id;
+    return run;
+  })[0];
+}
+
+export function completeDesign(s, i, r, report) {
+  const f = i.flow;
+  if (f?.cycle !== r.cycle || !f.designs?.includes(r.id) ||
+      r.lane !== i.lane || !["Running", "Queued"].includes(r.status)) return;
+  check(report.mockups?.length && report.artifacts?.length === report.mockups.length,
+    "The design step needs an attached mockup.", 422);
+  Object.assign(r, report, { status: "Completed", completed: Date.now() });
+  logRun(r, r.summary, "result", r.template.name);
+  i.updated = r.completed;
+  flowPost(s, i, "template:" + r.template.id,
+    i.id + " · Attached " + r.artifacts.map(a => a.name).join(", ") + ". " + r.summary, { run: r.id });
+  if (f.phase !== "designing" ||
+      f.designs.some(id => byId(s.runs, id, "Design session").status !== "Completed")) return;
+  if (byId(s.repos, f.repo, "Repository").refs.main !== r.base) {
+    f.phase = "blocked";
+    f.error = "Main advanced during design. Request a revision to refresh the mockups.";
+    return;
+  }
+  enterLane(s, i, nextLane(s, i), { start: r.start, prompt: r.prompt });
+}
+
 export function finishDelegation(s, run, status, summary, head) {
   run.status = status;
   run.summary = String(summary || status).slice(0, 10000);
@@ -191,7 +258,7 @@ export function finishDelegation(s, run, status, summary, head) {
 }
 export function delegateTemplates(s, i, b, user) {
   const repo = byId(s.repos, b.repo, "Repository");
-  const ids = b.templateIds ?? laneFor(i, s.lanes || defaultLanes)?.templates;
+  const ids = b.templateIds ?? laneFor(i, boardLanes(s))?.templates;
   check(
     ids?.length,
     "Select a worker template or configure suggested agents for this workflow stage.",
@@ -236,8 +303,29 @@ export function delegateTemplates(s, i, b, user) {
   return { id: runs[0], runs };
 }
 
+function startLane(s, i, opts = {}) {
+  const lanes = deliveryLanes(s), f = i.flow;
+  const buildIndex = lanes.findIndex(l => l.task === "build");
+  const reviewIndex = lanes.findIndex(l => l.task === "review");
+  const missing = lanes.find(l => !(l.task === "build" && f.routing?.builderTemplate) &&
+    (!l.templates?.length || l.templates.length > 6 ||
+      (l.task === "build" && selectedTemplates(s, l.templates).some(t => t.kind !== "implementation"))));
+  if (missing || buildIndex < 0 || reviewIndex < buildIndex ||
+      lanes.slice(reviewIndex).some(l => l.task !== "review")) {
+    if (lanes[0]) moveTo(i, lanes[0]);
+    if (f.repo) f.phase = "blocked";
+    f.error = missing
+      ? "Check the agents assigned to " + missing.name + " in Workflow, then request a revision."
+      : "The board needs a build followed by review. Check Workflow, then request a revision.";
+    return;
+  }
+  delete f.error;
+  const first = opts.lane || lanes[0];
+  f.assignment = opts.prompt || f.routing?.prompt;
+  return enterLane(s, i, first, { ...opts, prompt: f.assignment });
+}
 export function startFlow(s, i, b = {}, user) {
-  if (i.flow) return { id: i.id, run: i.flow.builder };
+  if (i.flow) return { id: i.id, run: currentRun(s, i)?.id };
   let builderIdentity;
   if (b.builderTemplate) {
     const [t] = selectedTemplates(s, [b.builderTemplate]);
@@ -274,6 +362,7 @@ export function startFlow(s, i, b = {}, user) {
     reviews: {},
     started: Date.now(),
     routing: {
+      ...(b.prompt ? { prompt: String(b.prompt).slice(0, 5000) } : {}),
       ...(b.builderTemplate
         ? { builderTemplate: b.builderTemplate, builderIdentity }
         : {}),
@@ -289,15 +378,15 @@ export function startFlow(s, i, b = {}, user) {
       i.id +
         " · " +
         i.title +
-        ". Follow implementation and review in this thread.",
+        ". Follow the board handoffs in this thread.",
     );
-  if (repo) build(s, i, { ...i.flow.routing, prompt: b.prompt });
-  return { id: i.id, run: i.flow.builder };
+  const first = startLane(s, i);
+  return { id: i.id, run: first?.id };
 }
 export function resumeWaiting(s, repo) {
   for (const i of s.issues.filter((i) => i.flow?.phase === "waiting")) {
     i.flow.repo = repo;
-    build(s, i, i.flow.routing);
+    startLane(s, i);
   }
 }
 export function sessionControl(s, user, b) {
@@ -326,7 +415,7 @@ export function sessionControl(s, user, b) {
 }
 export function completeBuild(s, i, r, head, summary) {
   const f = i.flow;
-  if (!f || f.builder !== r.id || f.cycle !== r.cycle) return;
+  if (!f || f.builder !== r.id || f.cycle !== r.cycle || f.phase !== "building") return;
   const repo = byId(s.repos, r.repo, "Repository");
   check(
     head && repo.refs.main === r.base,
@@ -338,43 +427,22 @@ export function completeBuild(s, i, r, head, summary) {
   r.summary = summary;
   r.completed = Date.now();
   repo.refs[r.branch] = head;
-  f.phase = "reviewing";
-  f.candidate = {
-    base: r.base,
-    head,
-    branch: r.branch,
-    run: r.id,
-    cycle: f.cycle,
-  };
-  step(s, i, "In review", "review");
-  logRun(
-    r,
-    "Candidate " + head.slice(0, 10) + " is ready for specialist review.",
-  );
-  for (const role of reviewers) {
-    const review = newRun(s, i, role, {
-      base: r.base,
-      head,
-      prompt: "Review " + i.id + " at " + head,
-      build: r.id,
-    });
-    f.reviews[role] = review.id;
+  const lane = laneFor(i, boardLanes(s));
+  const index = (r.index || 0) + 1;
+  if (!f.routing?.builderTemplate && lane.task === "build" && index < lane.templates?.length) {
+    build(s, i, lane, { index, start: head, prompt: f.assignment });
+    return;
   }
-  flowPost(
-    s,
-    i,
-    "developer",
-    i.id +
-      " is ready for review by " +
-      reviewers.map((role) => agentName(role, s)).join(", ") +
-      ". " +
-      summary,
-    { run: r.id, head },
-  );
+  f.candidate = { base: r.base, head, branch: r.branch, run: r.id, cycle: f.cycle };
+  logRun(r, "Candidate " + head.slice(0, 10) + " is ready.");
+  const next = nextLane(s, i);
+  enterLane(s, i, next, { start: head, prompt: f.assignment });
+  flowPost(s, i, "developer", i.id + " moved to " + next.name + ". " + summary, { run: r.id, head });
 }
 export function completeReview(s, i, r, report) {
+  if (!["Queued", "Running"].includes(r.status)) return;
   r.status = "Completed";
-  r.completed = Date.now();
+  i.updated = r.completed = Date.now();
   r.verdict = report.verdict;
   r.summary = report.summary;
   r.findings = report.findings || [];
@@ -386,11 +454,15 @@ export function completeReview(s, i, r, report) {
     f.phase !== "reviewing"
   )
     return;
-  const all = reviewers.map((role) =>
-    s.runs.find((r) => r.id === f.reviews[role]),
-  );
+  const all = Object.values(f.reviews).map(id => byId(s.runs, id, "Review"));
   if (!all.every((x) => x?.status === "Completed")) return;
   const blocking = all.filter((x) => x.verdict !== "pass");
+  const next = nextLane(s, i);
+  if (!blocking.length && next) {
+    check(next.task === "review", "The board changed during review. Request a revision.", 409);
+    enterLane(s, i, next);
+    return;
+  }
   const names = (runs) =>
     runs.map((x) => x.template?.name || agentName(x.role)).join(", ");
   f.phase = blocking.length ? "changes" : "approval";
@@ -410,7 +482,62 @@ export function completeReview(s, i, r, report) {
     reviewToken: f.reviewToken,
   });
 }
-export function revision(s, i, user, b) {
+// A second opinion has its own log and report. Never overwrite the
+// original verdict or permit an earlier review to authorize publication.
+export function repeatReview(s, i, r, user, text) {
+  const f = i.flow;
+  check(f.reviews[r.role] === r.id && r.head === f.candidate?.head &&
+    r.cycle === f.cycle && r.status === "Completed", "This review is no longer current.", 409);
+  const next = newRun(s, i, r.role, {
+    base: r.base, head: r.head, build: r.build, template: r.template, prompt: r.prompt,
+  });
+  next.steers = [...(r.steers || []), { id: crypto.randomUUID(), by: user.name, at: Date.now(), text }];
+  f.reviews[r.role] = next.id;
+  f.phase = "reviewing";
+  delete f.reviewToken;
+  delete f.approvalMessage;
+  return next;
+}
+
+function cancelCycle(s, i, user) {
+  const f = i.flow;
+  for (const r of s.runs.filter(
+    (r) =>
+      r.issue === i.id &&
+      r.cycle === f.cycle &&
+      ["Queued", "Running", "Paused"].includes(r.status),
+  )) {
+    r.status = "Cancelled";
+    r.completed = Date.now();
+    delete r.lease;
+    delete r.expires;
+    logRun(r, "Superseded by " + user.name + ".");
+  }
+}
+
+// An editor can still rename steps and change future assignments. Replacing
+// a step that has started must not turn its pending result into another step.
+export function reconcileBoard(s, i, user, old, lanes) {
+  const f = i.flow;
+  if (!f || ["shipping", "monitoring", "shipped"].includes(f.phase)) return;
+  if (f.phase === "waiting") {
+    if (lanes.length) moveTo(i, lanes[0]);
+    return;
+  }
+  const prefix = list => {
+    const end = list.findIndex(l => l.id === i.lane);
+    return list.slice(0, end + 1).map(l => [l.id, l.task, l.templates]);
+  };
+  if (JSON.stringify(prefix(old)) === JSON.stringify(prefix(lanes)) &&
+      !(f.phase === "approval" && lanes.at(-1)?.id !== i.lane)) return;
+  cancelCycle(s, i, user);
+  f.phase = "blocked";
+  f.restart = true;
+  f.error = "The board workflow changed. Request a revision to use the new assignments.";
+  delete f.reviewToken;
+}
+
+export function revision(s, i, user, b, returnTo) {
   const f = i.flow;
   check(f, "Start delivery before requesting a revision.", 409);
   check(b.cycle === f.cycle, "This is an earlier revision.", 409);
@@ -423,44 +550,33 @@ export function revision(s, i, user, b) {
     prior = f.candidate,
     previousBuild = s.runs.find((run) => run.id === f.builder),
     repo = byId(s.repos, f.repo, "Repository");
-  for (const r of s.runs.filter(
-    (r) =>
-      r.issue === i.id &&
-      r.cycle === f.cycle &&
-      ["Queued", "Running", "Paused"].includes(r.status),
-  )) {
-    r.status = "Cancelled";
-    delete r.lease;
-    delete r.expires;
-    logRun(r, "Superseded by " + user.name + ".");
-  }
+  cancelCycle(s, i, user);
   const findings = Object.values(f.reviews).flatMap(
     (id) => s.runs.find((r) => r.id === id)?.findings || [],
   );
   f.cycle++;
   f.revisions ||= [];
   f.revisions.push({ at: Date.now(), by: user.name, text, head: prior?.head });
-  const r = build(s, i, {
-    ...f.routing,
-    start:
-      prior?.base === repo.refs.main
-        ? prior.head
-        : previousBuild?.base === repo.refs.main
-          ? previousBuild.start
-          : repo.refs.main,
-    prompt: [
-      i.description,
-      "Revision requested by " + user.name + ": " + text,
-      ...findings,
-    ].join("\n"),
+  const lanes = deliveryLanes(s);
+  const start = returnTo ? byId(lanes, returnTo, "Board step")
+    : previousBuild && !b.redesign && !f.restart ? lanes.find(l => l.task === "build") : lanes[0];
+  const previous = lanes.slice(0, lanes.indexOf(start));
+  f.designs = (f.designs || []).filter(id => {
+    const r = byId(s.runs, id, "Design session");
+    return r.status === "Completed" && previous.some(l => l.id === r.lane);
   });
-  flowPost(
-    s,
-    i,
-    "developer",
-    "Starting revision " + f.cycle + " of " + i.id + ". " + text,
-    { run: r.id },
-  );
+  f.reviews = {};
+  for (const key of ["approval", "approvalMessage", "reviewTarget", "error", "published",
+    "deploy", "reviewToken", "release", "monitor", "builder", "candidate", "restart"]) delete f[key];
+  const r = startLane(s, i, {
+    lane: start,
+    start: prior?.base === repo.refs.main ? prior.head
+      : previousBuild?.base === repo.refs.main ? previousBuild.start : repo.refs.main,
+    prompt: [i.description, "Revision requested by " + user.name + ": " + text, ...findings].join("\n"),
+  });
+  if (!r) return { id: i.id };
+  flowPost(s, i, r.role === "mockup" ? "template:" + r.template.id : "developer",
+    "Starting revision " + f.cycle + " of " + i.id + ". " + text, { run: r.id });
   return { id: r.id };
 }
 export function approve(s, i, user, b) {
@@ -483,11 +599,13 @@ export function approve(s, i, user, b) {
     return { id: f.release };
   check(
     f.phase === "approval" &&
-      reviewers.every(
-        (role) =>
-          s.runs.find((r) => r.id === f.reviews[role])?.verdict === "pass",
-      ),
-    "All three specialist reviews must pass before shipping.",
+      reviewers.every(role => f.reviews[role]) &&
+      Object.values(f.reviews).every(id => {
+        const r = s.runs.find(run => run.id === id);
+        return r?.status === "Completed" && r.verdict === "pass" &&
+          r.head === c.head && r.cycle === f.cycle && r.build === c.run;
+      }),
+    "All specialist reviews must pass before shipping.",
     409,
   );
   const repo = byId(s.repos, f.repo, "Repository");
@@ -519,6 +637,7 @@ export function approve(s, i, user, b) {
     head: c.head,
     build: c.run,
     harness: "Release publisher",
+    approval: { name: user.name, head: c.head, at: f.approval.at },
   });
   f.release = r.id;
   flowPost(
@@ -575,7 +694,8 @@ export function published(s, i, r, release) {
   repo.latestRelease = release.id;
   f.published = release.id;
   f.phase = "monitoring";
-  step(s, i, "Done", "review");
+  i.stage = "Done";
+  i.updated = Date.now();
   const builder = byId(s.runs, c.run, "Builder");
   builder.status = "Merged";
   r.status = "Completed";
