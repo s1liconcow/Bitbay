@@ -14,7 +14,8 @@ export default defineConfig({
     name: workerName,
     entrypoint: "./server/cloud-worker.js",
     compatibilityDate: "2026-12-07",
-    compatibilityFlags: ["nodejs_compat"],
+    // OAuth exchanges must reject redirects before forwarding credentials.
+    compatibilityFlags: ["nodejs_compat", "fetch_redirect_error"],
     workersDev: true,
     previewUrls: false,
     assets: { htmlHandling: "none", runWorkerFirst: true },
