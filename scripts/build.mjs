@@ -46,6 +46,9 @@ await build({
   entryPoints: ["server/cloud-worker.js"],
   define: embedUI ? {
     BITBAY_EMBEDDED_UI: JSON.stringify({
+      "/landing.html": await readFile("dist/assets/landing.html", "utf8"),
+      "/landing.css": await readFile("dist/assets/landing.css", "utf8"),
+      "/landing.js": await readFile("dist/assets/landing.js", "utf8"),
       "/index.html": await readFile("dist/assets/index.html", "utf8"),
       "/identity.html": await readFile("dist/assets/identity.html", "utf8"),
       "/cli.html": await readFile("dist/assets/cli.html", "utf8"),

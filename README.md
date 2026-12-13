@@ -208,6 +208,6 @@ npx cf deploy --secrets-file /secure/path/bitbay.env
 
 To serve your own CLI archives, run `npm run build:cli` before `npm run build`. The combined `npm run deploy` command includes both steps. This requires Go 1.26+, tar and Python. Node-only builds fetch CLI binaries from the official Bitbay host and keep login on your own workspace.
 
-For a direct Workers API version upload that preserves an existing asset set with `keep_assets`, use `BITBAY_EMBED_UI=1 npm run build` to include the workspace JavaScript and CSS, shared branding script, and workspace, account and CLI HTML in `dist/worker.mjs`. This requires worker-first asset routing. Use a full asset deployment when other public files change.
+For a direct Workers API version upload that preserves an existing asset set with `keep_assets`, use `BITBAY_EMBED_UI=1 npm run build` to include the landing page and workspace HTML, JavaScript and CSS, the shared branding script, and account and CLI HTML in `dist/worker.mjs`. This requires worker-first asset routing. Use a full asset deployment when other public files change.
 
 **Google Cloud.** Terraform and cloud-init support a standalone append-proxy pilot for an existing Cloudflare workspace, or a full deployment with Cloud Run, Cloud Tasks, Vertex AI, celld and R2. The guide covers image publication, secrets, rollout, restart recovery and the single-zone availability tradeoff. [Deploy on GCP](deploy/gcp/README.md)

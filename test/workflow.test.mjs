@@ -2666,6 +2666,11 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.match(landing,/Your team’s<br \/><em>software factory\./);
   assert.match(landing,/href="\/login"/);
   assert.match(landing,/href="\/signup"/);
+  assert.match(landing,/href="#features"/);
+  const features = landing.match(/<section id="features"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(features);
+  for (const capability of [/shared skills/i, /shared agent memory/i, /AI provider/i, /compute/i, /agent topologies/i])
+    assert.match(features, capability);
   assert.match(landing,/id="workflow"/);
   assert.doesNotMatch(landing,/<!--bitbay-(?:engineer|designer|harnesses)-->/);
   for (const route of ["/app","/app/","/?workspace="+f.tenant]) {

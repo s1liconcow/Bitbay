@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#101312" />
-    <meta name="description" content="Bitbay’s goal is to replace GitHub, Linear or Jira, and Slack with one open-source, self-hostable workspace for code, issues, and team conversations." />
+    <meta name="description" content="Bitbay’s goal is to replace GitHub, Linear or Jira, and Slack with one open-source, self-hostable workspace for Git, issues, team chat, and AI agents." />
     <title>bitbay · Your team’s open-source software factory</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
@@ -22,7 +22,7 @@
         <nav aria-label="Main navigation">
           <a class="nav-workflow" href="#workflow">How it works</a>
           <a class="signup-link" href="/signup">Sign up</a>
-          <a class="self-host" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self Host <span class="arrow" aria-hidden="true"></span></a>
+          <a class="self-host" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self-host <span class="arrow" aria-hidden="true"></span></a>
         </nav>
       </div>
     </header>
@@ -30,11 +30,11 @@
       <section class="hero frame" aria-labelledby="hero-title">
         <div class="hero-copy">
           <h1 id="hero-title">Your team’s<br /><em>software factory.</em></h1>
-          <p class="hero-intro">We’re building Bitbay to replace GitHub, Linear or Jira, and Slack with one workspace for code, issue tracking, and team conversations. Define your stages and plan with a Chief of Staff agent, then track work on a shared issue board.</p>
+          <p class="hero-intro">Bitbay is an open-source workspace for Git, issues, and team chat. Turn a conversation into a task for AI agents, review their code, and approve the release.</p>
           <div class="hero-actions">
             <a class="primary-action" href="/login">Sign in <span class="arrow" aria-hidden="true"></span></a>
+            <a class="features-link" href="#features">Explore features <span class="arrow" aria-hidden="true"></span></a>
           </div>
-          <p class="storage-note">S3-compatible object storage is the only datastore Bitbay needs.</p>
         </div>
         <figure class="engineering-loop" data-phase="approved" aria-label="Example engineering loop">
           <div class="loop-map" role="img" aria-label="The Chief of Staff creates BIL-024. Antigravity designs the invoice and Codex opens PR #42. Code review passes. Design review sends the layout back for better contrast. Both agents revise their work on the same issue and both reviews approve it.">
@@ -49,7 +49,7 @@
                 <div class="agent-node" data-enter="1">
                   <div class="agent-heading">
                     <span class="agent-glyph"><svg class="provider-icon" width="23" height="23" viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12)" fill="none" stroke="#b1e9cf" stroke-width="1.4" stroke-linejoin="round"><path transform="rotate(0)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(60)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(120)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(180)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(240)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(300)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/></g></svg></span>
-                    <div><strong>Codex</strong><small>Engineering agent</small></div>
+                    <div><strong>Codex</strong><small>Coding agent</small></div>
                   </div>
                   <div class="artifact-slot">
                     <div class="loop-artifact" data-enter="2">
@@ -96,11 +96,57 @@
       </section>
       <div class="tools">
         <div class="frame tools-inner">
-          <p>Local harnesses</p>
+          <p>Run locally</p>
           <ul aria-label="Supported local coding harnesses"><li><svg class="provider-icon" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><g transform="translate(12 12)" fill="none" stroke="#b1e9cf" stroke-width="1.4" stroke-linejoin="round"><path transform="rotate(0)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(60)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(120)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(180)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(240)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/><path transform="rotate(300)" d="m0-4.4 4.2-2.5c3.8.1 5.9 4.5 4.1 7.5L4.1 3.1V-1.6L0-4z"/></g></svg>Codex</li><li><svg class="provider-icon" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><g stroke="#ffae80" stroke-linecap="round"><path transform="rotate(0 12 12)" stroke-width="2.4" d="M12 11.8 11 2"/><path transform="rotate(27 12 12)" stroke-width="1.9" d="M12 11.8 11 3"/><path transform="rotate(55 12 12)" stroke-width="1.9" d="M12 11.8 11 4"/><path transform="rotate(86 12 12)" stroke-width="2.4" d="M12 11.8 11 2"/><path transform="rotate(115 12 12)" stroke-width="1.9" d="M12 11.8 11 3"/><path transform="rotate(147 12 12)" stroke-width="1.9" d="M12 11.8 11 4"/><path transform="rotate(176 12 12)" stroke-width="2.4" d="M12 11.8 11 2"/><path transform="rotate(210 12 12)" stroke-width="1.9" d="M12 11.8 11 3"/><path transform="rotate(237 12 12)" stroke-width="1.9" d="M12 11.8 11 4"/><path transform="rotate(266 12 12)" stroke-width="2.4" d="M12 11.8 11 2"/><path transform="rotate(295 12 12)" stroke-width="1.9" d="M12 11.8 11 3"/><path transform="rotate(329 12 12)" stroke-width="1.9" d="M12 11.8 11 4"/></g></svg>Claude Code</li><li><svg class="provider-icon" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19c3-1 4.8-13.5 8.8-13.5 2.1 0 3.1 1.8 4 4.5l-2.5 2.7c-.6-1.8-1-3.3-1.5-3.3-1.9 0-3.8 10.4-8.8 9.6" fill="#5985dd"/><path d="M12 5.5c4.4-1.1 5 11.4 9 12.8-4.8 2.1-7.4-6.3-8.8-9.6L11 6.4z" fill="#b56fe2"/><path d="m16.4 12.6 1.7 3.2c.8 1.4 1.9 2.1 2.9 2.5-2.7 1.2-4.4-.1-6-2.4z" fill="#ee906e"/></svg>Antigravity</li></ul>
           <a class="byok-link" href="/cli">Install the Bitbay CLI <span class="arrow" aria-hidden="true"></span></a>
         </div>
       </div>
+      <section id="features" class="features" aria-labelledby="features-title">
+        <h2 id="features-title" class="visually-hidden">Agent features</h2>
+        <ul class="frame feature-list">
+          <li>
+            <svg viewBox="0 0 48 44" aria-hidden="true">
+              <path d="M3 35V7h14l5 5h19v23Z" fill="var(--copper)" />
+              <path d="M8 19V13h13l4-4h13v10" fill="var(--paper)" />
+              <path d="M3 37l5-20h37l-5 20Z" fill="var(--paper)" />
+              <path d="M16 27h9l5-5h4" />
+              <circle cx="15" cy="27" r="2.5" />
+              <circle cx="34" cy="22" r="2.5" fill="var(--copper)" />
+              <circle cx="30" cy="32" r="2.5" />
+              <path d="m22 27 5 5h.5" />
+            </svg>
+            <h3>Shared skills repo</h3>
+            <p>Share skills in Bitbay’s built-in Git repository. Pin the version each agent uses.</p>
+          </li>
+          <li>
+            <svg viewBox="0 0 48 44" aria-hidden="true">
+              <path d="m3 30 21-10 21 10-21 10Z" />
+              <path d="m3 22 21-10 21 10-21 10Z" fill="var(--paper)" />
+              <path d="M3 14 24 4l21 10-21 10Z" fill="var(--copper)" />
+              <path d="m17 14 7-3.5 7 3.5-7 3.5Z" fill="var(--paper)" />
+            </svg>
+            <h3>Shared agent memory</h3>
+            <p>Each workspace has built-in memory. Agents start with relevant notes and findings from past runs.</p>
+          </li>
+          <li>
+            <svg viewBox="0 0 48 44" aria-hidden="true">
+              <path d="M10 8h28v28H10zM16 3v5m8-5v5m8-5v5M16 36v5m8-5v5m8-5v5M5 14h5m-5 8h5m-5 8h5m28-16h5m-5 8h5m-5 8h5" />
+              <path d="M16 14h16v16H16z" fill="var(--copper)" />
+              <path d="M20 18h4" />
+            </svg>
+            <h3>Your models and compute</h3>
+            <p>Run agents on your own machines with your choice of AI provider or a local model via Ollama.</p>
+          </li>
+          <li>
+            <svg viewBox="0 0 48 44" aria-hidden="true">
+              <path d="M10 22h5l8-13h7m-15 13 8 13h7M10 22h28" />
+              <path d="M2 18h8v8H2zM30 5h8v8h-8zM38 18h8v8h-8zM30 31h8v8h-8z" fill="var(--copper)" />
+            </svg>
+            <h3>Custom agent topologies</h3>
+            <p>Define roles and handoffs for any workflow. Chain agents together or run reviews in parallel.</p>
+          </li>
+        </ul>
+      </section>
       <section id="workflow" class="workflow" aria-labelledby="workflow-title">
         <div class="frame workflow-inner">
           <div class="workflow-copy">
@@ -110,17 +156,17 @@
               <label class="step">
                 <input type="radio" name="stage" value="plan" aria-controls="example-plan" checked />
                 <span class="stage-icon plan-icon" aria-hidden="true"></span>
-                <span><strong>Plan the work</strong><span class="step-detail">Describe a change to your Chief of Staff. Edit the proposed issues and choose what goes on the board.</span></span>
+                <span><strong>Plan the work</strong><span class="step-detail">Describe the invoice change in chat. Ask your Chief of Staff to turn the thread into an issue.</span></span>
               </label>
               <label class="step">
                 <input type="radio" name="stage" value="build" aria-controls="example-build" />
                 <span class="stage-icon build-icon" aria-hidden="true"></span>
-                <span><strong>Dispatch an issue</strong><span class="step-detail">Send the issue to a local harness or use your model provider’s API key through a BYOK adapter.</span></span>
+                <span><strong>Assign the issue</strong><span class="step-detail">Choose an agent to build the PDF download. Follow its progress and inspect the files it changes.</span></span>
               </label>
               <label class="step">
                 <input type="radio" name="stage" value="review" aria-controls="example-review" />
                 <span class="stage-icon review-icon" aria-hidden="true"></span>
-                <span><strong>Review together</strong><span class="step-detail">A teammate can open the issue, inspect the agent’s run and files, and approve the work or send it back.</span></span>
+                <span><strong>Review together</strong><span class="step-detail">Check the invoice layout and code with your team. Request changes or approve the release.</span></span>
               </label>
             </fieldset>
           </div>
