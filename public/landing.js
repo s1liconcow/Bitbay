@@ -8,6 +8,40 @@ function resumeWorkspaceLink() {
 resumeWorkspaceLink();
 window.addEventListener("hashchange", resumeWorkspaceLink);
 
+const walkthrough = document.querySelector("#walkthrough");
+const watch = document.querySelector(".watch-link");
+if (watch && walkthrough?.showModal) {
+  const video = walkthrough.querySelector("video");
+  function openWalkthrough() {
+    if (!walkthrough.open) walkthrough.showModal();
+    if (video.ended) video.currentTime = 0;
+    // A browser may require a second gesture. Native controls stay available.
+    video.play().catch(() => {});
+  }
+  watch.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openWalkthrough();
+  });
+  walkthrough.addEventListener("close", () => {
+    video.pause();
+    if (location.hash === "#walkthrough")
+      history.replaceState(null, "", location.pathname + location.search);
+    watch.focus({ preventScroll: true });
+  });
+  walkthrough.addEventListener("click", (event) => {
+    if (event.target === walkthrough) walkthrough.close();
+  });
+  const followLink = () => {
+    if (location.hash === "#walkthrough" && !walkthrough.open) {
+      walkthrough.showModal();
+      video.preload = "metadata";
+    }
+  };
+  window.addEventListener("hashchange", followLink);
+  followLink();
+}
+
 const scenes = [
   {
     phase: "created", status: "Created", duration: 2200,
@@ -54,7 +88,7 @@ function startEngineeringLoop(figure) {
 
   function schedule() {
     clearTimeout(timer);
-    const running = playing && inView && !document.hidden;
+    const running = playing && inView && !document.hidden && !walkthrough?.open;
     figure.dataset.running = String(running);
     figure.dataset.playing = String(playing);
     const action = playing ? "Pause animation" : "Play animation";
@@ -111,6 +145,7 @@ function startEngineeringLoop(figure) {
     }).observe(figure);
   }
   document.addEventListener("visibilitychange", schedule);
+  walkthrough?.addEventListener("toggle", schedule);
   render();
   controls.hidden = false;
 }

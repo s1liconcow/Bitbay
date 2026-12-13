@@ -40,6 +40,35 @@ const identityPages = {
   "/settings/access": "access",
 };
 const sessionName = "__Host-relaydeck-demo";
+// Browsers (especially mobile Safari) probe the beginning and end of the MP4.
+// Some asset adapters ignore Range. Stream full playback and slice only the
+// bundled walkthrough when a partial response is needed.
+async function walkthroughResponse(request, asset, headers) {
+  headers.set("Accept-Ranges", "bytes");
+  const range = request.headers.get("Range");
+  const match = range && /^bytes=(\d*)-(\d*)$/i.exec(range);
+  if (request.method !== "GET" || asset.status !== 200 || !match ||
+      (!match[1] && !match[2]) || request.headers.has("If-Range"))
+    return new Response(asset.body, { status: asset.status, headers });
+
+  let file;
+  const size = Number(headers.get("Content-Length")) || (file = await asset.blob()).size;
+  const start = match[1] ? Number(match[1]) : Math.max(size - Number(match[2]), 0);
+  const end = !match[1] || !match[2] ? size - 1 : Math.min(Number(match[2]), size - 1);
+  if (start > end) {
+    headers.set("Content-Range", "bytes */" + size);
+    headers.delete("Content-Length");
+    if (!file) await asset.body.cancel();
+    return new Response(null, { status: 416, headers });
+  }
+  headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+  headers.set("Content-Length", String(end - start + 1));
+  const body = start === 0 && end === size - 1
+    ? file || asset.body
+    : (file || await asset.blob()).slice(start, end + 1);
+  return new Response(body, { status: 206, headers });
+}
+
 function demoContext(ctx) {
   const raw = ctx.request.headers
     .get("Cookie")
@@ -466,7 +495,12 @@ async function main(request, env, execution) {
             : page.endsWith(".css") ? "text/css" : "text/javascript",
         },
       })
-    : await env.ASSETS.fetch(new Request(assetURL, { method: request.method }));
+    : await env.ASSETS.fetch(new Request(assetURL, {
+        method: request.method,
+        headers: page === "/walkthrough.mp4" && request.headers.has("Range") && !request.headers.has("If-Range")
+          ? { Range: request.headers.get("Range") }
+          : undefined,
+      }));
   const h = new Headers(asset.headers);
   let body = asset.body;
   if (asset.ok && ["/install.sh", "/install.ps1"].includes(page)) {
@@ -513,6 +547,8 @@ async function main(request, env, execution) {
   }
   h.set("Referrer-Policy", "no-referrer");
   h.set("X-Content-Type-Options", "nosniff");
+  if (page === "/walkthrough.mp4" && asset.ok)
+    return walkthroughResponse(request, asset, h);
   return new Response(body, { status: asset.status, headers: h });
 }
 export default {

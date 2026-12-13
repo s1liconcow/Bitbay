@@ -20,7 +20,9 @@
           <img src="/brand/bitbay.svg" width="126" height="29" alt="bitbay" />
         </a>
         <nav aria-label="Main navigation">
+          <a class="nav-features" href="#features">Features</a>
           <a class="nav-workflow" href="#workflow">How it works</a>
+          <a class="signin-link" href="/login">Sign in</a>
           <a class="signup-link" href="/signup">Sign up</a>
           <a class="self-host" href="https://github.com/s1liconcow/Bitbay#host-bitbay">Self-host <span class="arrow" aria-hidden="true"></span></a>
         </nav>
@@ -32,9 +34,33 @@
           <h1 id="hero-title">Your team’s<br /><em>software factory.</em></h1>
           <p class="hero-intro">Bitbay is an open-source workspace for Git, issues, and team chat. Turn a conversation into a task for AI agents, review their code, and approve the release.</p>
           <div class="hero-actions">
-            <a class="primary-action" href="/login">Sign in <span class="arrow" aria-hidden="true"></span></a>
-            <a class="features-link" href="#features">Explore features <span class="arrow" aria-hidden="true"></span></a>
+            <a class="primary-action" href="/app">
+              Try the demo <span class="arrow" aria-hidden="true"></span>
+            </a>
+            <a class="watch-link" href="/walkthrough.mp4" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+                <path d="M9.5 7.5 17 12l-7.5 4.5Z" fill="currentColor" />
+              </svg>
+              Watch walkthrough <span class="duration">0:52</span>
+            </a>
           </div>
+          <dialog id="walkthrough" aria-labelledby="walkthrough-title">
+            <header>
+              <h2 id="walkthrough-title">Add a feature in Bitbay</h2>
+              <form method="dialog">
+                <button aria-label="Close walkthrough" autofocus>
+                  <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="m4 4 12 12M16 4 4 16" fill="none" stroke="currentColor" stroke-width="1.8" />
+                  </svg>
+                </button>
+              </form>
+            </header>
+            <video controls playsinline preload="none" src="/walkthrough.mp4" poster="/walkthrough.webp" aria-labelledby="walkthrough-title">
+              <track kind="captions" src="/walkthrough.vtt" srclang="en" label="English" />
+              <a href="/walkthrough.mp4">Download the walkthrough</a>
+            </video>
+          </dialog>
         </div>
         <figure class="engineering-loop" data-phase="approved" aria-label="Example engineering loop">
           <div class="loop-map" role="img" aria-label="The Chief of Staff creates BIL-024. Antigravity designs the invoice and Codex opens PR #42. Code review passes. Design review sends the layout back for better contrast. Both agents revise their work on the same issue and both reviews approve it.">

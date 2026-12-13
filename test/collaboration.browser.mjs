@@ -44,6 +44,38 @@ async function workspace(t, route, width = 1280) {
   return page;
 }
 
+test("landing walkthrough waits for a click, supports captions, and stops on Escape", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(8000);
+  const media = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/walkthrough.mp4")) media.push(r);
+  });
+  await page.goto(new URL("/", url).href);
+  const watch = page.getByRole("link", { name: /Watch walkthrough/ });
+  const dialog = page.getByRole("dialog", { name: "Add a feature in Bitbay" });
+  const video = page.locator("#walkthrough video");
+  assert.equal(media.length, 0);
+  const captions = page.waitForResponse((r) => r.url().endsWith("/walkthrough.vtt"));
+  await watch.click();
+  await dialog.waitFor();
+  await video.evaluate((v) => { v.textTracks[0].mode = "showing"; });
+  assert.match((await captions).headers()["content-type"], /^text\/vtt/);
+  if (await video.evaluate((v) => v.canPlayType('video/mp4; codecs="avc1.640028"'))) {
+    await video.evaluate((v) => v.play());
+    assert.ok(media.length > 0);
+    assert.ok(await video.evaluate((v) => v.duration > 0 && !v.paused));
+  }
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.locator(".watch-link:focus").waitFor();
+  assert.ok(await video.evaluate((v) => v.paused));
+  await page.getByRole("link", { name: "Try the demo" }).click();
+  await page.locator(".shell").waitFor();
+  assert.equal(new URL(page.url()).pathname, "/app");
+});
+
 test("Slack-style completion, commands, edits and reactions", async (t) => {
   const page = await workspace(t, "channel/engineering");
   const input = page.getByLabel("Message #engineering", { exact: true });

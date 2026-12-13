@@ -1,0 +1,63 @@
+WEBVTT
+
+00:00:00.420 --> 00:00:02.300
+Let’s add a “Try the demo” button
+
+00:00:02.310 --> 00:00:03.524
+to Bitbay’s homepage.
+
+00:00:04.050 --> 00:00:06.690 line:14%
+In the engineering channel, type /issue,
+
+00:00:06.700 --> 00:00:08.434 line:14%
+then describe the change.
+
+00:00:08.650 --> 00:00:11.100 line:14%
+Give the button a label and a destination.
+
+00:00:11.110 --> 00:00:13.247 line:14%
+Here, it should open /app.
+
+00:00:13.620 --> 00:00:14.550 line:14%
+Press Enter.
+
+00:00:14.560 --> 00:00:16.890 line:14%
+Bitbay’s Chief of Staff creates an issue
+
+00:00:16.900 --> 00:00:18.580 line:14%
+and links it to your message.
+
+00:00:18.860 --> 00:00:22.135
+Open the issue to see the build
+and all three reviews.
+
+00:00:22.500 --> 00:00:26.116 line:14%
+Select Developer, then Diff
+to see exactly what changed.
+
+00:00:26.650 --> 00:00:28.480 line:14%
+The new link points to /app,
+
+00:00:28.490 --> 00:00:30.565 line:14%
+and the label matches our request.
+
+00:00:31.250 --> 00:00:35.634
+Back on the issue, check that QA,
+design, and security all passed.
+
+00:00:36.030 --> 00:00:37.620 line:14%
+You can request a revision,
+
+00:00:37.630 --> 00:00:39.646 line:14%
+or choose LGTM and ship.
+
+00:00:40.070 --> 00:00:43.857 line:14%
+Bitbay merges the reviewed commit
+and attaches a release ZIP.
+
+00:00:44.400 --> 00:00:46.907 line:14%
+Now test the button on the updated homepage.
+
+00:00:47.450 --> 00:00:50.554
+One click opens Orbit Studio,
+ready to explore.

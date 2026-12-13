@@ -2948,6 +2948,9 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.match(landing,/Your team’s<br \/><em>software factory\./);
   assert.match(landing,/href="\/login"/);
   assert.match(landing,/href="\/signup"/);
+  assert.match(landing,/href="\/app">\s*Try the demo/);
+  assert.match(landing,/<video [^>]*preload="none"[^>]*src="\/walkthrough\.mp4"/);
+  assert.match(landing,/<track kind="captions" src="\/walkthrough\.vtt"/);
   assert.match(landing,/href="#features"/);
   const features = landing.match(/<section id="features"[\s\S]*?<\/section>/)?.[0];
   assert.ok(features);
@@ -2965,6 +2968,30 @@ test("Bitbay serves its original landing page and opens the branded workspace th
   assert.equal(new URL(signedIn.url).pathname,"/app");
   assert.equal((await f.request("/bitbay-provider.mjs")).status,200);
   assert.equal(await (await f.request("/relaydeck-provider.mjs")).text(), await (await f.request("/bitbay-provider.mjs")).text());
+});
+
+test("landing walkthrough supports playback, seeking and suffix probes", async (t) => {
+  const f = await fixture({
+    ASSETS: { fetch: async () => new Response("0123456789", {
+      headers: { "Content-Type": "video/mp4", "Content-Length": "10" },
+    }) },
+  });
+  t.after(f.close);
+  for (const [range, status, contentRange, body] of [
+    ["bytes=0-1", 206, "bytes 0-1/10", "01"],
+    ["bytes=0-", 206, "bytes 0-9/10", "0123456789"],
+    ["bytes=6-99", 206, "bytes 6-9/10", "6789"],
+    ["bytes=-3", 206, "bytes 7-9/10", "789"],
+    ["bytes=10-", 416, "bytes */10", ""],
+    ["bytes=4-3", 416, "bytes */10", ""],
+    ["bytes=0-2,5-6", 200, null, "0123456789"],
+  ]) {
+    const response = await f.request("/walkthrough.mp4", undefined, { Range: range });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("Content-Range"), contentRange);
+    assert.equal(response.headers.get("Accept-Ranges"), "bytes");
+    assert.equal(await response.text(), body);
+  }
 });
 
 test("provider setup codes are private, revocable, time-limited and redeemable only once", async (t) => {
