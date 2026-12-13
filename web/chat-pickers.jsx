@@ -62,10 +62,20 @@ export function EmojiPicker({ user, pick, ...position }) {
       pick(current);
       return;
     }
-    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: 8, ArrowUp: -8 }[e.key];
-    if (!step) return;
+    let next;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const step = e.key === "ArrowLeft" ? -1 : 1;
+      next = (selected + step + rows.length) % rows.length;
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      // Stay in the same column, including when the final row is incomplete.
+      const columns = 8;
+      const column = selected % columns;
+      const count = Math.ceil((rows.length - column) / columns);
+      const step = e.key === "ArrowUp" ? -1 : 1;
+      const row = (Math.floor(selected / columns) + step + count) % count;
+      next = column + row * columns;
+    } else return;
     e.preventDefault();
-    const next = (selected + step + rows.length) % rows.length;
     select(next);
     grid.current.children[next].scrollIntoView({ block: "nearest" });
   }

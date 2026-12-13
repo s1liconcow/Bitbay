@@ -91,7 +91,16 @@ test("Slack-style completion, commands, edits and reactions", async (t) => {
   await input.press("Shift+Enter");
   await input.pressSequentially("ENG-142 ");
   await page.getByLabel("Insert emoji").click();
-  await page.getByLabel("Search emoji").fill("tada");
+  const search = page.getByLabel("Search emoji");
+  await search.fill("rocket");
+  await search.press("ArrowUp");
+  assert.equal(await page.locator(".emoji-pick .active").getAttribute("title"), ":rocket:");
+  await search.fill("heart");
+  await search.press("ArrowRight");
+  await search.press("ArrowUp");
+  await search.press("ArrowDown");
+  assert.equal(await page.locator(".emoji-pick .active").getAttribute("title"), ":heart_eyes:");
+  await search.fill("tada");
   await page.getByLabel("Search emoji").press("Enter");
   assert.equal(await input.inputValue(), "#releases 😄\nENG-142 🎉 ");
   await input.press("Enter");
