@@ -87,6 +87,12 @@ async function exchange(ctx, kind, client, grant) {
   const { data } = await remote(ctx, provider.token, params);
   check(typeof data.access_token === "string" && /^[\x21-\x7e]{8,16384}$/.test(data.access_token) &&
     (!data.token_type || data.token_type.toLowerCase() === "bearer"), denied, 422);
+  if (client.appAccess && typeof data.scope === "string") {
+    const granted = data.scope.split(/\s+/);
+    check((!client.appAccess.sqlite || granted.includes("d1.write")) &&
+      (!client.appAccess.objects || granted.includes("workers-r2.write")),
+      "Cloudflare did not grant the selected storage permissions. Reauthorize to try again.", 422);
+  }
   const lifetime = Number(data.expires_in);
   return {
     ...client, token: data.access_token, refresh: data.refresh_token || client.refresh,
@@ -127,8 +133,12 @@ function authorize(ctx, state, kind, client, verifier) {
     state, code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
   });
-  if (!client.slug) params.set("scope", provider.scope);
-  if (kind === "cloudflare") params.set("resource", provider.resource);
+  if (kind === "cloudflare") {
+    params.set("resource", provider.resource);
+    params.set("scope", provider.scope +
+      (client.appAccess.sqlite ? " d1.write" : "") +
+      (client.appAccess.objects ? " workers-r2.write" : ""));
+  } else if (!client.slug) params.set("scope", provider.scope);
   return provider.issuer + "/authorize?" + params;
 }
 
@@ -136,7 +146,7 @@ export async function oauthRequest(ctx, { storage, user }, path) {
   check(ctx.request.method === "POST", "Use POST.", 405);
   mutationOrigin(ctx.request, ctx.origin);
   admin(user);
-  const { kind, flow } = await bodyOf(ctx.request, 2048);
+  const { kind, flow, appAccess } = await bodyOf(ctx.request, 2048);
   check(typeof kind === "string" && Object.hasOwn(providers, kind), "Choose GitHub or Cloudflare.");
   const { state: s } = await readState(storage);
   if (path === "/api/oauth/status") {
@@ -153,7 +163,10 @@ export async function oauthRequest(ctx, { storage, user }, path) {
       response_types: ["code"], token_endpoint_auth_method: "none",
     });
     check(typeof data.client_id === "string" && data.client_id, "Cloudflare registration failed.", 502);
-    client = { clientId: data.client_id };
+    client = { clientId: data.client_id, appAccess: {
+      sqlite: appAccess?.sqlite === true,
+      objects: appAccess?.objects === true,
+    } };
   } else if (ctx.githubClientId && ctx.githubClientSecret) {
     client = { clientId: ctx.githubClientId, clientSecret: ctx.githubClientSecret };
   } else {

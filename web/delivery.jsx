@@ -173,13 +173,13 @@ function LaunchNotice({ site, issue, api }) {
   useEffect(() => {
     let active = true;
     api("/api/cloudflare/preview?issue=" + encodeURIComponent(issue.id))
-      .then(({ head, targetId, paths }) => {
+      .then(({ head, targetId, paths, modules }) => {
         if (!active) return;
         if (head === issue.flow.candidate.head && targetId === site.id)
-          setFiles(paths);
+          setFiles({ paths, modules });
         else
           setError(
-            "The release changed. Reopen this issue to check the public files.",
+            "The release changed. Reopen this issue to check the files.",
           );
       })
       .catch((e) => active && setError(e.message));
@@ -189,26 +189,34 @@ function LaunchNotice({ site, issue, api }) {
   }, [site.id, issue.flow.candidate.head]);
   return (
     <div class="note launch-note">
-      <p>
-        Web files from{" "}
-        <strong>
-          {site.directory === "."
-            ? "the repository root"
-            : site.directory + "/"}
-        </strong>{" "}
-        will be public at <strong>{site.url}</strong>
-      </p>
+      {site.directory && <p>
+        Web files from <strong>{site.directory === "." ? "the repository root" : site.directory + "/"}</strong>
+        {" "}will be public at <strong>{site.url}</strong>
+      </p>}
+      {site.app && <p>
+        {site.directory ? "Other requests" : <>Requests to <strong>{site.url}</strong></>} will run
+        {" "}<strong>.bitbay/worker.js</strong> with WebAssembly
+        {site.app.sqlite && ", SQLite (D1)"}
+        {site.app.objects && ", object storage (R2)"}.
+        {site.app.storage && " This code can read and change the selected app data."}
+      </p>}
       {error ? (
         <p class="form-error">{error}</p>
       ) : files ? (
-        <details>
-          <summary>
-            Review {files.length} public {files.length === 1 ? "file" : "files"}
-          </summary>
-          <pre>{files.join("\n")}</pre>
-        </details>
+        <>
+          {files.paths.length > 0 && <details>
+            <summary>
+              Review {files.paths.length} public {files.paths.length === 1 ? "file" : "files"}
+            </summary>
+            <pre>{files.paths.join("\n")}</pre>
+          </details>}
+          {files.modules && <details>
+            <summary>Review server modules ({files.modules.length})</summary>
+            <pre>{files.modules.join("\n")}</pre>
+          </details>}
+        </>
       ) : (
-        "Checking public files…"
+        "Checking release files…"
       )}
     </div>
   );

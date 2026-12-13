@@ -171,16 +171,54 @@ For a self-hosted deployment you can configure an OAuth App with callback `<orig
 
 Sync is manual and fast-forward only. If both sides changed, merge them with a Git client, push the merge to one side and sync again. Each link covers one branch pair. Other branches, tags, Git LFS data and submodule repositories stay separate. A Bitbay review branch under `runs/` can be pushed to the matching branch on GitHub. Pulling into a review branch is disabled to preserve the candidate under review. Bitbay supports up to 1,200 Git objects and 16 MiB of expanded history per branch, with an 8 MiB limit per GitHub pack and per object.
 
-## Launch a site with Cloudflare MCP
+## Launch a site or app with Cloudflare MCP
 
 1. In a private workspace, open **Integrations → Connect Cloudflare MCP** as an admin or owner. Select **Authorize Cloudflare** and approve access in Cloudflare. Choose an authorized account and connect it. Set up a workers.dev subdomain in Cloudflare first.
-2. Choose a project in the connection details or open **Repositories → Release target → Cloudflare MCP · Workers**. Set the public folder to a committed, browser-ready site containing `index.html`, for example `public` or `dist`. Build framework apps before committing the output. Bitbay runs no repository build command.
+2. Choose a project in the connection details or open **Repositories → Release target → Cloudflare MCP · Workers**. The default runtime is **Static site**. Set the public folder to a committed, browser-ready site containing `index.html`, for example `public` or `dist`. For server code, choose **Bitbay app · Worker + WebAssembly** as described below. Build framework apps before committing the output. Bitbay runs no repository build command.
 3. An operator can inspect the destination and expand the public file list in the issue. **Approve and launch** or a valid LGTM in the delivery thread publishes the approved commit to a stable, public `workers.dev` address for that workspace and repository. To publish the latest approved archive after connecting, open its issue and choose **Launch on Cloudflare**.
 4. Use **Open site** or **Copy link** on the release. The ZIP stays available. The impact monitor checks the public homepage and records HTTP status and latency. If deployment fails, correct the target or credentials and choose **Retry launch** on the issue.
 
 The public folder supports up to 2 MiB of static web files in one MCP request, including HTML, CSS, JavaScript, JSON, WebAssembly, images, media and fonts. Keep secrets and private data outside it. Bitbay skips dotfiles, dependency directories, symlinks, source maps and common package and credential files. For a root-level site, use `.` and put nested assets in `assets`, `static`, `images`, `fonts`, `css`, `js`, `media`, `audio` or `img`. Root-level JSON is limited to `manifest.json`. A dedicated public folder is safest.
 
 Bitbay sends fixed deployment operations to [Cloudflare’s MCP server](https://mcp.cloudflare.com/mcp) from the backend. It keeps the token out of models and linked providers. No local MCP configuration is needed. Disconnecting clears repository targets and removes the stored credential. Previously published sites remain online until disabled in Cloudflare.
+
+### Use SQLite, object storage and WebAssembly in a Bitbay app
+
+1. An admin selects **Bitbay app · Worker + WebAssembly** and enables the storage the app needs. If a choice is unavailable, use **Reauthorize Cloudflare for storage**. D1 and R2 each require their own optional account write permission. Enable R2 in Cloudflare before using it.
+2. Commit a bundled ES module at `.bitbay/worker.js`. Leave the public folder blank for an API-only app, or include a site. Cloudflare serves matching public assets first and sends other requests to the Worker. An API-only Worker should respond to `HEAD /` with a 2xx status for the impact monitor.
+3. Review the server modules, public files and enabled storage before approving. Approval deploys the Worker to the repository’s public address. Treat incoming requests as unauthenticated. Implement access checks in the Worker before exposing private data or accepting writes.
+
+Bitbay supplies the server-only module `./bitbay.js` at launch. Import it from `.bitbay/worker.js` without adding a copy to Git. Its exports use Cloudflare’s native APIs.
+
+| Export | Available in the app Worker |
+| --- | --- |
+| `sqlite` | The selected [D1 SQLite database](https://developers.cloudflare.com/d1/worker-api/d1-database/) (`env.DB`), including `prepare`, `bind` on statements and `batch`. |
+| `objects` | The selected private [R2 bucket](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) (`env.BUCKET`), including `put`, `get`, `list` and `delete`. |
+| `wasm` | [WebAssembly](https://developers.cloudflare.com/workers/runtime-apis/webassembly/javascript/). Import a sibling `.wasm` binary as a compiled module and instantiate it in the Worker. |
+
+This example uses both storage options and a compiled `.bitbay/answer.wasm` that exports an `answer()` function. It looks up an optional R2 object named `greeting.txt`.
+
+```js
+import { sqlite, objects, wasm } from "./bitbay.js";
+import module from "./answer.wasm";
+
+export default {
+  async fetch(request) {
+    if (request.method === "HEAD" && new URL(request.url).pathname === "/")
+      return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname !== "/api/answer")
+      return new Response(null, { status: 404 });
+    const { exports } = await wasm.instantiate(module);
+    const row = await sqlite.prepare("SELECT ? AS answer").bind(exports.answer()).first();
+    const greeting = await objects.get("greeting.txt");
+    return Response.json({ ...row, greeting: greeting ? await greeting.text() : "Hello" });
+  },
+};
+```
+
+The Worker entry point, sibling Wasm binaries and public assets share the 2 MiB limit. Use simple filenames such as `answer.wasm` with letters, digits, dots, hyphens or underscores, starting with a letter or digit. The server modules stay out of the public asset list. Static sites never execute files from `.bitbay/`.
+
+On first launch Bitbay creates the selected resources in the connected account under a unique name shown in the release settings. Each repository has its own storage, separate from Bitbay’s Git, workspace and mailbox data. Disabled storage exports are `undefined`. Removing a binding takes effect on the next launch. Changing the target or disconnecting leaves the data in Cloudflare, where usage and storage charges may continue.
 
 ## Email
 

@@ -4,10 +4,12 @@ import { Field, Form } from "./pages.jsx";
 
 // The workspace tab keeps its form and selection. The provider tab never
 // receives an opener reference, and the browser never receives a credential.
-export function Authorize({ api, kind, onReady, label }) {
+export function Authorize({ api, kind, onReady, label, appAccess }) {
   const [attempt, setAttempt] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sqlite, setSqlite] = useState(!!appAccess?.sqlite);
+  const [objects, setObjects] = useState(!!appAccess?.objects);
   const name = kind === "github" ? "GitHub" : "Cloudflare";
   async function begin() {
     const popup = window.open("about:blank", "_blank");
@@ -15,7 +17,9 @@ export function Authorize({ api, kind, onReady, label }) {
     setError("");
     setBusy(true);
     try {
-      const data = await api("/api/oauth/start", { kind });
+      const data = await api("/api/oauth/start", {
+        kind, ...(kind === "cloudflare" && { appAccess: { sqlite, objects } }),
+      });
       if (popup) popup.location.replace(data.url);
       setAttempt({ ...data, popup });
     } catch (err) {
@@ -51,6 +55,17 @@ export function Authorize({ api, kind, onReady, label }) {
     return () => { live = false; clearTimeout(timer); };
   }, [attempt]);
   return <div class="oauth-connect">
+    {kind === "cloudflare" && !attempt && <>
+      <p class="note">Optional account permissions let Bitbay create storage for approved apps. Static sites and Wasm need neither permission.</p>
+      <label class="check-line">
+        <input type="checkbox" checked={sqlite} disabled={busy} onChange={e => setSqlite(e.currentTarget.checked)} />
+        D1 write access for SQLite
+      </label>
+      <label class="check-line">
+        <input type="checkbox" checked={objects} disabled={busy} onChange={e => setObjects(e.currentTarget.checked)} />
+        R2 write access for object storage
+      </label>
+    </>}
     {attempt ? <>
       <p role="status" class="note">Waiting for approval on {name}…</p>
       <div class="inline-actions">
@@ -71,7 +86,7 @@ export function CloudflareConnect({ api, mutate, notify, open, modal }) {
       const result = await mutate(reconnect ? "integration.cloudflareReconnect" : "integration.connect", {
         kind: "cloudflare", id: reconnect, flow: grant.flow, accountId,
       });
-      if (modal.repo) open("releaseSettings", modal.repo, { selectCloudflare: true });
+      if (modal.repo) open("releaseSettings", modal.repo, { selectCloudflare: true, selectApp: modal.selectApp });
       else open("connected", result.id);
       notify("Cloudflare connected.");
     }}>
@@ -82,7 +97,7 @@ export function CloudflareConnect({ api, mutate, notify, open, modal }) {
           {grant.accounts.map(a => <option value={a.id}>{a.name}</option>)}
         </select>
       </Field>
-      : <Authorize api={api} kind="cloudflare" onReady={approve} />}
+      : <Authorize api={api} kind="cloudflare" onReady={approve} appAccess={modal.appAccess} />}
     {grant && <Button type="button" onClick={() => approve(null)}>Change authorization</Button>}
   </Form>;
 }

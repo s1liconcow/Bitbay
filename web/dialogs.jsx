@@ -214,7 +214,7 @@ function Search({ data, go, open, editable, user, initialQuery }) {
     </div>
   );
 }
-function ReleaseSettings({ data, repo, finish, open, selectCloudflare }) {
+function ReleaseSettings({ data, repo, finish, open, selectCloudflare, selectApp }) {
   const connection = data.integrations.find((c) => c.kind === "cloudflare");
   const [target, setTarget] = useState(
     selectCloudflare || repo.cloudflare
@@ -222,6 +222,8 @@ function ReleaseSettings({ data, repo, finish, open, selectCloudflare }) {
       : repo.deliveryProvider || "",
   );
   const cloudflare = target === "cloudflare";
+  const [app, setApp] = useState(!!(selectApp || repo.cloudflare?.app));
+  const canUse = key => !connection?.oauth || connection.appAccess?.[key];
   return (
     <Form
       label="Save release target"
@@ -232,7 +234,8 @@ function ReleaseSettings({ data, repo, finish, open, selectCloudflare }) {
           {
             repo: repo.id,
             ...(cloudflare
-              ? { cloudflare: connection.id, directory: b.directory }
+              ? { cloudflare: connection.id, directory: b.directory,
+                  ...(app && { app: { sqlite: !!b.sqlite, objects: !!b.objects } }) }
               : { provider: target }),
           },
           "Release target updated.",
@@ -258,24 +261,53 @@ function ReleaseSettings({ data, repo, finish, open, selectCloudflare }) {
       {cloudflare ? (
         connection ? (
           <>
-            <Field label="Public folder">
+            <Field label="Runtime">
+              <select value={app ? "app" : "static"} onChange={e => setApp(e.currentTarget.value === "app")}>
+                <option value="static">Static site</option>
+                <option value="app">Bitbay app · Worker + WebAssembly</option>
+              </select>
+            </Field>
+            {app && <>
+              <p class="note launch-note">
+                Commit <code>.bitbay/worker.js</code> and any sibling <code>.wasm</code> files.
+                Import <code>sqlite</code>, <code>objects</code> and <code>wasm</code> from <code>./bitbay.js</code> in your Worker.
+              </p>
+              <label class="check-line">
+                <input type="checkbox" name="sqlite" disabled={!canUse("sqlite") && !repo.cloudflare?.app?.sqlite}
+                  defaultChecked={!!repo.cloudflare?.app?.sqlite} />
+                SQLite database (D1)
+              </label>
+              <label class="check-line">
+                <input type="checkbox" name="objects" disabled={!canUse("objects") && !repo.cloudflare?.app?.objects}
+                  defaultChecked={!!repo.cloudflare?.app?.objects} />
+                Private object storage (R2)
+              </label>
+              {(!canUse("sqlite") || !canUse("objects")) && (
+                <Button type="button" icon="cloud" onClick={() => open("integration", "cloudflare", {
+                  connection: connection.id, appAccess: connection.appAccess, repo: repo.id, selectApp: true,
+                })}>Reauthorize Cloudflare for storage</Button>
+              )}
+              <p class="note launch-note">
+                Selected storage persists across releases. Cloudflare may charge for usage.
+                {repo.appStorage && <> Resource name <code>{repo.appStorage}</code></>}
+              </p>
+            </>}
+            <Field label={app ? "Public folder (optional)" : "Public folder"}>
               <input
                 name="directory"
-                required
+                required={!app}
                 maxLength={160}
-                defaultValue={repo.cloudflare?.directory || "public"}
+                defaultValue={repo.cloudflare?.directory ?? "public"}
                 placeholder="public"
               />
             </Field>
             <p class="note launch-note">
-              Choose a committed folder with an index.html, such as{" "}
-              <code>public</code> or <code>dist</code>. Use <code>.</code> for a
-              site at the repository root. Bitbay publishes up to 2 MiB of
-              static web files. Build the site before committing.
+              Choose a folder containing <code>index.html</code> or use <code>.</code> for the root.
+              {app && " Leave blank for a Worker only."} Commit up to 2 MiB total.
             </p>
             <p class="note launch-note">
-              Each approval, including LGTM in chat, will make these files
-              public on <strong>{connection.subdomain}.workers.dev</strong>.
+              Each approval, including LGTM in chat, will {app ? "run your Worker and publish any static files" : "publish these files"}
+              {" "}on <strong>{connection.subdomain}.workers.dev</strong>.
               Keep credentials and private files out of this folder.
               {repo.latestRelease &&
                 " To launch an existing release, open its issue after saving."}
@@ -505,10 +537,10 @@ export function Dialog({
               <p class="note launch-note">
                 Connected to <strong>{c.subdomain}.workers.dev</strong>.{" "}
                 {isAdmin
-                  ? "Choose a repository to set its public folder."
+                  ? "Choose a repository to configure a site or app."
                   : "An admin can enable launches for each repository."}
               </p>
-              {isAdmin && <Button icon="cloud" onClick={() => open("integration", "cloudflare", { connection: c.id })}>
+              {isAdmin && <Button icon="cloud" onClick={() => open("integration", "cloudflare", { connection: c.id, appAccess: c.appAccess })}>
                 Reauthorize Cloudflare
               </Button>}
               {isAdmin &&
@@ -525,7 +557,7 @@ export function Dialog({
                     <I n="git" />
                     <span class="grow">{repo.name}</span>
                     <small>
-                      {repo.cloudflare?.directory || "Set up launch"}
+                      {repo.cloudflare?.app ? "Bitbay app" : repo.cloudflare?.directory || "Set up launch"}
                     </small>
                     <I n="next" size={14} />
                   </button>
@@ -807,7 +839,7 @@ export function Dialog({
   }
   if (m.kind === "releaseSettings" && isAdmin) {
     const repo = data.repos.find((r) => r.id === m.id);
-    body = repo && <ReleaseSettings {...{ data, repo, finish, open }} selectCloudflare={m.selectCloudflare} />;
+    body = repo && <ReleaseSettings {...{ data, repo, finish, open }} selectCloudflare={m.selectCloudflare} selectApp={m.selectApp} />;
   }
   if (m.kind === "newIssue" && editable)
     body = <NewIssue modal={m} {...{ data, mutate, open, notify }} />;

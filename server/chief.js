@@ -144,7 +144,7 @@ const catalog = {
   "session.pause": "{id} pause an active run",
   "session.resume": "{id} resume a paused run",
   "delivery.start": "{id,repo?,builderTemplate?} start delivery on an existing issue",
-  "repo.delivery": "{repo,provider? OR cloudflare?,directory?} configure an existing release target. Omit both targets only to explicitly reset to archive delivery.",
+  "repo.delivery": "{repo,provider? OR cloudflare?,directory?,app?:{sqlite?:boolean,objects?:boolean}} configure a release target. Only enable an app or storage when explicitly requested. Cloudflare apps run .bitbay/worker.js with Wasm and optional D1 and R2. Omit app for static sites. Omit both targets only to explicitly reset to archive delivery.",
   "message.post": "{channel,body,parent?} post only if explicitly requested",
   "message.pin": "{id,on} pin or unpin",
   "message.react": "{id,emoji,on} add or remove emoji",
@@ -247,6 +247,8 @@ function snapshot(s, user, channel, people, hostedModel) {
       id: r.id,
       name: r.name,
       branches: Object.keys(r.refs),
+      ...(r.cloudflare && { cloudflare: r.cloudflare.connection, directory: r.cloudflare.directory,
+        app: r.cloudflare.app && { sqlite: r.cloudflare.app.sqlite, objects: r.cloudflare.app.objects } }),
     })),
     providers: d.providers.filter(p => !p.sample).map(({ id, name, harness, seen, catalog, deployCapable }) => ({
       catalog, deployCapable,

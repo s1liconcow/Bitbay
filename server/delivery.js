@@ -7,6 +7,7 @@ import { hasRole } from "../public/permissions.js";
 import { configureTemplate, selectedTemplates } from "./templates.js";
 import { laneFor, defaultLanes } from "../public/workflow.js";
 import { projectRepos } from "../public/skills.js";
+import { cloudflareInstructions, launchDescription } from "./cloudflare.js";
 
 export function logRun(r, text, kind = "event", actor) {
   r.log ||= [];
@@ -147,10 +148,7 @@ function build(s, i, opts = {}) {
     base: repo.refs.main || null,
     start: opts.start || repo.refs.main || null,
     prompt: repo.cloudflare
-      ? (opts.prompt || i.description) +
-        "\nThe approved site will launch on Cloudflare. Commit browser-ready static files (up to 2 MiB) including index.html in " +
-        JSON.stringify(repo.cloudflare.directory) +
-        ". Keep private data out of the site."
+      ? (opts.prompt || i.description) + "\n" + cloudflareInstructions(repo.cloudflare)
       : opts.prompt || i.description,
   });
   f.builder = r.id;
@@ -405,12 +403,7 @@ export function completeReview(s, i, r, report) {
       ". Reply with revision instructions."
     : names(all) +
       " have signed off. React :lgtm: to this message to ship, or reply with revisions." +
-      (site
-        ? " Approval will publish web files from " +
-          site.directory +
-          " to " +
-          site.url
-        : "");
+      (site ? launchDescription(site) : "");
   f.approvalMessage = flowPost(s, i, "chief", i.id + " · " + message, {
     decision: true,
     head: r.head,

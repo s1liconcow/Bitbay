@@ -406,7 +406,12 @@ test("Cloudflare and GitHub connections ask for approval and keep credentials ou
   await page.getByRole("button", { name: "Connect Cloudflare MCP" }).click();
   const dialog = page.getByRole("dialog");
   assert.equal(await dialog.locator("input[type=password]").count(), 0);
+  const sqlite = dialog.getByRole("checkbox", { name: /D1 write/ });
+  assert.equal(await sqlite.isChecked(), false);
+  await sqlite.check();
+  const start = page.waitForRequest(req => new URL(req.url()).pathname === "/api/oauth/start");
   await dialog.getByRole("button", { name: "Authorize Cloudflare" }).click();
+  assert.deepEqual((await start).postDataJSON().appAccess, { sqlite: true, objects: false });
   await dialog.getByLabel("Cloudflare account").waitFor();
   assert.equal(await dialog.locator("option").innerText(), "Approved account");
   await page.keyboard.press("Escape");
@@ -414,6 +419,40 @@ test("Cloudflare and GitHub connections ask for approval and keep credentials ou
   assert.equal(await dialog.locator("input[type=password]").count(), 0);
   await dialog.getByRole("button", { name: "Authorize GitHub" }).click();
   await dialog.getByText(/GitHub access approved/).waitFor();
+});
+
+test("Cloudflare release settings keep static launches as the default and submit only selected app storage", async t => {
+  const page = await workspace(t, "repo/vector-api/main", 390);
+  let state;
+  await page.route("**/api/state*", async route => {
+    const response = await route.fetch({ url: new URL("/api/state", url).href });
+    const json = await response.json();
+    Object.assign(json.user, { role: "admin", demo: false });
+    state = json.state;
+    state.integrations.push({ kind: "cloudflare", id: "cf", subdomain: "example",
+      oauth: true, appAccess: { sqlite: true, objects: false } });
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/command*", route => route.fulfill({ json: { state, result: {} } }));
+  await page.reload();
+  await page.getByRole("button", { name: "Release target" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel(/Ship approved releases/).selectOption("cloudflare");
+  const runtime = dialog.getByLabel("Runtime");
+  assert.equal(await runtime.inputValue(), "static");
+  assert.equal(await dialog.getByLabel("Public folder").inputValue(), "public");
+  await runtime.selectOption("app");
+  await dialog.getByLabel("SQLite database (D1)").check();
+  assert.equal(await dialog.getByLabel("Private object storage (R2)").isDisabled(), true);
+  await dialog.getByRole("button", { name: "Reauthorize Cloudflare for storage" }).waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await dialog.getByLabel("Public folder (optional)").fill("");
+  const command = page.waitForRequest(req => req.postDataJSON()?.type === "repo.delivery");
+  await dialog.getByRole("button", { name: "Save release target" }).click();
+  const payload = (await command).postDataJSON();
+  assert.equal(payload.cloudflare, "cf");
+  assert.equal(payload.directory, "");
+  assert.deepEqual(payload.app, { sqlite: true, objects: false });
 });
 
 test("review shows the active build and reviewer files together without previous revisions", async t => {

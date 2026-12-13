@@ -176,6 +176,7 @@ export async function configureIntegration(ctx, storage, user, b) {
       token: field(b.secret, "a Cloudflare API token", 500),
     };
     const connectionId = reconnect ? b.id : crypto.randomUUID();
+    const access = grant ? { oauth: true, appAccess: credentials.appAccess } : {};
     const secret = seal(JSON.stringify(credentials), key(ctx, storage.workspaceId, connectionId));
     const subdomain = await verifyCloudflare(ctx, credentials);
     return transact(storage, receipt, (s) => {
@@ -185,7 +186,7 @@ export async function configureIntegration(ctx, storage, user, b) {
         const existing = byId(s.integrations, connectionId, "Cloudflare connection");
         check(existing.kind === "cloudflare" && existing.subdomain === subdomain,
           "Choose the original Cloudflare account to keep your release targets.", 409);
-        Object.assign(existing, { secret, oauth: true });
+        Object.assign(existing, { secret, ...access });
         return { id: existing.id };
       }
       check(
@@ -200,7 +201,7 @@ export async function configureIntegration(ctx, storage, user, b) {
         name: "Cloudflare MCP",
         created: Date.now(),
         subdomain,
-        ...(grant && { oauth: true }),
+        ...access,
         secret,
       });
       return { id: connectionId };

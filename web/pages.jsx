@@ -468,7 +468,7 @@ export function Integrations({ data, open, user, go, mailbox }) {
       "Cloudflare MCP",
       "amber",
       "cloud",
-      "Launch approved sites and browser apps on Cloudflare Workers. Share a public workers.dev link and track site health.",
+      "Launch sites and Bitbay apps on Cloudflare Workers with SQLite, object storage and WebAssembly.",
     ],
   ];
   return (

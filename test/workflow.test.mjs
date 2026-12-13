@@ -1923,10 +1923,10 @@ function cloudflareFixture() {
   const accountId = "a".repeat(32);
   const secret = "test-cloudflare-token-123456789";
   const root = "/accounts/" + accountId + "/workers";
-  const calls = [], uploads = new Map(), probes = [];
+  const calls = [], uploads = new Map(), probes = [], databases = [], buckets = [];
   const remote = {
     credentials: { kind: "cloudflare", accountId, secret },
-    calls, uploads, probes,
+    calls, uploads, probes, databases, buckets,
     async cloudflareFetch(url, options) {
       if (options.method === "HEAD") {
         probes.push({ url, options });
@@ -1950,6 +1950,24 @@ function cloudflareFixture() {
             if (remote.settings) return { result: remote.settings };
             throw Error("HTTP 404 error code 10007");
           }
+          if (path === "/accounts/" + accountId + "/d1/database") {
+            if (method === "GET") return { result: databases.filter(d => d.name.includes(query.name)) };
+            assert.equal(method, "POST");
+            const db = { name: body.name, uuid: crypto.randomUUID() };
+            databases.push(db);
+            if (remote.lostCreate) {
+              remote.lostCreate = false;
+              throw Error("lost creation response");
+            }
+            return { result: db };
+          }
+          if (path === "/accounts/" + accountId + "/r2/buckets") {
+            if (method === "GET")
+              return { result: { buckets: buckets.filter(b => b.name.includes(query.name_contains)) } };
+            assert.equal(method, "POST");
+            buckets.push({ name: body.name });
+            return { result: body };
+          }
           if (path.endsWith("/assets-upload-session")) {
             remote.manifest = body.manifest;
             const hashes = new Set(Object.values(body.manifest).map((entry) => entry.hash));
@@ -1964,9 +1982,15 @@ function cloudflareFixture() {
           }
           if (method === "PUT") {
             assert.match(path, /\/workers\/scripts\/bitbay-site-[a-f0-9]{12}$/);
-            assert.deepEqual([...body.keys()], ["metadata"]);
             remote.settings = JSON.parse(await body.get("metadata").text());
-            assert.equal(remote.settings.assets.jwt, "complete");
+            if (!remote.settings.main_module) assert.deepEqual([...body.keys()], ["metadata"]);
+            if (remote.settings.assets) assert.equal(remote.settings.assets.jwt, "complete");
+            remote.modules = {};
+            for (const [name, part] of body) {
+              if (name === "metadata") continue;
+              assert.equal(part.name, name);
+              remote.modules[name] = { type: part.type, bytes: Buffer.from(await part.arrayBuffer()) };
+            }
             return { result: { id: "site" } };
           }
           if (path.endsWith("/subdomain")) {
@@ -1981,7 +2005,7 @@ function cloudflareFixture() {
         },
       };
       const value = await runInNewContext("(" + rpc.params.arguments.code + ")()", {
-        accountId, cloudflare, Blob, FormData,
+        accountId, cloudflare, Blob, FormData, atob,
       });
       const reply = { jsonrpc: "2.0", id: rpc.id, result: {
         resultType: "complete", content: [{ type: "text", text: JSON.stringify(value) }],
@@ -1996,7 +2020,7 @@ function cloudflareFixture() {
   return remote;
 }
 
-async function cloudflareWorkspace(t) {
+async function cloudflareWorkspace(t, extraFiles = []) {
   const remote = cloudflareFixture();
   const model = deliveryModel();
   const f = await fixture({
@@ -2010,6 +2034,7 @@ async function cloudflareWorkspace(t) {
         { path: "public/credentials.json", content: "private" },
         { path: "private.js", content: "private" },
         { path: "public/data.js.map", content: "private" },
+        ...extraFiles,
       ] } };
     } },
   });
@@ -2073,6 +2098,169 @@ test("Cloudflare MCP launches only approved web files, then probes the public si
   await doCommand("integration.disconnect", { id: connection });
   assert.equal((await state()).repos[0].cloudflare, undefined);
   assert.equal((await state()).releases[0].url, release.url);
+});
+
+test("Bitbay apps require explicit runtime approval and separate Worker code from published files", async t => {
+  const source = "export default { fetch() { return new Response('hello') } }";
+  const { state, connect, build, doCommand, api, remote } = await cloudflareWorkspace(t, [
+    { path: ".bitbay/worker.js", content: source },
+    { path: ".bitbay/secret.js", content: "private" },
+  ]);
+  const target = { repo: "site", cloudflare: await connect(), directory: "public" };
+  const configure = app => doCommand("repo.delivery", { ...target, app });
+  const app = { sqlite: true, objects: true };
+  const post = (type, args) => api("/api/command", { type, requestId: crypto.randomUUID(), ...args });
+  for (const bad of [true, [], { sqlite: "yes" }, { bucket: "bitbay-production" }, { id: "foreign" }])
+    assert.equal((await post("repo.delivery", { ...target, app: bad })).status, 400);
+  await configure({ sqlite: true });
+  const approval = await build();
+  const before = await state();
+  assert.match(before.runs.find(r => r.role === "developer").prompt, /\.bitbay\/worker\.js/);
+  assert.ok(before.messages.some(m => /SQLite/.test(m.body) && /worker\.js/.test(m.body)));
+  await configure(app);
+  assert.equal((await post("delivery.approve", approval)).status, 409);
+  const preview = (await api("/api/cloudflare/preview?issue=" + approval.id)).value;
+  assert.deepEqual(preview.paths, ['public/assets/game".js', "public/index.html"]);
+  assert.deepEqual(preview.modules, [".bitbay/worker.js"]);
+  assert.equal(remote.calls.length, 1);
+  await configure(app);
+  await doCommand("delivery.approve", { ...approval, targetId: preview.targetId });
+  const s = await state();
+  assert.equal(s.releases[0].deployStatus, "Shipped", s.issues[0].flow.error);
+  assert.deepEqual(Object.keys(remote.manifest).sort(), ['/assets/game".js', "/index.html"]);
+  assert.equal(remote.settings.main_module, "worker.js");
+  assert.equal(remote.modules["worker.js"].bytes.toString(), source);
+  assert.deepEqual(Object.keys(remote.modules).sort(), ["bitbay.js", "worker.js"]);
+  assert.deepEqual(remote.settings.bindings.find(b => b.name === "ASSETS"), { name: "ASSETS", type: "assets" });
+  assert.equal(remote.buckets.length, 1);
+  assert.equal(remote.databases.length, 1);
+});
+
+test("approved modules run in workerd with persistent D1, R2 and compiled WebAssembly", async t => {
+  const { cloudflareTarget, launchCloudflare } = await import("../server/cloudflare.js");
+  const { Miniflare } = await import("miniflare");
+  const remote = cloudflareFixture();
+  const auth = { accountId: remote.credentials.accountId, token: remote.credentials.secret };
+  const repo = { id: "site" };
+  const target = (repo, app) => cloudflareTarget({ workspaceId: "workspace" },
+    { integrations: [{ id: "cf", kind: "cloudflare", subdomain: "example" }] },
+    repo, { cloudflare: "cf", directory: "", app });
+  const app = { sqlite: true, objects: true };
+  const release = { id: "release-1", head: "approved", cloudflare: target(repo, app) };
+  // (module (func (export "answer") (result i32) i32.const 42))
+  const wasm = Buffer.from("0061736d010000000105016000017f03020100070a0106616e7377657200000a06010400412a0b", "hex");
+  const source = `
+    import { sqlite, objects, wasm } from "./bitbay.js";
+    import module from "./answer.wasm";
+    export default { async fetch(request, env) {
+      const { exports } = await wasm.instantiate(module);
+      await sqlite.prepare("CREATE TABLE IF NOT EXISTS visits (n INTEGER)").run();
+      await sqlite.prepare("INSERT INTO visits VALUES (?)").bind(exports.answer()).run();
+      const prior = await objects.get("binary");
+      await objects.put("binary", new Uint8Array([0, 255]));
+      return Response.json({
+        total: await sqlite.prepare("SELECT SUM(n) AS total FROM visits").first("total"),
+        bytes: prior ? [...new Uint8Array(await prior.arrayBuffer())] : [],
+        keys: Object.keys(env).sort()
+      });
+    } };
+  `;
+  const contents = { ".bitbay/worker.js": Buffer.from(source), ".bitbay/answer.wasm": wasm };
+  const db = {
+    files: async head => {
+      assert.equal(head, release.head);
+      return Object.fromEntries(Object.keys(contents).map(oid => [oid, { oid, mode: "100644" }]));
+    },
+    object: async oid => ({ body: contents[oid] }),
+  };
+  const launch = () => launchCloudflare(remote, auth, db, release);
+  remote.lostCreate = true;
+  await assert.rejects(launch, /Cloudflare/);
+  assert.equal(remote.databases.length, 1);
+  assert.equal(remote.settings, undefined);
+  await launch();
+  assert.equal(remote.databases.length, 1);
+  assert.equal(remote.buckets.length, 1);
+  assert.notEqual(remote.buckets[0].name, "bitbay-production");
+  const { bindings, main_module } = remote.settings;
+  assert.equal(remote.settings.assets, undefined);
+  assert.deepEqual(bindings.find(b => b.type === "d1"),
+    { type: "d1", name: "DB", id: remote.databases[0].uuid });
+  assert.deepEqual(bindings.find(b => b.type === "r2_bucket"),
+    { type: "r2_bucket", name: "BUCKET", bucket_name: remote.buckets[0].name });
+  assert.equal(bindings.length, 2);
+  assert.deepEqual(remote.modules["answer.wasm"].bytes, wasm);
+  const modules = {};
+  for (const [name, { type, bytes }] of Object.entries(remote.modules)) {
+    assert.equal(type, name.endsWith(".wasm") ? "application/wasm" : "application/javascript+module");
+    assert.ok(!bytes.includes(auth.token));
+    modules[name] = { type: name.endsWith(".wasm") ? "wasm" : "esm", contents: bytes };
+  }
+  const mf = new Miniflare({ cf: false, enableDevRegistry: false, workers: [{ config: {
+    name: "bitbay-app", compatibilityDate: remote.settings.compatibility_date,
+    manifest: { mainModule: main_module, modules },
+    env: { DB: { type: "d1", id: remote.databases[0].uuid }, BUCKET: { type: "r2", name: remote.buckets[0].name } },
+  } }] });
+  t.after(() => mf.dispose());
+  const fetchApp = async () => (await mf.dispatchFetch("https://app.example/api/count")).json();
+  assert.deepEqual(await fetchApp(), { total: 42, bytes: [], keys: ["BUCKET", "DB"] });
+  assert.deepEqual(await fetchApp(), { total: 84, bytes: [0, 255], keys: ["BUCKET", "DB"] });
+  release.id = "release-2";
+  release.cloudflare = target(repo, app);
+  await launch();
+  assert.deepEqual(remote.settings.bindings, bindings);
+  release.id = "release-3";
+  remote.settings.bindings.find(b => b.name === "DB").id = "unrelated";
+  await assert.rejects(launch, /storage changed/);
+  assert.equal(remote.calls.filter(c => c.startsWith("PUT ")).length, 2);
+  release.cloudflare = target({ id: "site" }, app);
+  remote.settings = undefined;
+  await launch();
+  assert.notEqual(remote.buckets[0].name, remote.buckets[1].name);
+  assert.notEqual(remote.databases[0].name, remote.databases[1].name);
+});
+
+test("app modules are opt-in, validated locally and get only requested bindings", async () => {
+  const { launchCloudflare } = await import("../server/cloudflare.js");
+  const remote = cloudflareFixture();
+  const auth = { accountId: remote.credentials.accountId, token: remote.credentials.secret };
+  const site = { directory: ".", worker: "bitbay-site-112233445566",
+    url: "https://bitbay-site-112233445566.example.workers.dev/" };
+  const release = { id: "rel-app", head: "approved", cloudflare: site };
+  const files = { "index.html": Buffer.from("site") };
+  const db = {
+    files: async () => Object.fromEntries(Object.keys(files).map(oid => [oid, {
+      mode: oid.endsWith("link.wasm") ? "120000" : "100644", oid,
+    }])),
+    object: async oid => ({ body: files[oid] }),
+  };
+  const launch = () => launchCloudflare(remote, auth, db, release);
+  site.app = {};
+  await assert.rejects(launch, /worker\.js/);
+  files[".bitbay/worker.js"] = Buffer.alloc(2 * 1024 * 1024);
+  await assert.rejects(launch, /2 MiB/);
+  files[".bitbay/worker.js"] = Buffer.from("throw Error('must never run inside MCP')");
+  files[".bitbay/bad.wasm"] = Buffer.from("invalid");
+  await assert.rejects(launch, /Invalid WebAssembly/);
+  delete files[".bitbay/bad.wasm"];
+  files[".bitbay/link.wasm"] = Buffer.from("elsewhere");
+  await assert.rejects(launch, /regular files/);
+  assert.equal(remote.calls.length, 0);
+  delete site.app;
+  await launch();
+  assert.deepEqual(Object.keys(remote.manifest), ["/index.html"]);
+  assert.deepEqual(remote.modules, {});
+  delete files[".bitbay/link.wasm"];
+  site.app = {};
+  await launch();
+  assert.deepEqual(remote.settings.bindings.map(b => b.name), ["ASSETS"]);
+  assert.equal(remote.calls.some(c => /\/d1\/|\/r2\//.test(c)), false);
+  assert.deepEqual(remote.modules["worker.js"].bytes, files[".bitbay/worker.js"]);
+  site.app = { objects: true, storage: "bitbay-app-" + crypto.randomUUID() };
+  await launch();
+  assert.deepEqual(remote.settings.bindings.map(b => b.name), ["ASSETS", "BUCKET"]);
+  assert.equal(remote.calls.some(c => c.includes("/d1/")), false);
+  assert.equal(remote.buckets.length, 1);
 });
 
 test("a prior archive can launch, rejects stale targets and recovers a lost MCP response without publishing twice", async (t) => {
@@ -5623,6 +5811,7 @@ test("Cloudflare MCP grants are scoped to the authorizing admin, rotate on expir
   const params = new URL(url).searchParams;
   assert.equal(params.get("redirect_uri"), f.origin + "/oauth/cloudflare/callback");
   assert.match(params.get("scope"), /workers-scripts.edit/);
+  assert.doesNotMatch(params.get("scope"), /d1|workers-r2/);
   challenge = params.get("code_challenge");
   const callback = "/oauth/cloudflare/callback?code=ok&state=" + params.get("state");
   assert.equal((await f.request(callback, null, { Cookie: "" })).status, 403);
@@ -5643,6 +5832,22 @@ test("Cloudflare MCP grants are scoped to the authorizing admin, rotate on expir
   assert.equal((await cloudflareCredentials(ctx, f.storage, await connection())).token, refreshed);
   const stored = JSON.stringify((await readState(f.storage)).state);
   for (const value of [secret, refreshed, "test-refresh-token"]) assert.ok(!stored.includes(value));
+  await f.doCommand("repo.create", { name: "runtime" });
+  const save = app => f.api("/api/command", { type: "repo.delivery", requestId: crypto.randomUUID(),
+    cloudflare: id, repo: "runtime", directory: "", app });
+  assert.equal((await save({ objects: true })).status, 409);
+  const access = await f.api("/api/oauth/start", { kind, appAccess: { sqlite: true } });
+  const sqlite = new URL(access.value.url).searchParams;
+  assert.match(sqlite.get("scope"), /d1\.write/);
+  assert.doesNotMatch(sqlite.get("scope"), /workers-r2/);
+  challenge = sqlite.get("code_challenge");
+  await f.request("/oauth/cloudflare/callback?code=ok&state=" + sqlite.get("state"));
+  await f.doCommand("integration.cloudflareReconnect", { id, flow: access.value.flow, accountId,
+    appAccess: { objects: true } });
+  assert.equal((await save({ objects: true })).status, 409);
+  assert.equal((await save({ sqlite: true })).status, 200);
+  const r2 = await f.api("/api/oauth/start", { kind, appAccess: { objects: true } });
+  assert.match(new URL(r2.value.url).searchParams.get("scope"), /workers-r2\.write/);
   const denied = (await start()).value;
   await f.request("/oauth/cloudflare/callback?error=access_denied&state=" + new URL(denied.url).searchParams.get("state"));
   assert.equal((await f.api("/api/oauth/status", { kind, flow: denied.flow })).value.status, "failed");

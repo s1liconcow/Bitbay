@@ -174,7 +174,7 @@ export async function executeSession(ctx, storage, job, guard) {
       r.role === "developer" || r.role === "delegate"
         ? "Reading repository and issue context."
         : r.role === "deploy"
-          ? "Publishing approved web files through Cloudflare MCP."
+          ? "Publishing the approved release through Cloudflare MCP."
           : r.role === "monitor"
             ? release?.cloudflare
               ? "Checking the public Cloudflare site."

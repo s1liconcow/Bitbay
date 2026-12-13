@@ -2311,3 +2311,5 @@ button.issue-property[aria-expanded="true"] {
 .anonymous-pull { display: flex; gap: 8px; align-items: center; font-size: 13px; }
 .form .anonymous-pull input { width: auto; min-height: 0; }
 .oauth-connect { min-width: 0; }
+.oauth-connect .check-line { margin: 8px 0; }
+.oauth-connect .check-line + .btn { margin-top: 6px; }

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import { Buffer } from "node:buffer";
 import { byId, check, field, Problem } from "./domain.js";
 import { boundedBytes, GitStore, validPath } from "./git.js";
 
 const endpoint = "https://mcp.cloudflare.com/mcp";
 const protocol = "2026-07-28";
-const denied = "Check the Cloudflare account and Workers Scripts edit permission. Reconnect Cloudflare if access expired.";
+const denied = "Check the Cloudflare account and Workers Scripts edit permission. For app storage, reauthorize Cloudflare with the selected D1 or R2 write access.";
 
 // Cloudflare's stateless Streamable HTTP transport. Only Bitbay's fixed
 // operations can be invoked. Never forward a remote error or tool transcript.
@@ -116,26 +117,56 @@ export async function verifyCloudflare(ctx, credentials) {
 }
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
+function appTarget(repo, connection, options) {
+  if (options === undefined) return;
+  check(
+    options && typeof options === "object" && !Array.isArray(options) &&
+      Object.entries(options).every(([k, v]) => ["sqlite", "objects"].includes(k) && typeof v === "boolean"),
+    "Select SQLite and object storage using the app settings.",
+  );
+  const { sqlite = false, objects = false } = options;
+  if (connection.oauth) {
+    check(
+      (!sqlite || connection.appAccess?.sqlite) && (!objects || connection.appAccess?.objects),
+      "Reauthorize Cloudflare with the selected D1 or R2 permissions first.",
+      409,
+    );
+  }
+  const app = { sqlite, objects };
+  if (sqlite || objects) {
+    // Allocate once, in the repository transaction. Never accept a resource
+    // name or ID from a project, its agents, or a release form.
+    repo.appStorage ||= "bitbay-app-" + crypto.randomUUID();
+    app.storage = repo.appStorage;
+  }
+  return app;
+}
+
 export function cloudflareTarget(storage, s, repo, b) {
   const connection = byId(s.integrations || [], b.cloudflare, "Cloudflare connection");
   check(
     !storage.demo && !repo.skillLibrary && connection.kind === "cloudflare" && !b.provider,
     "Choose a project repository and one release target.",
   );
-  const directory = field(b.directory, "the public folder", 160).replace(/\/$/, "");
+  const app = appTarget(repo, connection, b.app);
+  const apiOnly = app && (b.directory === "" || b.directory == null);
+  const directory = apiOnly ? "" : field(b.directory, "the public folder", 160).replace(/\/$/, "");
   check(
-    directory === "." || (validPath(directory) && !privatePath(directory)),
+    apiOnly || directory === "." || (validPath(directory) && !privatePath(directory)),
     "Enter a repository folder such as public or dist, or . for the root.",
   );
   check(/^[a-z0-9][a-z0-9-]*$/.test(repo.id), "Choose a repository with a valid Worker name.");
-  if (repo.cloudflare?.connection === connection.id && repo.cloudflare.directory === directory)
-    return repo.cloudflare;
+  const prior = repo.cloudflare;
+  if (prior?.connection === connection.id && prior.directory === directory &&
+      prior.app?.sqlite === app?.sqlite && prior.app?.objects === app?.objects)
+    return prior;
   const suffix = hash(storage.workspaceId + "/" + repo.id).slice(0, 12);
   const worker = "bitbay-" + repo.id.slice(0, 40) + "-" + suffix;
   return {
     id: crypto.randomUUID(),
     connection: connection.id,
     directory,
+    ...(app && { app }),
     worker,
     url: "https://" + worker + "." + connection.subdomain + ".workers.dev/",
   };
@@ -178,6 +209,7 @@ const privatePath = (path) =>
 // The root of a repository often includes server code. Only top-level web
 // files and conventional asset folders are eligible there.
 function publicEntries(tree, directory) {
+  if (!directory) return [];
   const prefix = directory === "." ? "" : directory + "/";
   const entries = [];
   for (const [path, file] of Object.entries(tree)) {
@@ -205,6 +237,56 @@ function publicEntries(tree, directory) {
   return entries;
 }
 
+// Only a single bundled entry point and its sibling Wasm modules go to
+// workerd. The .bitbay directory is always excluded from public assets.
+const entry = ".bitbay/worker.js";
+export function cloudflareInstructions({ app, directory }) {
+  const instructions = ["Launch on Cloudflare Workers. Commit up to 2 MiB total. Keep secrets out of all deployed files."];
+  if (directory)
+    instructions.push("Commit browser-ready static files including index.html in " + JSON.stringify(directory) + ".");
+  if (app) {
+    instructions.push(
+      "Commit one self-contained ES module at " + entry + " with export default { async fetch(request, env, ctx) { ... } }. " +
+      (directory ? "Static files are served first. " : "Return a 2xx response to HEAD / for health checks. ") +
+      "Implement authorization for private routes. Import the enabled server APIs from the provided ./bitbay.js module.",
+      "wasm is WebAssembly. Import compiled .wasm files alongside worker.js and call wasm.instantiate(module, imports).",
+    );
+    if (app.sqlite) instructions.push("sqlite is the app's D1 database (env.DB). Use prepared statements with bound values.");
+    if (app.objects) instructions.push("objects is the app's private R2 bucket (env.BUCKET).");
+  }
+  return instructions.join(" ");
+}
+
+export function launchDescription({ app, directory, url }) {
+  const actions = [];
+  if (directory) actions.push("publish web files from " + directory);
+  if (app) {
+    const access = ["WebAssembly"];
+    if (app.sqlite) access.push("SQLite (D1)");
+    if (app.objects) access.push("object storage (R2)");
+    actions.push("run " + entry + " with " + access.join(", "));
+  }
+  return " Approval will " + actions.join(" and ") + " at " + url;
+}
+
+const runtime = `import { env } from "cloudflare:workers";
+export const sqlite = env.DB;
+export const objects = env.BUCKET;
+export const wasm = WebAssembly;
+`;
+function appEntries(tree) {
+  check(tree[entry],
+    "Commit .bitbay/worker.js as a regular file to launch a Bitbay app.", 422);
+  check(!tree[".bitbay/bitbay.js"], "Bitbay supplies ./bitbay.js. Remove the conflicting file.", 422);
+  return Object.entries(tree).filter(([path]) =>
+    path === entry || /^\.bitbay\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.wasm$/.test(path)
+  ).map(([path, file]) => {
+    check(["100644", "100755"].includes(file.mode), "Use regular files for app modules.", 422);
+    return { path, name: path.slice(".bitbay/".length), oid: file.oid,
+      mime: path === entry ? "application/javascript+module" : types.wasm };
+  });
+}
+
 export async function launchPreview(storage, state, issue) {
   const flow = byId(state.issues, issue, "Issue").flow;
   const repo = byId(state.repos, flow?.repo, "Repository");
@@ -212,41 +294,59 @@ export async function launchPreview(storage, state, issue) {
   check(repo.cloudflare && head, "No Cloudflare launch is configured for this issue.", 409);
   const tree = await new GitStore(storage, repo.id).files(head);
   const paths = publicEntries(tree, repo.cloudflare.directory).map((e) => e.path);
-  return { head, targetId: repo.cloudflare.id, paths };
+  const modules = repo.cloudflare.app ? appEntries(tree).map(e => e.path) : undefined;
+  return { head, targetId: repo.cloudflare.id, paths, modules };
 }
 
-async function siteFiles(db, head, directory) {
+async function siteFiles(db, head, { directory, app }) {
   const tree = await db.files(head);
   const manifest = {},
-    assets = {};
+    assets = {}, modules = [];
   let total = 0;
-  for (const { name, oid, mime } of publicEntries(tree, directory)) {
+  async function read(oid) {
     const { body } = await db.object(oid);
     total += body.length;
     // Code Mode's 4 MiB request also needs the manifest and base64 overhead.
-    check(total <= 2 * 1024 * 1024, "Cloudflare launches support up to 2 MiB of web assets.", 413);
+    check(total <= 2 * 1024 * 1024, "Cloudflare launches support up to 2 MiB of web assets and app modules.", 413);
+    return body;
+  }
+  if (app) {
+    for (const { name, oid, mime } of appEntries(tree)) {
+      const body = await read(oid);
+      check(body.length, "Empty app module: " + name, 422);
+      if (mime === types.wasm)
+        check(WebAssembly.validate(body), "Invalid WebAssembly module: " + name, 422);
+      modules.push({ name, mime, base64: body.toString("base64") });
+    }
+    modules.push({ name: "bitbay.js", mime: "application/javascript+module",
+      base64: Buffer.from(runtime).toString("base64") });
+  }
+  for (const { name, oid, mime } of publicEntries(tree, directory)) {
+    const body = await read(oid);
     const key = hash(oid + ":" + mime).slice(0, 32);
     manifest["/" + name] = { hash: key, size: body.length };
     assets[key] = { mime, base64: body.toString("base64") };
   }
-  check(manifest["/index.html"].size, "The public index.html file is empty.", 422);
-  return { manifest, assets };
+  check(!directory || manifest["/index.html"].size, "The public index.html file is empty.", 422);
+  return { manifest, assets, modules };
 }
 
 // Code Mode runs this fixed program at Cloudflare. All repository bytes are
 // base64 data. Upload credentials stay inside this single MCP tool call.
 export async function launchCloudflare(ctx, credentials, db, release) {
   const site = release.cloudflare;
-  const files = await siteFiles(db, release.head, site.directory);
-  const tag = release.id + "-" + hash(site.directory).slice(0, 8);
-  const input = JSON.stringify({ ...files, worker: site.worker, url: site.url, tag });
+  const files = await siteFiles(db, release.head, site);
+  const target = site.app ? JSON.stringify([site.directory, site.app]) : site.directory;
+  const tag = release.id + "-" + hash(target).slice(0, 8);
+  const input = JSON.stringify({ ...files, worker: site.worker, url: site.url, app: site.app, tag });
   const result = await execute(
     ctx,
     credentials,
     `async () => {
-    const {worker, url, tag, manifest, assets} = ${input};
-    const root = "/accounts/" + accountId + "/workers", path = root + "/scripts/" + worker;
-    const call = async (method, path, body) => (await cloudflare.request({method, path, body})).result;
+    const {worker, url, tag, manifest, assets, modules, app} = ${input};
+    const account = "/accounts/" + accountId;
+    const root = account + "/workers", path = root + "/scripts/" + worker;
+    const call = async (method, path, body, query) => (await cloudflare.request({method, path, body, query})).result;
     const {subdomain} = await call("GET", root + "/subdomain");
     if (url !== "https://" + worker + "." + subdomain + ".workers.dev/") return {changed:true};
     let current;
@@ -256,7 +356,7 @@ export async function launchCloudflare(ctx, credentials, db, release) {
       if (!String(e).includes("HTTP 404") || !String(e).includes("10007")) throw e;
     }
     if (current && !current.tags?.includes(worker)) return {collision:true};
-    if (current?.annotations?.["workers/tag"] !== tag) {
+    async function uploadAssets() {
       const session = await call("POST", path + "/assets-upload-session", {manifest});
       let jwt = session.buckets.length ? null : session.jwt;
       for (const bucket of session.buckets) {
@@ -272,12 +372,47 @@ export async function launchCloudflare(ctx, credentials, db, release) {
         if (upload.result?.jwt) jwt = upload.result.jwt;
       }
       if (!jwt) throw Error("Incomplete asset upload");
+      return {jwt};
+    }
+    if (current?.annotations?.["workers/tag"] !== tag) {
       const metadata = {
-        compatibility_date:"2026-07-28", assets:{jwt}, tags:[worker],
+        compatibility_date:app ? "2026-12-13" : "2026-07-28", tags:[worker],
         annotations:{"workers/tag":tag}
       };
+      if (Object.keys(manifest).length) metadata.assets = await uploadAssets();
+      if (app) {
+        metadata.main_module = "worker.js";
+        const bindings = [];
+        metadata.bindings = bindings;
+        if (metadata.assets) bindings.push({name:"ASSETS", type:"assets"});
+        const name = app.storage;
+        if (app.sqlite) {
+          const url = account + "/d1/database";
+          const list = await call("GET", url, undefined, {name});
+          const found = list.find(db => db.name === name);
+          const prior = current?.bindings?.find(b => b.name === "DB");
+          if (prior && (prior.type !== "d1" || !found || prior.id !== found.uuid)) return {storageChanged:true};
+          const db = found || await call("POST", url, {name});
+          if (db.name !== name || !db.uuid) return {storageChanged:true};
+          bindings.push({type:"d1", name:"DB", id:db.uuid});
+        }
+        if (app.objects) {
+          const url = account + "/r2/buckets";
+          const {buckets} = await call("GET", url, undefined, {name_contains:name});
+          const found = buckets.find(bucket => bucket.name === name);
+          const prior = current?.bindings?.find(b => b.name === "BUCKET");
+          if (prior && (prior.type !== "r2_bucket" || !found || prior.bucket_name !== name)) return {storageChanged:true};
+          const bucket = found || await call("POST", url, {name});
+          if (bucket.name !== name) return {storageChanged:true};
+          bindings.push({type:"r2_bucket", name:"BUCKET", bucket_name:name});
+        }
+      }
       const form = new FormData();
       form.append("metadata", new Blob([JSON.stringify(metadata)], {type:"application/json"}));
+      for (const {name, mime, base64} of modules) {
+        const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+        form.append(name, new Blob([bytes], {type:mime}), name);
+      }
       await call("PUT", path, form);
     }
     const route = await call("POST", path + "/subdomain", {enabled:true, previews_enabled:false});
@@ -287,6 +422,7 @@ export async function launchCloudflare(ctx, credentials, db, release) {
   );
   check(!result?.changed, "The workers.dev subdomain changed. Reconnect Cloudflare.", 409);
   check(!result?.collision, "An unrelated Worker is already using this site address.", 409);
+  check(!result?.storageChanged, "Cloudflare app storage changed. Check the D1 database and R2 bucket before retrying.", 409);
   check(
     result?.enabled === true &&
       typeof result.deploymentId === "string" &&
@@ -297,7 +433,8 @@ export async function launchCloudflare(ctx, credentials, db, release) {
   return {
     deploymentId: result.deploymentId,
     url: site.url,
-    summary: "Launched " + Object.keys(files.manifest).length + " web files at " + site.url,
+    summary: site.app ? "Launched the Bitbay app at " + site.url
+      : "Launched " + Object.keys(files.manifest).length + " web files at " + site.url,
   };
 }
 
