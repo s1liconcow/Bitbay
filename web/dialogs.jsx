@@ -1,3 +1,4 @@
+import { CloudflareConnect } from "./oauth.jsx";
 import {
   TemplateEditor,
   TemplateProfile,
@@ -21,11 +22,10 @@ import {
   Empty,
   Pill,
   ago,
-  fmtTime,
 } from "./ui.jsx";
 import { workspaceQuery } from "./search.js";
 import { NewIssue, IssueHeader } from "./issue-fields.jsx";
-import { Form, Field, Diff, harnesses } from "./pages.jsx";
+import { Form, Field, harnesses } from "./pages.jsx";
 const names = {
   template: "Agent template",
   editTemplate: "Edit agent template",
@@ -381,71 +381,18 @@ export function Dialog({
     body = user.demo ? (
       <Access why="Create a private workspace to import, pull and push GitHub repositories." />
     ) : (
-      <GitHubConnect repo={m.id} branch={m.branch} {...{ data, integrationId, mutate, go, open, notify }} />
+      <GitHubConnect repo={m.id} branch={m.branch} {...{ data, integrationId, mutate, go, open, notify, api }} />
     );
   if (m.kind === "githubSync") {
     const connection = data.integrations?.find(c => c.kind === "github" && c.id === m.id);
     if (connection)
-      body = <GitHubSync {...{ connection, data, isAdmin, mutate, go, finish, notify }} />;
+      body = <GitHubSync {...{ connection, data, isAdmin, mutate, go, finish, notify, api }} />;
   }
   if (m.kind === "integration" && m.id === "cloudflare") {
     body = user.demo ? (
       <Access why="Create a private workspace to launch sites through Cloudflare MCP." />
     ) : (
-      isAdmin && (
-        <Form
-          label="Connect Cloudflare MCP"
-          icon="cloud"
-          submit={async (b) => {
-            const result = await mutate("integration.connect", {
-              ...b,
-              kind: "cloudflare",
-            });
-            if (m.repo)
-              open("releaseSettings", m.repo, { selectCloudflare: true });
-            else open("connected", result.id);
-            notify("Cloudflare connected.");
-          }}
-        >
-          <p class="note">
-            Set up a workers.dev subdomain in Workers &amp; Pages. Create an{" "}
-            <a
-              class="external-link"
-              href="https://dash.cloudflare.com/profile/api-tokens"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              API token <I n="up" size={12} />
-            </a>{" "}
-            with Workers Scripts edit access for this account only.
-          </p>
-          <Field label="Cloudflare account ID">
-            <input
-              data-focus
-              name="accountId"
-              required
-              pattern="[0-9a-fA-F]{32}"
-              placeholder="32 hexadecimal characters"
-              autoComplete="off"
-            />
-          </Field>
-          <Field label="Cloudflare API token">
-            <input
-              type="password"
-              name="secret"
-              minLength={16}
-              maxLength={500}
-              required
-              autoComplete="off"
-            />
-          </Field>
-          <p class="note">
-            Bitbay encrypts the token and uses it only with Cloudflare’s
-            official MCP server. Choose which repositories can launch after
-            connecting.
-          </p>
-        </Form>
-      )
+      isAdmin && <CloudflareConnect modal={m} {...{ api, mutate, open, notify }} />
     );
   } else if (m.kind === "integration") {
     const slack = m.id === "slack",
@@ -561,6 +508,9 @@ export function Dialog({
                   ? "Choose a repository to set its public folder."
                   : "An admin can enable launches for each repository."}
               </p>
+              {isAdmin && <Button icon="cloud" onClick={() => open("integration", "cloudflare", { connection: c.id })}>
+                Reauthorize Cloudflare
+              </Button>}
               {isAdmin &&
                 projectRepos(data).map((repo) => (
                   <button
@@ -1031,85 +981,7 @@ export function Dialog({
       );
   }
   if (m.kind === "run" && run)
-    body = (
-      <div class="dialog-body">
-        <div class="detail-top">
-          <span class="mono subtle">{run.id}</span>
-          <Pill tone="violet">{run.status}</Pill>
-        </div>
-        <h3 class="detail-title">
-          {data.issues.find((i) => i.id === run.issue)?.title}
-        </h3>
-        <div class="meta-line">
-          <span>
-            <I n="cpu" />
-            {run.harness}
-          </span>
-          <button onClick={() => go("repo", run.repo)}>
-            <I n="git" />
-            {run.repo}
-          </button>
-          <button onClick={() => open("issue", run.issue)}>
-            <I n="issue" />
-            {run.issue}
-          </button>
-        </div>
-        {run.summary && <p class="prose">{run.summary}</p>}
-        <h4>Run trace</h4>
-        <div class="trace">
-          {run.log.map((l) => (
-            <p>
-              <time>{fmtTime(l.at)}</time>
-              <span>{l.text}</span>
-            </p>
-          ))}
-        </div>
-        {run.status === "Review" && (
-          <>
-            <h4>Changes for review</h4>
-            <Diff {...{ api }} repo={run.repo} branch={run.branch} />
-          </>
-        )}
-        {editable && (
-          <div class="actions">
-            {["Queued", "Running"].includes(run.status) && (
-              <Button
-                onClick={() =>
-                  act(() =>
-                    finish("run.cancel", { id: run.id }, "Run cancelled."),
-                  )
-                }
-              >
-                Cancel run
-              </Button>
-            )}
-            {run.status === "Review" && (
-              <Button
-                primary
-                icon="merge"
-                onClick={() =>
-                  act(() =>
-                    finish(
-                      "run.merge",
-                      { id: run.id },
-                      "Changes merged to main.",
-                    ),
-                  )
-                }
-              >
-                Merge to main
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  if (
-    m.kind === "run" &&
-    run &&
-    (run.role || run.sample || run.streamed || ["Queued", "Running", "Paused"].includes(run.status))
-  )
-    body = <Session {...{ run, data, user, open, go, mutate, notify, api }} />;
+    body = <Session key={run.id} {...{ run, data, user, open, go, mutate, notify, api }} />;
   const issuePairing = async (b) => setPairing(await mutate("provider.pair", b));
   if (m.kind === "linkProvider")
     body = user.demo ? (

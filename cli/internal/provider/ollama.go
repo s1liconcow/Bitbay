@@ -73,6 +73,7 @@ func (s *session) generate(ctx context.Context, system, prompt string, format an
 	if s.effort != "" && s.effort != "default" {
 		data["think"] = s.effort
 	}
+	s.observe(event{Type: "turn.started"})
 	res, err := ollamaRequest(ctx, "generate", data)
 	if err != nil {
 		return "", err

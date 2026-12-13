@@ -6,6 +6,7 @@ import { h } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
 import {
   I,
+  CopyButton,
   Avatar,
   Empty,
   Button,
@@ -186,8 +187,8 @@ export function Repos({ data, go }) {
     </div>
   );
 }
-export function Repository({ data, id, api, open, editable, user, initialBranch }) {
-  const [branch, B] = useState(initialBranch || "main"),
+export function Repository({ data, id, api, open, editable, user, initialBranch, go }) {
+  const branch = initialBranch || "main",
     [path, P] = useState(""),
     [tab, T] = useState("files"),
     [v, V] = useState(null),
@@ -224,17 +225,19 @@ export function Repository({ data, id, api, open, editable, user, initialBranch 
             class="branch-select"
             value={branch}
             onChange={(e) => {
-              B(e.target.value);
-              P("");
+              go("repo", id, e.target.value);
             }}
           >
-            {Object.keys(v?.refs || { main: "" }).map((b) => (
+            {Object.keys(v?.refs || { [branch]: "" }).map((b) => (
               <option>{b}</option>
             ))}
           </select>
         </div>
         <div class="inline-actions">
-          {!branch.startsWith("runs/") && (github || ["admin", "owner"].includes(user?.role)) && (
+          <CopyButton label="Copy branch link" value={location.origin + "/app" +
+            (user.demo ? "" : "?workspace=" + encodeURIComponent(user.workspaceId)) +
+            "#repo/" + encodeURIComponent(id) + "/" + encodeURIComponent(branch)} />
+          {(github || ["admin", "owner"].includes(user?.role)) && (
             <Button icon="github" onClick={() => github
               ? open("githubSync", github.id)
               : open("github", id, { branch })}>

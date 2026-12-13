@@ -4,7 +4,7 @@ import { boundedBytes, GitStore, validPath } from "./git.js";
 
 const endpoint = "https://mcp.cloudflare.com/mcp";
 const protocol = "2026-07-28";
-const denied = "Check the Cloudflare account ID, API token and Workers Scripts edit permission.";
+const denied = "Check the Cloudflare account and Workers Scripts edit permission. Reconnect Cloudflare if access expired.";
 
 // Cloudflare's stateless Streamable HTTP transport. Only Bitbay's fixed
 // operations can be invoked. Never forward a remote error or tool transcript.
@@ -80,12 +80,24 @@ async function execute(ctx, { accountId, token }, code) {
   }
 }
 
+export async function cloudflareAccounts(ctx, token) {
+  const result = await execute(ctx, { token }, `async () => {
+    const res = await cloudflare.request({method:"GET", path:"/accounts", query:{per_page:50}});
+    return res.result.map(a => ({id:a.id, name:a.name}));
+  }`);
+  check(Array.isArray(result) && result.length, "No accessible Cloudflare accounts.", 422);
+  return result.map(({ id, name }) => {
+    check(/^[0-9a-f]{32}$/.test(id), "Invalid Cloudflare account.", 502);
+    return { id, name: String(name).slice(0, 120) };
+  });
+}
+
 export async function verifyCloudflare(ctx, credentials) {
   check(
     /^[0-9a-f]{32}$/.test(credentials.accountId),
     "Enter the 32-character Cloudflare account ID.",
   );
-  check(/^[\w.-]{16,500}$/.test(credentials.token), "Enter a Cloudflare API token.");
+  check(credentials.clientId || /^[\w.-]{16,500}$/.test(credentials.token), "Enter a Cloudflare API token.");
   const info = await execute(
     ctx,
     credentials,

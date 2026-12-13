@@ -73,7 +73,7 @@ function gitHub(ctx, remote, token, push = false) {
         await res.body?.cancel();
         if ([401, 403, 404].includes(res.status))
           throw new Problem(
-            "Check the GitHub repository and token. This action needs Contents " +
+            "Check the GitHub repository and approved access. This action needs Contents " +
               (push ? "read and write" : "read") +
               " access.",
             403,
@@ -157,7 +157,7 @@ function gitHub(ctx, remote, token, push = false) {
       const { lines } = unpackLines(bytes);
       check(
         lines[0] === "unpack ok" && lines[1] === "ok " + target.ref,
-        "GitHub rejected the push. Check for new commits, branch protection or token restrictions.",
+        "GitHub rejected the push. Check for new commits, branch protection or access restrictions.",
         409,
       );
     },
@@ -178,8 +178,8 @@ function checkMapping(s, id, repo, localBranch) {
 
 function localHead(repo, branch) {
   check(
-    typeof branch === "string" && Object.hasOwn(repo.refs, branch) && !branch.startsWith("runs/"),
-    "Choose an existing, non-review Bitbay branch.",
+    typeof branch === "string" && Object.hasOwn(repo.refs, branch),
+    "Choose an existing Bitbay branch.",
   );
   return repo.refs[branch];
 }
@@ -189,8 +189,9 @@ export async function configureGitHub(ctx, storage, user, b, receipt, id, secret
   const prior = state.receipts.find((r) => r.id === receipt);
   if (prior) return { state, result: prior.result };
   if (b.type === "integration.connect") {
-    const remote = repository(b.remote),
-      token = credential(b.token);
+    const remote = repository(b.remote);
+    const grant = b.flow ? await secrets.authorize() : null;
+    const token = grant ? grant.credentials.token : credential(b.token);
     const client = gitHub(ctx, remote, token);
     const importing = !b.repo;
     const repo = importing
@@ -198,11 +199,20 @@ export async function configureGitHub(ctx, storage, user, b, receipt, id, secret
       : byId(state.repos, b.repo, "Repository").id;
     const localBranch = importing ? "main" : b.localBranch || "main";
     checkMapping(state, id, repo, localBranch);
-    const secret = token ? secrets.seal(id, token) : null;
-    const target = await client.discover(b.branch ? branchName(b.branch) : null);
+    const review = typeof localBranch === "string" && localBranch.startsWith("runs/");
+    if (review) {
+      check(token && (!b.branch || b.branch === localBranch),
+        "Publish review changes to the matching GitHub review branch only.");
+      check(state.runs.some(r => r.repo === repo && r.branch === localBranch && r.head &&
+        r.head === localHead(byId(state.repos, repo, "Repository"), localBranch)),
+        "Wait for the review commit before linking this branch.", 409);
+    }
+    const secret = token ? secrets.seal(id, grant ? JSON.stringify(grant.credentials) : token) : null;
+    const target = await client.discover(review ? localBranch : b.branch ? branchName(b.branch) : null);
     if (!importing) localHead(await ensureRepo(storage, repo), localBranch);
     if (importing) await client.pull(storage, repo, target);
     return transact(storage, receipt, (s) => {
+      grant?.consume(s);
       checkMapping(s, id, repo, localBranch);
       const created = Date.now();
       if (importing)
@@ -217,6 +227,7 @@ export async function configureGitHub(ctx, storage, user, b, receipt, id, secret
         localBranch,
         secret,
         hasToken: !!secret,
+        ...(grant && { oauth: true }),
         created,
         head: target.head,
         lastEvent: importing ? created : 0,
@@ -248,16 +259,21 @@ export async function configureGitHub(ctx, storage, user, b, receipt, id, secret
     return current;
   };
   if (b.type === "integration.githubToken") {
-    const token = credential(b.token);
-    const secret = token ? secrets.seal(c.id, token) : null;
+    const grant = b.flow ? await secrets.authorize() : null;
+    const token = grant ? grant.credentials.token : credential(b.token);
+    const secret = token ? secrets.seal(c.id, grant ? JSON.stringify(grant.credentials) : token) : null;
     await gitHub(ctx, c.remote, token).discover(c.branch);
     return transact(storage, receipt, (s) => {
-      Object.assign(active(s), { secret, hasToken: !!secret });
+      grant?.consume(s);
+      Object.assign(active(s), { secret, hasToken: !!secret, oauth: !!grant });
       return { id: c.id };
     });
   }
 
   const push = b.type === "integration.githubPush";
+  // Never let an import replace the commit under review or its approval.
+  if (c.localBranch.startsWith("runs/"))
+    check(push && c.localBranch === c.branch, "Review branches can only be pushed to their matching GitHub branch.", 403);
   const tip = (s) => localHead(byId(s.repos, c.repo, "Repository"), c.localBranch);
   const previous = tip(state);
   const unchanged = (s) =>
@@ -267,8 +283,8 @@ export async function configureGitHub(ctx, storage, user, b, receipt, id, secret
       409,
     );
   unchanged(state);
-  check(!push || c.secret, "Add a GitHub token with Contents read and write access to push.", 403);
-  const token = c.secret ? secrets.open(c.id, c.secret) : "";
+  check(!push || c.secret, "Connect GitHub with Contents read and write access to push.", 403);
+  const token = c.oauth ? (await secrets.refresh(c)).token : c.secret ? secrets.open(c.id, c.secret) : "";
   const client = gitHub(ctx, c.remote, token, push);
   const target = await client.discover(c.branch);
   const head = push ? previous : target.head;

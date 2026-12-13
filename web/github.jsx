@@ -1,34 +1,7 @@
+import { Authorize } from "./oauth.jsx";
 import { useState } from "preact/hooks";
 import { Field, Form } from "./pages.jsx";
 import { I, Button, ago } from "./ui.jsx";
-
-function TokenField({ optional = false }) {
-  return (
-    <Field label={"GitHub personal access token" + (optional ? " (optional)" : "")}>
-      <input
-        name="token"
-        type="password"
-        autoComplete="off"
-        required={!optional}
-        maxLength={500}
-        placeholder="github_pat_…"
-      />
-      <small class="note">
-        Public pulls need no token. For private repositories or pushes, use a{" "}
-        <a
-          class="external-link"
-          href="https://github.com/settings/personal-access-tokens/new"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          fine-grained token <I n="up" size={12} />
-        </a>{" "}
-        for this repository. Grant Contents read access for pulls or read and write for pushes.
-        Bitbay encrypts the token for workspace admins to use.
-      </small>
-    </Field>
-  );
-}
 
 function suggestedName(remote) {
   return remote
@@ -43,11 +16,14 @@ function suggestedName(remote) {
     .slice(0, 60);
 }
 
-export function GitHubConnect({ data, repo, branch, integrationId, mutate, go, open, notify }) {
+export function GitHubConnect({ api, data, repo, branch, integrationId, mutate, go, open, notify }) {
+  const [grant, approve] = useState(null);
+  const [anonymous, publicPull] = useState(false);
   const [selected, select] = useState(repo || "");
   const [remote, setRemote] = useState("");
   const [name, setName] = useState(null);
   const [local, setLocal] = useState(branch || "main");
+  const review = local.startsWith("runs/");
   const branches = Object.keys(data.repos.find((r) => r.id === selected)?.refs || {});
   if (!branches.length) branches.push("main");
   const linked = data.integrations?.some(
@@ -57,10 +33,11 @@ export function GitHubConnect({ data, repo, branch, integrationId, mutate, go, o
     <Form
       label={selected ? "Link repository" : "Import repository"}
       icon={selected ? "link" : "arrowdown"}
-      disabled={linked}
+      disabled={linked || (!grant && (review || !anonymous))}
       submit={async (values) => {
         const result = await mutate("integration.connect", {
           ...values,
+          flow: !review && anonymous ? undefined : grant.flow,
           integrationId,
           kind: "github",
         });
@@ -85,7 +62,8 @@ export function GitHubConnect({ data, repo, branch, integrationId, mutate, go, o
         />
       </Field>
       <Field label="GitHub branch">
-        <input name="branch" placeholder="Use the default branch" maxLength={240} />
+        {review ? <input key="review" name="branch" value={local} readOnly />
+          : <input key="remote" name="branch" placeholder="Use the default branch" maxLength={240} />}
       </Field>
       <Field label="Bitbay repository">
         <select
@@ -106,7 +84,7 @@ export function GitHubConnect({ data, repo, branch, integrationId, mutate, go, o
         <Field label="Bitbay branch">
           <select name="localBranch" value={local} onChange={(e) => setLocal(e.target.value)}>
             {branches
-              .filter((b) => !b.startsWith("runs/"))
+              .filter((b) => !b.startsWith("runs/") || data.runs.some(r => r.repo === selected && r.branch === b && r.head))
               .map((b) => (
                 <option value={b}>{b}</option>
               ))}
@@ -129,21 +107,27 @@ export function GitHubConnect({ data, repo, branch, integrationId, mutate, go, o
         <p class="form-error">This Bitbay branch already has a GitHub connection.</p>
       ) : (
         <p class="note">
-          {selected
+          {review ? "Review branches can only be pushed to the matching GitHub branch. The Bitbay review stays read-only." : selected
             ? "Linking leaves both histories intact. For a first push, use an empty GitHub repository or a new branch."
             : "Imports this branch and its history into main. Everyone in this workspace will have read access."}
         </p>
       )}
-      <TokenField optional />
+      {(review || !anonymous) && (grant
+        ? <p class="note">GitHub access approved. <Button type="button" onClick={() => approve(null)}>Change account</Button></p>
+        : <>
+            <p class="note">Approve repository access on GitHub. Workspace admins can pull and push using this connection.</p>
+            <Authorize api={api} kind="github" onReady={approve} />
+          </>)}
+      {!review && <label class="anonymous-pull"><input type="checkbox" checked={anonymous}
+        onChange={e => publicPull(e.currentTarget.checked)} /> Public repository · pull only without signing in</label>}
     </Form>
   );
 }
 
-export function GitHubSync({ connection: c, data, isAdmin, mutate, finish, go, notify }) {
+export function GitHubSync({ api, connection: c, data, isAdmin, mutate, finish, go, notify }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [editing, setEditing] = useState(false);
   const head = data.repos.find((r) => r.id === c.repo).refs[c.localBranch];
   const run = async (action, fn) => {
     if (busy) return;
@@ -181,7 +165,7 @@ export function GitHubSync({ connection: c, data, isAdmin, mutate, finish, go, n
           </span>
           <code>{head.slice(0, 7)}</code>
         </button>
-        <a href={"https://github.com/" + c.remote} target="_blank" rel="noopener noreferrer">
+        <a href={"https://github.com/" + c.remote + "/tree/" + c.branch.split("/").map(encodeURIComponent).join("/")} target="_blank" rel="noopener noreferrer">
           <I n="github" />
           <span>
             <strong>
@@ -226,14 +210,14 @@ export function GitHubSync({ connection: c, data, isAdmin, mutate, finish, go, n
               <Button
                 primary
                 icon={busy === "pull" ? "load" : "arrowdown"}
-                disabled={!!busy || editing}
+                disabled={!!busy || c.localBranch.startsWith("runs/")}
                 onClick={() => sync(false)}
               >
                 {busy === "pull" ? "Pulling…" : "Pull from GitHub"}
               </Button>
               <Button
                 icon="arrowup"
-                disabled={!c.hasToken || !!busy || editing}
+                disabled={!c.hasToken || !!busy}
                 onClick={() => {
                   setConfirm(head);
                   setError("");
@@ -250,34 +234,13 @@ export function GitHubSync({ connection: c, data, isAdmin, mutate, finish, go, n
           )}
           {!confirm && (
             <>
-              {!c.hasToken && !editing && <p class="note">Add a token to enable pushes.</p>}
-              {editing ? (
-                <Form
-                  label="Save token"
-                  secondary={
-                    <Button type="button" onClick={() => setEditing(false)}>
-                      Cancel
-                    </Button>
-                  }
-                  submit={async ({ token }) => {
-                    await mutate("integration.githubToken", { token, id: c.id });
-                    setEditing(false);
-                    notify("GitHub token saved.");
-                  }}
-                >
-                  <TokenField />
-                </Form>
-              ) : (
-                <div class="github-settings">
-                  <Button
-                    disabled={!!busy}
-                    onClick={() => {
-                      setEditing(true);
-                      setError("");
-                    }}
-                  >
-                    {c.hasToken ? "Replace token" : "Add token"}
-                  </Button>
+              {!c.hasToken && <p class="note">Authorize GitHub to enable pushes.</p>}
+              <div class="github-settings">
+                  {!busy && <Authorize api={api} kind="github" label={c.hasToken ? "Reauthorize GitHub" : "Authorize GitHub"}
+                    onReady={({ flow }) => run("connect", async () => {
+                      await mutate("integration.githubToken", { flow, id: c.id });
+                      notify("GitHub access updated.");
+                    })} />}
                   <Button
                     icon="unplug"
                     disabled={!!busy}
@@ -293,8 +256,7 @@ export function GitHubSync({ connection: c, data, isAdmin, mutate, finish, go, n
                   >
                     Disconnect
                   </Button>
-                </div>
-              )}
+              </div>
             </>
           )}
         </>

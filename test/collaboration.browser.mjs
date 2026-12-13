@@ -367,3 +367,76 @@ test("mention links highlight the right reply and keep the composer in the threa
   await page.locator(".channel-work").getByText("ENG-142").click();
   await page.getByRole("dialog", { name: "Issue details" }).waitFor();
 });
+
+test("inspect an active assignment, preview a report inline, and reload a candidate branch", async t => {
+  const page = await workspace(t, "runs/run-83", 390);
+  await page.locator(".agent-prompt p").waitFor();
+  assert.ok((await page.locator(".agent-prompt p").innerText()).length > 0);
+  await page.goto(url + "runs/run-78");
+  await page.getByRole("button", { name: /Artifacts/ }).click();
+  await page.getByRole("button", { name: /keyboard-review.md/ }).click();
+  await page.locator(".artifact-preview pre").filter({ hasText: "Keep the focus ring visible" }).waitFor();
+  assert.ok(await page.getByRole("link", { name: "Download keyboard-review.md" }).isVisible());
+  assert.ok(await page.locator(".artifact-preview").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.goto(url + "issues/ENG-141");
+  await page.getByRole("button", { name: "View branch" }).click();
+  await page.waitForURL(/#repo\/vector-api\/runs%2Fdemo-events-review/);
+  await page.getByRole("button", { name: "src/events.js" }).click();
+  await page.reload();
+  await page.getByRole("button", { name: "src/events.js" }).waitFor();
+  assert.equal(await page.getByLabel("Branch", { exact: true }).inputValue(), "runs/demo-events-review");
+  await page.getByRole("button", { name: "Copy branch link" }).waitFor();
+  await page.getByLabel("Branch", { exact: true }).selectOption("main");
+  await page.waitForURL(/#repo\/vector-api\/main/);
+});
+
+test("Cloudflare and GitHub connections ask for approval and keep credentials out of the forms", async t => {
+  const page = await workspace(t, "integrations");
+  await page.route("**/api/state*", async route => {
+    const response = await route.fetch({ url: new URL("/api/state", url).href });
+    const json = await response.json();
+    Object.assign(json.user, { role: "admin", demo: false });
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/oauth/start?*", route => route.fulfill({ json: { flow: "test-flow", url: "about:blank" } }));
+  await page.route("**/api/oauth/status?*", route => route.fulfill({
+    json: { status: "ready", accounts: [{ name: "Approved account", id: "a".repeat(32) }] },
+  }));
+  await page.reload();
+  await page.getByRole("button", { name: "Connect Cloudflare MCP" }).click();
+  const dialog = page.getByRole("dialog");
+  assert.equal(await dialog.locator("input[type=password]").count(), 0);
+  await dialog.getByRole("button", { name: "Authorize Cloudflare" }).click();
+  await dialog.getByLabel("Cloudflare account").waitFor();
+  assert.equal(await dialog.locator("option").innerText(), "Approved account");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Connect GitHub" }).click();
+  assert.equal(await dialog.locator("input[type=password]").count(), 0);
+  await dialog.getByRole("button", { name: "Authorize GitHub" }).click();
+  await dialog.getByText(/GitHub access approved/).waitFor();
+});
+
+test("review shows the active build and reviewer files together without previous revisions", async t => {
+  const page = await workspace(t, "issues/ENG-141");
+  await page.route("**/api/state*", async route => {
+    const response = await route.fetch();
+    const json = await response.json(), { runs, issues } = json.state;
+    const build = runs.find(r => r.id === "run-82");
+    const report = runs.find(r => r.id === "run-78").artifacts[0];
+    const issue = issues.find(i => i.id === build.issue);
+    Object.assign(build, { role: "developer", cycle: 2, artifacts: [report] });
+    issue.flow = { phase: "reviewing", cycle: 2, repo: build.repo, builder: build.id,
+      candidate: { run: build.id, branch: build.branch, head: build.head } };
+    for (const cycle of [1, 2]) runs.push({
+      ...build, id: "qa-" + cycle, role: "qa", build: build.id, cycle,
+      artifacts: [{ ...report, name: "qa-revision-" + cycle + ".md" }],
+    });
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  const files = page.locator(".delivery-panel .review-files");
+  await files.getByRole("button", { name: /keyboard-review.md/ }).waitFor();
+  assert.equal(await files.locator(".evidence-card").count(), 2);
+  await files.getByRole("button", { name: /qa-revision-2.md/ }).click();
+  await files.locator(".artifact-preview pre").filter({ hasText: "Keep the focus ring visible" }).waitFor();
+});

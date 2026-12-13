@@ -447,6 +447,7 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
         ...(job.role === "chief" ? ["--skip-git-repo-check"] : []),
         "-c",
         "mcp_servers={}",
+        "-c", 'model_reasoning_summary="auto"',
         ...model,
         ...(t.effort === "default"
           ? []
@@ -533,7 +534,7 @@ async function nativeTemplate(job, task, cwd, root, signal, advice) {
             event: "user",
             message: { content: job.systemInstructions + "\n\n" + task },
           }) + "\n",
-        signal,
+        signal, onLine: (v) => job.telemetry?.(v),
       },
     );
     for (const line of raw.trim().split("\n").reverse()) {
@@ -556,6 +557,7 @@ async function ollamaGenerate(job, system, prompt, format, signal) {
   const url = new URL(process.env.OLLAMA_HOST || "http://127.0.0.1:11434");
   if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
     throw Error("Set OLLAMA_HOST to a loopback address.");
+  job.telemetry?.({ type: "turn.started" });
   const response = await fetch(new URL("/api/generate", url), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -806,18 +808,40 @@ async function work(job) {
     "Report public execution milestones and final results, not private reasoning.";
   let turn = null,
     live = true;
-  let usage, latestProgress = "", sentProgress = "";
+  let usage, flushing;
+  const pending = [];
+  function add(kind, tool, text) {
+    if (pending.length >= 4096) return;
+    pending.push({
+      id: crypto.randomUUID(), kind,
+      ...(typeof tool === "string" && /^[\w.:-]{1,96}$/.test(tool) && { tool: redactLocal(tool) }),
+      ...(typeof text === "string" && { text: redactLocal(text).replace(/rd[cpgr]\.[\w.-]+/g, "[credential]").slice(0, 1600) }),
+    });
+  }
   job.telemetry = (v) => {
-    // Only public execution milestones and numeric usage leave this machine.
-    // Ignore reasoning/thinking blocks, raw tool arguments and command output.
-    const kind = v.item?.type;
+    // Only explicit public summaries and commentary. Raw reasoning, tool
+    // inputs, output and the final planner's JSON stay on the machine.
+    const item = v.item;
+    if (["turn.started", "turn.failed"].includes(v.type)) add(v.type);
+    if (v.type === "response.reasoning_summary_text.done" && v.text) add("summary", null, v.text);
     if (["item.started", "item.completed"].includes(v.type)) {
-      const action = { command_execution: "Running a command", file_change: "Updating files", mcp_tool_call: "Using a connected tool", web_search: "Searching reference material" }[kind];
-      if (action) latestProgress = action + (v.type === "item.completed" ? " · completed." : "…");
+      const tool = { command_execution: "Shell", file_change: "FileChange", mcp_tool_call: "MCP", web_search: "WebSearch", collab_tool_call: "Agent", dynamic_tool_call: "Tool" }[item?.type];
+      if (tool) add(item.status === "failed" ? "tool.failed" : v.type.replace("item.", "tool."), item.tool || tool);
+      if (v.type === "item.completed" && item?.type === "agent_message" && item.phase === "commentary")
+        add("commentary", null, item.text);
+      if (v.type === "item.completed" && item?.type === "reasoning" && Array.isArray(item.summary))
+        for (const p of item.summary) if (p.type === "summary_text") add("summary", null, p.text);
     }
-    if (v.type === "assistant" && v.message?.content?.some((p) => p.type === "tool_use"))
-      latestProgress = "Using a tool to work on the task…";
+    if (v.type === "assistant") add("turn.completed");
+    if (["assistant", "user"].includes(v.type) && Array.isArray(v.message?.content)) {
+      for (const p of v.message.content) {
+        if (p.type === "tool_use") add("tool.started", p.name);
+        if (p.type === "tool_result") add(p.is_error ? "tool.failed" : "tool.completed");
+      }
+    }
+    if (v.event === "result") v.type = "result";
     if (!["turn.completed", "result", "ollama.done"].includes(v.type)) return;
+    if (v.type !== "result" || job.harness !== "Claude Code") add("turn.completed");
     const u = v.usage || {}, valid = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
     const input = v.type === "ollama.done" ? valid(v.prompt_eval_count) : valid(u.input_tokens),
       output = v.type === "ollama.done" ? valid(v.eval_count) : valid(u.output_tokens),
@@ -833,7 +857,6 @@ async function work(job) {
     if (input === null || output === null) usage.missingTokens++;
     if (cost === null) usage.missingCost++;
     usage.models = [...new Set([...usage.models, ...Object.keys(v.modelUsage || {}), v.model || job.runtime?.model || job.template?.model].filter(Boolean))].slice(0, 32);
-    latestProgress = "Model turn completed. Preparing the next step.";
   };
   function receive(items = []) {
     let fresh = false;
@@ -844,6 +867,19 @@ async function work(job) {
       }
     }
     if (fresh && job.role !== "deploy") turn?.abort();
+  }
+  async function flush() {
+    if (flushing) return flushing;
+    flushing = (async () => {
+      while (pending.length) {
+        const events = pending.slice(0, 64);
+        while (Buffer.byteLength(JSON.stringify(events)) > 24000) events.length >>= 1;
+        const result = await api("heartbeat", { ...lease, events, applied: [...applied] });
+        pending.splice(0, events.length);
+        receive(result.instructions);
+      }
+    })();
+    try { await flushing; } finally { flushing = null; }
   }
   const checkpoint = async (message) => {
     if (job.streamed && message) {
@@ -868,16 +904,16 @@ async function work(job) {
       ...lease,
       applied: [...applied],
       ...(usage ? { usage } : {}),
-      ...(message || latestProgress !== sentProgress ? { message: message || latestProgress } : {}),
+      ...(message ? { message } : {}),
     });
-    sentProgress = latestProgress;
     receive(v.instructions);
   };
   const heartbeat = (async () => {
-    while (live) {
+    for (let tick = 1; live; tick++) {
       try {
-        await pause(4500, null, { signal: ctrl.signal });
-        if (live) await checkpoint();
+        await pause(1000, null, { signal: ctrl.signal });
+        if (live && pending.length) await flush();
+        if (live && tick % 5 === 0) await checkpoint();
       } catch (e) {
         if (!live || ctrl.signal.aborted) return;
         if (e.status === 401 || e.status === 409) {
@@ -908,6 +944,9 @@ async function work(job) {
       signal: ctrl.signal,
     });
   async function finish(payload) {
+    for (let retry = 0; pending.length && retry < 3; retry++) {
+      try { await flush(); } catch { /* Never lose a handoff over telemetry. */ }
+    }
     for (let n = 0; ; n++) {
       try {
         return await api("finish", {

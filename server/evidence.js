@@ -85,6 +85,15 @@ export async function providerArtifact(storage, cred, req, url, verify) {
   });
   return res.result;
 }
+// Resolve legacy artifacts too. Never serve an uploaded MIME declaration
+// verbatim. Text is escaped in the viewer and HTML has a separate sandbox.
+function previewType(file) {
+  if (["image/png", "image/jpeg", "image/webp"].includes(file.mime)) return file.mime;
+  if (/\.html?$/i.test(file.name)) return "text/html";
+  if (file.mime === "text/plain" || /\.(txt|mdx?|log|jsonl?|csv|tsv|xml|svg|css|[cm]?[jt]sx?|py|go|sql|rs|sh|ya?ml|toml|diff|patch)$/i.test(file.name))
+    return "text/plain";
+  return null;
+}
 export async function artifactResponse(storage, id, preview) {
   const { state } = await readState(storage);
   const file = [...state.runs, ...(state.work || []).filter((w) => w.kind === "chief")]
@@ -94,17 +103,18 @@ export async function artifactResponse(storage, id, preview) {
   const obj = storage.demo && file.sample && Object.hasOwn(demoReports, file.name)
     ? { body: demoReports[file.name] }
     : await stored(storage, file.sha);
-  const inline = preview && file.mime.startsWith("image/");
+  const inline = preview && previewType(file);
   return new Response(obj.body, {
     headers: {
-      "Content-Type": inline ? file.mime : "application/octet-stream",
+      "Content-Type": inline || "application/octet-stream",
       "Content-Disposition":
         (inline ? "inline" : "attachment") +
         "; filename*=UTF-8''" +
         encodeURIComponent(file.name.split("/").at(-1)),
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, no-store",
-      "Content-Security-Policy": "sandbox; default-src 'none'",
+      "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+      "Referrer-Policy": "no-referrer",
     },
   });
 }

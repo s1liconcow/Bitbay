@@ -122,6 +122,62 @@ export async function saveTemplate(storage, user, b, receipt, hostedModel) {
   const before = (await readState(storage)).state;
   const priorReceipt = before.receipts.find((r) => r.id === receipt);
   if (priorReceipt) return { state: before, result: priorReceipt.result };
+  const apply = await prepareTemplate(storage, before, user, b, hostedModel);
+  return transact(storage, receipt, apply);
+}
+
+// The Chief edits only requested fields and pins the existing revisions before
+// saving. Validate every target before committing the entire roster in one CAS.
+export async function editTemplates(storage, user, action, receipt, hostedModel) {
+  const { state } = await readState(storage);
+  const prior = state.receipts.find((r) => r.id === receipt);
+  if (prior) return { state, result: prior.result };
+  const roster = templateRoster(state);
+  const bulk = action.type === "template.configure";
+  const fields = ["harness", "providerId", "model", "effort", "mcpServers", "autoRoute"];
+  if (!bulk) fields.push("name", "description", "kind", "systemPrompt", "skills");
+  const changes = Object.fromEntries(fields.filter(k => Object.hasOwn(action, k)).map(k => [k, action[k]]));
+  check(Object.keys(changes).length, "Specify which template settings to change.");
+  if (!bulk && !action.id) return saveTemplate(storage, user, changes, receipt, hostedModel);
+  const ids = bulk ? action.templateIds : [action.id];
+  const all = bulk && action.all === true;
+  check(all ? ids === undefined : Array.isArray(ids) && ids.length && ids.length <= roster.length &&
+    new Set(ids).size === ids.length, "Select distinct template IDs or explicitly choose all templates.");
+  const targets = all ? roster : ids.map(id => byId(roster, id, "Agent template"));
+  const apply = await Promise.all(targets.map(t => {
+    const switched = changes.harness && changes.harness !== t.harness;
+    const patch = {
+      ...t,
+      ...(switched && { providerId: "", model: "", autoRoute: false }),
+      ...(switched || (changes.model !== undefined && changes.model !== t.model) ? { effort: "default" } : {}),
+      ...changes,
+    };
+    if (!patch.model && patch.effort && patch.effort !== "default" && patch.harness !== "Hosted") {
+      const rows = state.providers
+        .filter(p => !p.sample && p.harness === patch.harness && (!patch.providerId || p.id === patch.providerId))
+        .flatMap(p => p.catalog?.models || [])
+        .filter(r => r.efforts.includes(patch.effort));
+      const defaults = rows.filter(r => r.isDefault);
+      const choices = new Set((defaults.length ? defaults : rows).map(r => r.model));
+      check(choices.size === 1, "Choose an available model for this thinking effort.");
+      patch.model = [...choices][0];
+    }
+    if (action.revision !== undefined && !bulk) patch.revision = action.revision;
+    return prepareTemplate(storage, state, user, patch, hostedModel);
+  }));
+  return transact(storage, receipt, s => {
+    if (all) check(templateRoster(s).length === targets.length, "The template list changed. Try again.", 409);
+    const saved = apply.map(fn => fn(s));
+    if (targets.some(t => t.id === "chief")) {
+      const chief = byId(s.agentTemplates, "chief", "Chief of Staff");
+      check(chief.harness === "Hosted" || s.providers.some(p => !p.sample && canClaimTemplate(p, chief)),
+        "Link a compatible provider before moving the Chief of Staff to this harness.", 409);
+    }
+    return bulk ? { templates: saved.map(t => t.id) } : saved[0];
+  });
+}
+
+async function prepareTemplate(storage, before, user, b, hostedModel) {
   const id = b.id || "agent-" + crypto.randomUUID();
   const prior = templateRoster(before).find((t) => t.id === id);
   check(b.id ? !!prior : !b.revision, "Agent template was not found.", 404);
@@ -202,7 +258,7 @@ export async function saveTemplate(storage, user, b, receipt, hostedModel) {
     updatedBy: user.id,
   };
   if (!chief) template.handle = templateHandle(prior || template);
-  return transact(storage, receipt, (s) => {
+  return (s) => {
     const roster = templateRoster(s);
     const current = roster.find((t) => t.id === id);
     if (b.id)
@@ -246,7 +302,7 @@ export async function saveTemplate(storage, user, b, receipt, hostedModel) {
       ? roster.map((t) => (t.id === id ? template : t))
       : [...roster, template];
     return { id, revision: template.revision };
-  });
+  };
 }
 export function configureTemplate(s, template) {
   if (template.providerId) {
@@ -317,6 +373,7 @@ export async function hostedInference(ctx, template, input) {
       ],
       max_output_tokens: input.max_tokens + 8192,
       ...(schema ? { response_format: input.response_format } : {}),
+      ...(ctx.progress && { stream: true }),
       ...(effort && { reasoning: { effort } }),
     });
     return (

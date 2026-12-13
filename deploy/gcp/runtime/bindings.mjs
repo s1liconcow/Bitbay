@@ -266,6 +266,8 @@ export function environment(cfg) {
     throw Error("Invalid AUTH_SECRET");
   return {
     HOSTED_MODEL: cfg.VERTEX_MODEL,
+    GITHUB_CLIENT_ID: cfg.GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET: cfg.GITHUB_CLIENT_SECRET,
     ORIGIN: cfg.ORIGIN,
     AUTH_SECRET: cfg.AUTH_SECRET,
     SENDER: cfg.SENDER,

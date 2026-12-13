@@ -662,6 +662,7 @@ function App() {
                 <Repository
                   key={repo.id + ":" + page.detail}
                   initialBranch={page.detail}
+                  go={go}
                   {...{ data, open, editable, user }}
                   api={(path) =>
                     call(path, undefined, user.demo ? null : user.workspaceId)
@@ -718,9 +719,7 @@ function App() {
             else M(null);
           }}
           {...{ open, go, data, user, mutate, notify, cliPlatform }}
-          api={(path) =>
-            call(path, undefined, user.demo ? null : user.workspaceId)
-          }
+          api={(path, body) => call(path, body, user.demo ? null : user.workspaceId)}
         />
       )}
       {toast && (

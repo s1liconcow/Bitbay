@@ -2,7 +2,7 @@ import { TemplateDetails } from "./templates.jsx";
 import { WorkStatus, UsageDetails } from "./activity.jsx";
 import { templateRoster } from "../public/templates.js";
 import { h } from "preact";
-import { useState, useEffect } from "preact/hooks";
+import { useState, useEffect, useRef } from "preact/hooks";
 import { I, Button, CopyButton, Pill, ago } from "./ui.jsx";
 import { Form, Field, Diff } from "./pages.jsx";
 import { agentName, phaseNames, team } from "../public/team.js";
@@ -21,42 +21,106 @@ const label = (r) =>
       : r.role === "deploy"
         ? "Deployment agent"
         : agentName(r.role));
+function Preview({ file, url }) {
+  const [text, setText] = useState(null);
+  const image = file.mime?.startsWith("image/");
+  const html = /\.html?$/i.test(file.name);
+  useEffect(() => {
+    if (image || html) return;
+    const controller = new AbortController();
+    (async () => {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) throw Error("Unable to load this artifact.");
+      if (!response.headers.get("Content-Type")?.startsWith("text/plain")) {
+        await response.body?.cancel();
+        setText("Download this file to open it in a compatible application.");
+        return;
+      }
+      const bytes = await response.arrayBuffer();
+      const limit = 256 * 1024;
+      setText(new TextDecoder().decode(bytes.slice(0, limit)) +
+        (bytes.byteLength > limit ? "\n… Preview limited to 256 KB. Download for the full file." : ""));
+    })().catch(e => { if (!controller.signal.aborted) setText(e.message); });
+    return () => controller.abort();
+  }, [url]);
+  return <div class="artifact-preview">
+    {image ? <img src={url} alt={file.name} />
+      : html ? <iframe title={file.name} sandbox="" referrerPolicy="no-referrer" src={url} />
+      : <pre tabIndex={0}>{text ?? "Loading preview…"}</pre>}
+  </div>;
+}
+
 export function Artifacts({ files, user }) {
+  const [selected, select] = useState(null);
   if (!files?.length) return null;
   return (
     <div class="evidence-grid">
-      {files.map((f) => (
-        <a
-          key={f.id}
-          class="evidence-card"
-          href={link("/api/artifacts/" + f.id, user)}
-          download
-        >
-          <div>
-            {f.mime.startsWith("image/") ? (
-              <img
-                loading="lazy"
-                alt={f.name}
-                src={link("/api/artifacts/" + f.id, user, { preview: "1" })}
-              />
-            ) : (
-              <I n={f.kind === "report" ? "text" : "file"} size={22} />
-            )}
+      {files.map(f => {
+        const path = "/api/artifacts/" + encodeURIComponent(f.id);
+        const url = link(path, user, { preview: "1" });
+        const expanded = selected === f.id;
+        return <div key={f.id} class="artifact">
+          <div class="artifact-row">
+            <button type="button" class="evidence-card" aria-expanded={expanded}
+              onClick={() => select(expanded ? null : f.id)}>
+              <div>
+                {f.mime?.startsWith("image/")
+                  ? <img loading="lazy" alt="" src={url} />
+                  : <I n={f.kind === "report" ? "text" : "file"} size={22} />}
+              </div>
+              <span>
+                <strong>{f.name}</strong>
+                <small>{f.kind} · {f.size >= 1048576
+                  ? (f.size / 1048576).toFixed(1) + " MB"
+                  : Math.ceil(f.size / 1024) + " KB"}</small>
+              </span>
+              <small>{expanded ? "Close" : "View"}</small>
+            </button>
+            <a class="btn small" href={link(path, user)} download aria-label={"Download " + f.name} title="Download">
+              <I n="arrowdown" size={15} />
+            </a>
           </div>
-          <span>
-            <strong>{f.name}</strong>
-            <small>
-              {f.kind} ·{" "}
-              {f.size >= 1048576
-                ? (f.size / 1048576).toFixed(1) + " MB"
-                : Math.ceil(f.size / 1024) + " KB"}
-            </small>
-          </span>
-          <I n="arrowdown" size={13} />
-        </a>
-      ))}
+          {expanded && <Preview file={f} url={url} />}
+        </div>;
+      })}
     </div>
   );
+}
+
+function reviewBranch(data, r) {
+  const refs = data.repos.find(repo => repo.id === r.repo)?.refs;
+  const build = data.runs.find(x => x.id === r.build);
+  const branch = build?.branch || r.branch;
+  if (r.sample && branch && r.status === "Review") return branch;
+  return branch && Object.hasOwn(refs || {}, branch) ? branch : "";
+}
+
+function ReviewFiles({ runs, user, go, data }) {
+  const evidence = runs.filter(r => r.artifacts?.length);
+  const candidate = runs.find(r => !r.build && reviewBranch(data, r));
+  if (!evidence.length && !candidate) return null;
+  return <section class="review-files">
+    <header>
+      <h4>Review artifacts</h4>
+      {candidate && <button type="button" class="btn small" onClick={() => go("repo", candidate.repo, reviewBranch(data, candidate))}>
+        <I n="git" size={14} /> View branch
+      </button>}
+    </header>
+    {evidence.map(r => <div key={r.id}>
+      <p class="note">{label(r)} · {r.artifacts.length} {r.artifacts.length === 1 ? "file" : "files"}</p>
+      <Artifacts files={r.artifacts} user={user} />
+    </div>)}
+    {!evidence.length && <p class="note">No files attached. Review the changes on the branch.</p>}
+  </section>;
+}
+
+function AgentPrompt({ run, issue }) {
+  const prompt = run.prompt || issue?.description || issue?.title;
+  if (!prompt || ["deploy", "monitor", "release"].includes(run.role)) return null;
+  return <div class="agent-prompt">
+    <strong>Agent prompt</strong>
+    <p>{prompt}</p>
+  </div>;
 }
 export function ReleaseLink({ release, user }) {
   if (!release) return null;
@@ -177,8 +241,12 @@ export function Delivery({
       B(false);
     }
   }
-  if (!f)
-    return editable ? (
+  if (!f) {
+    const reviews = data.runs.filter(r => r.issue === i.id && (r.status === "Review" ||
+      (i.stage === "In review" && r.artifacts?.length)));
+    return <>
+      <ReviewFiles runs={reviews} {...{ user, go, data }} />
+      {editable ? (
       <details class="delivery-start">
         <summary>
           <I n="play" size={14} />
@@ -214,13 +282,16 @@ export function Delivery({
           </Field>
         </Form>
       </details>
-    ) : null;
+    ) : null}</>;
+  }
   const list = data.runs
     .filter((r) => r.issue === i.id && r.cycle === f.cycle)
     .sort((a, b) => a.created - b.created);
   const release = data.releases.find((r) => r.id === f.published);
   const repo = data.repos.find((r) => r.id === f.repo);
   const site = repo?.cloudflare;
+  const builder = list.find(r => r.id === f.builder);
+  const candidateBranch = f.candidate?.branch || (builder && reviewBranch(data, builder));
   const canLaunch =
     editable &&
     site &&
@@ -253,8 +324,8 @@ export function Delivery({
         <i class={"phase-dot " + f.phase} />
         <strong>{phaseNames[f.phase] || f.phase}</strong>
         {f.repo && (
-          <button onClick={() => go("repo", f.repo)}>
-            {f.repo}
+          <button onClick={() => go("repo", f.repo, candidateBranch)}>
+            {f.repo}{candidateBranch && " · " + candidateBranch}
             <I n="up" size={11} />
           </button>
         )}
@@ -273,6 +344,8 @@ export function Delivery({
           Implementation starts when a repository is available.
         </p>
       )}
+      {builder && f.phase === "building" && <AgentPrompt run={builder} issue={i} />}
+      {f.candidate && <ReviewFiles runs={list.filter(r => r.id === f.candidate.run || r.build === f.candidate.run)} {...{ user, go, data }} />}
       <div class="session-links">
         {list.map((r) => (
           <button onClick={() => open("run", r.id)}>
@@ -449,7 +522,8 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
       B(false);
     }
   }
-  const artifacts = r.artifacts || [],
+  const builder = data.runs.find(x => x.id === r.build);
+  const artifacts = [...(builder?.artifacts || []), ...(r.artifacts || [])],
     release = data.releases?.find(
       (x) =>
         x.id === r.releaseId ||
@@ -463,6 +537,11 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
         : data.runs.find((x) => x.id === r.build)?.branch;
   const streamed = useRunTrace(r, user);
   const activity = streamed.entries.length ? [...(r.log || []), ...streamed.entries].sort((a, b) => a.at - b.at) : r.log || [];
+  const timeline = useRef(null), follow = useRef(true);
+  useEffect(() => {
+    if (active && follow.current && timeline.current)
+      timeline.current.scrollTop = timeline.current.scrollHeight;
+  }, [active, tab, activity.at(-1)?.id, activity.length]);
   const counts = {
     Activity: activity.length,
     Artifacts: artifacts.length,
@@ -483,12 +562,13 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
         </div>
         <Pill tone={r.status === "Failed" ? "amber" : "mint"}>{r.status}</Pill>
       </header>
-      <p class="session-task">
+      {(i?.title || !r.prompt) && <p class="session-task">
         {i?.title ||
           data.messages.find((m) => m.id === r.message)?.body ||
           "Channel request"}
-      </p>
+      </p>}
       {(active || !r.summary) && <WorkStatus run={r} providers={data.providers} />}
+      <AgentPrompt run={r} issue={i} />
       <UsageDetails run={r} />
       <div class="session-refs">
         {i && (
@@ -498,9 +578,9 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           </button>
         )}
         {r.repo && (
-          <button onClick={() => go("repo", r.repo)}>
+          <button onClick={() => go("repo", r.repo, reviewBranch(data, r))}>
             <I n="git" size={13} />
-            {r.repo}
+            {r.repo}{reviewBranch(data, r) && " · " + reviewBranch(data, r)}
           </button>
         )}
         {(r.thread || i?.flow?.thread) && (
@@ -545,6 +625,8 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           <TemplateDetails template={r.template} data={data} />
         </details>
       )}
+      {r.status === "Review" && !!artifacts.length && tab !== "Artifacts" &&
+        <ReviewFiles runs={[r]} {...{ user, go, data }} />}
       {r.summary && <p class="session-summary">{r.summary}</p>}
       {(!r.role ||
         (r.role === "delegate" &&
@@ -589,7 +671,8 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
       </nav>
       {tab === "Activity" && (
         <>
-          <div class="session-timeline">
+          <div class="session-timeline" ref={timeline} role="log" aria-label="Agent activity"
+            onScroll={({ currentTarget: el }) => { follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32; }}>
             {streamed.error && <p class="form-error" role="status">{streamed.error}</p>}
             {activity.map((l) => (
               <div>

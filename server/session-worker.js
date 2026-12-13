@@ -226,7 +226,7 @@ export async function executeSession(ctx, storage, job, guard) {
       r.role === "deploy"
         ? await launchCloudflare(
             ctx,
-            cloudflareCredentials(ctx, storage, inputs.connection),
+            await cloudflareCredentials(ctx, storage, inputs.connection),
             db,
             release,
           )

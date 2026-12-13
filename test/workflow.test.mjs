@@ -120,6 +120,14 @@ test("CLI task credentials can use workspace repos and artifacts, then expire wi
   assert.equal((await call("artifacts.list")).value[0].name, "reports/result.txt");
   const downloaded = await fetch(f.origin + "/api/cli/artifact?id=" + file.id, { headers });
   assert.equal(await downloaded.text(), "artifact from CLI");
+  const report = await fetch(f.origin + "/api/cli/artifact?name=report.html", {
+    method: "POST", headers, body: "<h1>Review</h1><script>throw Error()</script>",
+  });
+  const path = "/api/artifacts/" + (await report.json()).id;
+  const preview = await f.request(path + "?preview=1");
+  assert.equal(preview.headers.get("Content-Type"), "text/html");
+  assert.match(preview.headers.get("Content-Security-Policy"), /^sandbox; default-src 'none'/);
+  assert.match((await f.request(path)).headers.get("Content-Disposition"), /^attachment/);
   assert.equal((await call("workspace.rename", { name: "not an exposed tool" })).status, 404);
   await f.doCommand("run.cancel", { id: job.id });
   assert.equal((await call("repos.list")).status, 401);
@@ -196,8 +204,9 @@ async function fixture(bindings = {}) {
     });
   });
   const storage = tenantStorage(root, tenant);
-  const request = (path, body, headers = {}) =>
+  const request = (path, body, headers = {}, redirect = "follow") =>
     fetch(app.origin + path, {
+      redirect,
       method: body ? "POST" : "GET",
       headers: {
         Cookie: "__Host-relaydeck-session=" + session,
@@ -4536,7 +4545,10 @@ test(
        assert.equal(run,"ready");
        assert.ok(!args.some(s=>s.includes("unused-tool") || s.includes("machine-only-value")));
        assert.ok(args.includes("--json"));
-       console.log(JSON.stringify({type:"item.completed",item:{type:"reasoning",text:"PRIVATE_REASONING_SENTINEL"}}));
+       console.log(JSON.stringify({type:"turn.started"}));
+       console.log(JSON.stringify({type:"item.started",item:{type:"mcp_tool_call",tool:"ReadFile",arguments:"PRIVATE_REASONING_SENTINEL"}}));
+       console.log(JSON.stringify({type:"item.completed",item:{type:"reasoning",text:"PRIVATE_REASONING_SENTINEL",summary:[{type:"summary_text",text:"Checked the focus rules."}]}}));
+       console.log(JSON.stringify({type:"item.completed",item:{type:"mcp_tool_call",tool:"ReadFile",output:"PRIVATE_REASONING_SENTINEL"}}));
        console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:100,output_tokens:20,cached_input_tokens:10}}));
        writeFileSync(value("--output-last-message"),"Configuration verified.");`;
       await writeFile(
@@ -4600,6 +4612,11 @@ test(
         assert.equal(r.summary, "Configuration verified.");
         assert.equal(r.runtime.model, "fixture-model");
         assert.equal(r.runtime.effort, "high");
+        if (bin === "codex") {
+          assert.deepEqual(r.log.filter(e => e.kind?.includes(".") || e.kind === "summary").map(e => e.kind),
+            ["turn.started", "tool.started", "summary", "tool.completed", "turn.completed"]);
+          assert.ok(r.log.some(l => l.text.includes("Checked the focus rules.")));
+        }
         if (bin !== "agy") {
           assert.equal(r.usage.inputTokens, bin === "claude" ? 110 : 100);
           assert.equal(r.usage.outputTokens, 20);
@@ -5208,7 +5225,7 @@ test("trace catch-up makes progress with many live runs and preserves checkout b
 
 // Only the HTTP boundary is substituted. Git advertises refs, compresses real
 // packs and enforces compare-and-swap with its normal stateless RPC commands.
-async function gitHubFixture(t) {
+async function gitHubFixture(t, bindings = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bitbay-github-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (args, input) => execFileSync("git", ["-C", dir, ...args], { input, stdio: ["pipe", "pipe", "pipe"] });
@@ -5244,7 +5261,7 @@ async function gitHubFixture(t) {
       return head;
     },
   };
-  const app = await fixture({ githubFetch: remote.githubFetch });
+  const app = await fixture({ githubFetch: remote.githubFetch, ...bindings });
   t.after(app.close);
   return { ...app, remote };
 }
@@ -5360,4 +5377,295 @@ test("GitHub accepts compact revisions within the expanded history limit and lea
   });
   assert.equal(pull.status, 413, pull.value.error);
   assert.equal((await repoView(f.storage, first.repo, "main")).head, first.head);
+});
+
+test("chief edits, invites and switches the complete roster to a verified local runtime", async t => {
+  const sent = [];
+  let snapshot;
+  const f = await memoryFixture(t, {
+    EMAIL: { async send(m) { sent.push(m); } },
+    AI: { async run(_, input) {
+      const request = JSON.parse(input.messages[1].content);
+      snapshot = request.workspace;
+      const lanes = snapshot.lanes.map(l => l.id === "review" ? { ...l, name: "Sign off" } : l);
+      return { response: { reply: "", actions: [
+        { type: "template.save", args: { id: "qa", systemPrompt: "Check keyboard navigation." } },
+        { type: "workspace.branding", args: { theme: "atelier", accent: "#0088aa", logoFile: request.attachments[0].id } },
+        { type: "board.workflow", args: { lanes } },
+        { type: "member.invite", args: { email: "new@example.test", name: "New member", role: "operator" } },
+        { type: "template.configure", args: { all: true, harness: "Codex CLI", model: "fixture", effort: "high" } },
+      ] } };
+    } },
+  });
+  await f.doCommand("workspace.rename", { name: "Workshop" });
+  const harness = "Codex CLI";
+  const machine = await f.doCommand("provider.create", { name: "Builder", harness });
+  await providerWork(f.storage, credentials(machine.token, "rdp"), "claim", {
+    protocol: 5, models: [{ harness, model: "fixture", efforts: ["high"] }],
+  });
+  const before = (await f.api("/api/state")).value.state;
+  const { uploadFile } = await import("../server/files.js");
+  const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jr0kAAAAASUVORK5CYII=", "base64");
+  const file = await uploadFile(new Request(f.origin, { method: "POST", headers: { "X-Filename": "logo.png" }, body: image }),
+    f.storage, { role: "owner", id: "qa" }, "engineering");
+  const prompt = "@chief Update QA, switch all modes to Codex CLI with fixture high, use the attached logo and invite";
+  await f.doCommand("message.post", { channel: "engineering", body: prompt, files: [file.id] });
+  const s = (await f.api("/api/state")).value.state;
+  assert.equal(s.chiefSessions[0].status, "Completed", s.chiefSessions[0].summary);
+  assert.equal(s.chiefSessions[0].prompt, prompt);
+  assert.equal(snapshot.providers[0].catalog.models[0].model, "fixture");
+  assert.equal(s.branding.theme, "atelier");
+  assert.equal(s.branding.logo, createHash("sha256").update(image).digest("hex"));
+  assert.equal(s.lanes.at(-1).name, "Sign off");
+  assert.equal(sent[0].to, "new@example.test");
+  assert.ok(!JSON.stringify(s).includes("accept-invite#invite="));
+  for (const agent of s.agentTemplates) {
+    const prior = before.agentTemplates.find(x => x.id === agent.id);
+    assert.equal(agent.model, "fixture");
+    assert.equal(agent.effort, "high");
+    assert.equal(agent.harness, harness);
+    assert.equal(agent.systemPrompt, agent.id === "qa" ? "Check keyboard navigation." : prior.systemPrompt);
+    assert.deepEqual(agent.skills, prior.skills);
+    assert.equal(agent.revision, prior.revision + (agent.id === "qa" ? 2 : 1));
+    assert.equal(agent.autoRoute, undefined);
+  }
+  assert.equal(s.chiefSessions[0].template.harness, "Hosted");
+});
+
+test("chief runtime migration refuses partial writes and respects the requester's role", async t => {
+  const f = await memoryFixture(t);
+  const roster = async () => (await readState(f.storage)).state.agentTemplates;
+  const before = await roster();
+  const change = { type: "template.configure", all: true, harness: "Codex CLI", requestId: "batch-test" };
+  for (const [role, status] of [["operator", 403], ["owner", 409]]) {
+    await assert.rejects(command(f.storage, { id: "chief:engineering", role, chief: true }, change), { status });
+    assert.deepEqual(await roster(), before);
+  }
+  const harness = "Codex CLI";
+  const machine = await f.doCommand("provider.create", { name: "Builder", harness });
+  await providerWork(f.storage, credentials(machine.token, "rdp"), "claim", {
+    protocol: 5, models: [
+      { harness, model: "first", efforts: ["medium"] },
+      { harness, model: "preferred", efforts: ["medium"], isDefault: true },
+    ],
+  });
+  await command(f.storage, { id: "chief:engineering", role: "owner", chief: true },
+    { ...change, effort: "medium", requestId: "batch-effort-test" });
+  assert.ok((await roster()).every(t => t.model === "preferred" && t.effort === "medium"));
+});
+
+test("activity hooks index a short turn once, while running, without arguments or thinking", async t => {
+  const f = await memoryFixture(t);
+  const harness = "Codex CLI", repo = "console";
+  await f.doCommand("repo.create", { name: repo });
+  const issue = (await f.doCommand("issue.create", { title: "Read current state" })).id;
+  const machine = await f.doCommand("provider.create", { name: "Builder", harness });
+  const { id } = await f.doCommand("run.queue", { issue, repo, harness, prompt: "Test all sizes" });
+  const task = async () => (await f.api("/api/state")).value.state.runs.find(r => r.id === id);
+  assert.equal((await task()).prompt, "Test all sizes");
+  const auth = { Authorization: "Bearer " + machine.token };
+  const job = (await f.api("/api/provider/claim", { protocol: 5 }, auth)).value.job;
+  const payload = { run: id, lease: job.lease, events: [
+    { kind: "turn.started", id: "start-turn" },
+    { kind: "tool.started", tool: "FileRead", id: "reading-1", input: "PRIVATE" },
+    { kind: "tool.completed", tool: "FileRead", id: "reading-2", result: "PRIVATE" },
+    { kind: "summary", text: "Checked the rendering bounds. token=PRIVATE", id: "summary-1" },
+  ] };
+  for (let i = 0; i < 2; i++)
+    assert.equal((await f.api("/api/provider/heartbeat", payload, auth)).status, 200);
+  const hook = { command: "activity.record", requestId: "hook-event-1", args: {
+    kind: "tool.completed", tool: "Lighthouse", input: "PRIVATE", text: "PRIVATE", run: "other",
+  } };
+  assert.equal((await f.api("/api/cli", hook, auth)).status, 403);
+  const headers = { Authorization: "Bearer " + job.agentToken };
+  for (let i = 0; i < 2; i++) assert.equal((await f.api("/api/cli", hook, headers)).status, 200);
+  const r = await task();
+  assert.equal(r.status, "Running");
+  assert.equal(r.log.filter(l => l.kind === "tool.completed").length, 2);
+  assert.doesNotMatch(JSON.stringify(r), /PRIVATE/);
+  const results = await memoryClient(f, machine.token)("query", { query: "Lighthouse", run: id });
+  assert.equal(results.value.entries.length, 1);
+  await f.doCommand("run.cancel", { id });
+  assert.equal((await f.api("/api/cli", hook, headers)).status, 401);
+});
+
+test("hosted response streams publish summary text before the final answer and never raw reasoning", async t => {
+  let stream;
+  const jobs = [];
+  const env = {
+    WORK: { async sendBatch(batch) { jobs.push(...batch); } },
+    AI: { async run(model, input) {
+      assert.equal(input.stream, true);
+      return new ReadableStream({ start(c) { stream = c; } });
+    } },
+  };
+  const f = await memoryFixture(t, env);
+  const snapshot = async () => (await f.api("/api/state")).value.state;
+  const chief = (await snapshot()).agentTemplates[0];
+  await f.doCommand("template.save", { ...chief, model: "@cf/openai/gpt-oss-120b", effort: "high" });
+  await f.doCommand("message.post", { channel: "engineering", body: "@chief Check current status" });
+  assert.equal((await snapshot()).chiefSessions[0].status, "Queued");
+  const { performWork } = await import("../server/background.js");
+  const work = performWork(env, f.storage, jobs[0].body.key, { storage: f.root, origin: f.origin });
+  for (let i = 0; !stream && i < 80; i++) await delay(10);
+  const send = e => {
+    const bytes = Buffer.from("data: " + JSON.stringify(e) + "\r\n\r\n");
+    stream.enqueue(bytes.subarray(0, 15));
+    stream.enqueue(bytes.subarray(15));
+  };
+  send({ type: "response.reasoning_text.delta", delta: "PRIVATE" });
+  send({ type: "response.reasoning_summary_text.delta", delta: "Checked public evidence." });
+  await delay(40);
+  const during = (await snapshot()).chiefSessions[0];
+  send({ type: "response.completed", response: { usage: { input_tokens: 12, output_tokens: 7 },
+    output: [{ type: "message", content: [{ type: "output_text", text: '{"reply":"Ready","actions":[]}' }] }] } });
+  stream.close();
+  await work;
+  assert.equal(during.status, "Running");
+  assert.match(during.log.at(-1).text, /Checked public evidence/);
+  const after = await snapshot();
+  assert.equal(after.chiefSessions[0].summary, "Ready");
+  assert.equal(after.chiefSessions[0].usage.outputTokens, 7);
+  assert.doesNotMatch(JSON.stringify(after), /PRIVATE/);
+});
+
+test("GitHub MCP authorization through a private app binds PKCE and the approved account to one import", async t => {
+  const token = "github_token_authorized_fixture", secret = "github_oauth_app_secret_fixture";
+  let challenge, exchangeCount = 0;
+  const methods = [];
+  const f = await gitHubFixture(t, { async oauthFetch(url, options) {
+    assert.equal(options.redirect, "error");
+    if (url === "https://api.github.com/app-manifests/creation/conversions")
+      return Response.json({ slug: "bitbay-fixture", client_id: "client-id", client_secret: secret });
+    if (url === "https://github.com/login/oauth/access_token") {
+      exchangeCount++;
+      const params = new URLSearchParams(options.body);
+      assert.equal(params.get("client_secret"), secret);
+      assert.equal(params.get("code"), "approval");
+      assert.equal(createHash("sha256").update(params.get("code_verifier")).digest("base64url"), challenge);
+      return Response.json({ access_token: token, token_type: "bearer" });
+    }
+    assert.equal(url, "https://api.githubcopilot.com/mcp");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
+    const rpc = JSON.parse(options.body);
+    methods.push(rpc.params.name || rpc.method);
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "Test account" }] } });
+  } });
+  const first = f.remote.commit("hello");
+  const { flow, url } = (await f.api("/api/oauth/start", { kind: "github" })).value;
+  const state = new URL(url).searchParams.get("state");
+  const page = await f.request("/oauth/github/register?state=" + state);
+  assert.match(await page.text(), /github\.com\/settings\/apps\/new/);
+  const advance = async (step, extra) => f.request("/oauth/github/" + step + "?state=" + state + extra, null, {}, "manual");
+  const install = await advance("manifest", "&code=creation");
+  assert.equal(install.status, 303);
+  assert.equal(install.headers.get("Location"), "https://github.com/apps/bitbay-fixture/installations/new?state=" + state);
+  const auth = new URL((await advance("installed", "&installation_id=99")).headers.get("Location"));
+  assert.equal(auth.origin, "https://github.com");
+  assert.equal(auth.searchParams.get("code_challenge_method"), "S256");
+  challenge = auth.searchParams.get("code_challenge");
+  const complete = () => advance("callback", "&code=approval");
+  assert.match(await (await complete()).text(), /Access approved/);
+  assert.equal((await complete()).status, 409);
+  assert.equal(exchangeCount, 1);
+  assert.deepEqual(methods, ["initialize", "notifications/initialized", "get_me"]);
+  const payload = { kind: "github", remote: "example/site", name: "project", flow };
+  const { head } = await f.doCommand("integration.connect", payload);
+  assert.equal(first, head);
+  assert.ok(f.remote.calls.every(c => c.auth === "Basic " + Buffer.from("x-access-token:" + token).toString("base64")));
+  const raw = (await readState(f.storage)).state;
+  assert.equal(raw.oauthPending.length, 0);
+  assert.equal(raw.integrations[0].oauth, true);
+  assert.ok(!JSON.stringify(raw).includes(token) && !JSON.stringify(raw).includes(secret));
+  assert.equal((await f.api("/api/oauth/status", { kind: "github", flow })).status, 409);
+  const next = (await f.api("/api/oauth/start", { kind: "github" })).value;
+  assert.equal(new URL(next.url).pathname, "/login/oauth/authorize");
+  assert.doesNotMatch(JSON.stringify((await f.api("/api/state")).value), /oauthPending|githubApps|github_oauth_app_secret_fixture/);
+});
+
+test("Cloudflare MCP grants are scoped to the authorizing admin, rotate on expiry and stay encrypted", async t => {
+  const remote = cloudflareFixture();
+  const { accountId, secret } = remote.credentials;
+  const refreshed = "new-access-token-value";
+  let challenge;
+  const env = {
+    async oauthFetch(url, options) {
+      assert.equal(options.redirect, "error");
+      if (url === "https://mcp.cloudflare.com/register") {
+        assert.equal(JSON.parse(options.body).token_endpoint_auth_method, "none");
+        return Response.json({ client_id: "cf-client" });
+      }
+      assert.equal(url, "https://mcp.cloudflare.com/token");
+      const params = new URLSearchParams(options.body);
+      assert.equal(params.get("resource"), "https://mcp.cloudflare.com/mcp");
+      if (params.get("grant_type") === "refresh_token") {
+        assert.equal(params.get("refresh_token"), "test-refresh-token");
+        return Response.json({ access_token: refreshed, expires_in: 3600, refresh_token: "rotated" });
+      }
+      assert.equal(createHash("sha256").update(params.get("code_verifier")).digest("base64url"), challenge);
+      return Response.json({ access_token: secret, expires_in: 10, refresh_token: "test-refresh-token" });
+    },
+    async cloudflareFetch(url, options) {
+      const rpc = JSON.parse(options.body);
+      if (rpc.params.arguments.account_id) return remote.cloudflareFetch(url, options);
+      assert.equal(options.headers.Authorization, "Bearer " + secret);
+      assert.match(rpc.params.arguments.code, /\/accounts/);
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text",
+        text: JSON.stringify([{ id: accountId, name: "Test account" }]) }] } });
+    },
+  };
+  const f = await memoryFixture(t, env);
+  const kind = "cloudflare";
+  const start = () => f.api("/api/oauth/start", { kind });
+  assert.equal((await f.api("/api/oauth/start", { kind }, { Origin: "https://wrong.test" })).status, 403);
+  const { flow, url } = (await start()).value;
+  const params = new URL(url).searchParams;
+  assert.equal(params.get("redirect_uri"), f.origin + "/oauth/cloudflare/callback");
+  assert.match(params.get("scope"), /workers-scripts.edit/);
+  challenge = params.get("code_challenge");
+  const callback = "/oauth/cloudflare/callback?code=ok&state=" + params.get("state");
+  assert.equal((await f.request(callback, null, { Cookie: "" })).status, 403);
+  assert.equal((await f.request(callback.replace("cloudflare", "github"))).status, 409);
+  assert.match(await (await f.request(callback)).text(), /Access approved/);
+  const status = await f.api("/api/oauth/status", { kind, flow });
+  assert.deepEqual(status.value, { status: "ready", accounts: [{ id: accountId, name: "Test account" }] });
+  assert.equal((await f.api("/api/command", { type: "integration.connect", kind, flow, requestId: "invalid-account",
+    accountId: "b".repeat(32) })).status, 400);
+  const { id } = await f.doCommand("integration.connect", { kind, flow, accountId });
+  const { cloudflareCredentials } = await import("../server/integrations.js");
+  const ctx = { emailSecret: "x".repeat(64), oauthFetch: env.oauthFetch };
+  const connection = async () => (await readState(f.storage)).state.integrations.find(c => c.id === id);
+  const before = await connection();
+  const credentials = await cloudflareCredentials(ctx, f.storage, structuredClone(before));
+  assert.equal(credentials.token, refreshed);
+  assert.notEqual(before.secret, (await connection()).secret);
+  assert.equal((await cloudflareCredentials(ctx, f.storage, await connection())).token, refreshed);
+  const stored = JSON.stringify((await readState(f.storage)).state);
+  for (const value of [secret, refreshed, "test-refresh-token"]) assert.ok(!stored.includes(value));
+  const denied = (await start()).value;
+  await f.request("/oauth/cloudflare/callback?error=access_denied&state=" + new URL(denied.url).searchParams.get("state"));
+  assert.equal((await f.api("/api/oauth/status", { kind, flow: denied.flow })).value.status, "failed");
+  await editAuth({ storage: f.root }, auth => { auth.memberships[0].role = "operator"; });
+  assert.equal((await start()).status, 403);
+});
+
+test("a review branch can be linked and exported without letting a pull rewrite its candidate", async t => {
+  const f = await gitHubFixture(t);
+  const branch = "runs/feature-1", repo = "project";
+  await f.doCommand("repo.create", { name: repo });
+  const { head } = await repoView(f.storage, repo, "main");
+  await transact(f.storage, null, s => {
+    s.repos.find(r => r.id === repo).refs[branch] = head;
+    s.runs.push({ id: "review", repo, branch, head, status: "Review" });
+    return {};
+  });
+  const config = { kind: "github", repo, remote: "example/site", localBranch: branch, token: "github_pat_example_fixture" };
+  assert.equal((await f.api("/api/command", { ...config, type: "integration.connect", branch: "main",
+    requestId: "no-shared-main" })).status, 400);
+  const { id } = await f.doCommand("integration.connect", config);
+  await f.doCommand("integration.githubPush", { id, head });
+  assert.equal(f.remote.git(["rev-parse", "refs/heads/" + branch]).toString().trim(), head);
+  assert.equal((await f.api("/api/command", { type: "integration.githubPull", id, head,
+    requestId: "protected-branch" })).status, 403);
 });

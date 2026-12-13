@@ -1,6 +1,8 @@
+import { recordActivity } from "./activity.js";
 import { advanceDemo, queueDemoRun } from "./demo-runs.js";
 import {
   saveTemplate,
+  editTemplates,
   selectedTemplates,
   providerCatalog,
   canClaimTemplate,
@@ -111,12 +113,14 @@ export async function command(
     "A request identifier is required.",
   );
   const receipt = user.id + ":" + b.requestId;
-  if (type === "template.save") {
+  if (["template.save", "template.configure"].includes(type)) {
     check(
       storage.demo || hasRole(user, "admin"),
       "Admin access is required to edit agent templates.",
       403,
     );
+    if (user.chief) return editTemplates(storage, user, b, receipt, hostedModel);
+    check(type === "template.save", "Use the Chief of Staff for bulk template changes.");
     return saveTemplate(storage, user, b, receipt, hostedModel);
   }
   if (type === "workspace.branding") {
@@ -659,7 +663,7 @@ function claimPlanner(w, provider, token, now, workspaceId) {
     },
   };
 }
-function plannerWork(w, provider, action, b, proof, now) {
+function plannerWork(w, provider, action, b, proof, now, target = w) {
   if (action === "finish" && w.finishedPlannerLease === proof)
     return { status: "Submitted" };
   const p = w.planner;
@@ -672,15 +676,16 @@ function plannerWork(w, provider, action, b, proof, now) {
     "The planning lease expired or was cancelled.",
     409,
   );
+  recordActivity(target, b.events);
   if (action === "heartbeat") {
     p.expires = now + 180000;
-    if (b.message) logRun(w, String(b.message).slice(0, 700));
-    recordProviderUsage(w, b.usage, proof);
+    if (b.message) logRun(target, String(b.message).slice(0, 700));
+    recordProviderUsage(target, b.usage, proof);
     return { status: "Running" };
   }
   check(action === "finish", "Unknown provider action.", 404);
-  recordProviderUsage(w, b.usage, proof);
-  logRun(w, b.failed ? "Local request failed." : "Local response received.");
+  recordProviderUsage(target, b.usage, proof);
+  logRun(target, b.failed ? "Local request failed." : "Local response received.");
   w.plannerResult = b.failed
     ? { failed: true }
     : { answer: field(b.answer, "a provider response", 20000) };
@@ -882,7 +887,8 @@ export async function providerWork(storage, cred, action, b) {
           409,
         );
       }
-      return plannerWork(turn, provider, action, b, proof, now);
+      return plannerWork(turn, provider, action, b, proof, now,
+        turn.kind === "session" ? byId(s.runs, turn.run, "Review") : turn);
     }
     const r = byId(s.runs, b.run, "Run");
     if (
@@ -896,6 +902,7 @@ export async function providerWork(storage, cred, action, b) {
       "The run lease expired or was cancelled.",
       409,
     );
+    recordActivity(r, b.events);
     if (action === "heartbeat") {
       r.expires = now + 180000;
       recordProviderUsage(r, b.usage, proof);

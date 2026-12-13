@@ -1,14 +1,13 @@
+import { key, seal, unseal } from "./secrets.js";
+import { oauthGrant, openCredentials } from "./oauth.js";
 import { templateRoster } from "../public/templates.js";
 import { agentDirectory } from "../public/team.js";
 import { ingestSlack, slackCall } from "./slack.js";
 import { queueWork } from "./chat.js";
 import { Buffer } from "node:buffer";
 import {
-  createCipheriv,
-  createDecipheriv,
   createHmac,
   createHash,
-  randomBytes,
   timingSafeEqual,
 } from "node:crypto";
 import { byId, choice, field, check } from "./domain.js";
@@ -19,28 +18,6 @@ import { boundedBytes } from "./git.js";
 import { configureGitHub } from "./github.js";
 import { verifyCloudflare } from "./cloudflare.js";
 
-function key(context, tenant, id) {
-  check(
-    context.emailSecret?.length >= 32,
-    "Workspace encryption is unavailable.",
-    503,
-  );
-  return createHmac("sha256", context.emailSecret)
-    .update("integration/v1/" + tenant + "/" + id)
-    .digest();
-}
-function seal(value, k) {
-  const nonce = randomBytes(12),
-    cipher = createCipheriv("aes-256-gcm", k, nonce);
-  const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-  return Buffer.concat([nonce, cipher.getAuthTag(), data]).toString("base64");
-}
-function unseal(value, k) {
-  const data = Buffer.from(value, "base64"),
-    dec = createDecipheriv("aes-256-gcm", k, data.subarray(0, 12));
-  dec.setAuthTag(data.subarray(12, 28));
-  return Buffer.concat([dec.update(data.subarray(28)), dec.final()]);
-}
 export async function configureIntegration(ctx, storage, user, b) {
   check(
     !storage.demo && hasRole(user, "admin"),
@@ -85,6 +62,8 @@ export async function configureIntegration(ctx, storage, user, b) {
   ) {
     const tokenKey = (item) => key(ctx, storage.workspaceId, "github/" + item);
     return configureGitHub(ctx, storage, user, b, receipt, id, {
+      authorize: () => oauthGrant(ctx, storage, user, "github", b.flow),
+      refresh: connection => openCredentials(ctx, storage, connection, tokenKey(connection.id)),
       seal: (item, token) => seal(token, tokenKey(item)),
       open: (item, secret) => unseal(secret, tokenKey(item)).toString(),
     });
@@ -184,17 +163,31 @@ export async function configureIntegration(ctx, storage, user, b) {
       return {};
     });
   }
-  check(b.type === "integration.connect", "Unknown integration action.");
-  if (b.kind === "cloudflare") {
-    const credentials = {
+  const reconnect = b.type === "integration.cloudflareReconnect";
+  check(reconnect || b.type === "integration.connect", "Unknown integration action.");
+  if (reconnect || b.kind === "cloudflare") {
+    const { state } = await readState(storage);
+    const prior = state.receipts.find(r => r.id === receipt);
+    if (prior) return { state, result: prior.result };
+    const grant = reconnect || b.flow ? await oauthGrant(ctx, storage, user, "cloudflare", b.flow) : null;
+    if (grant) check(grant.accounts.some(a => a.id === b.accountId), "Select an authorized Cloudflare account.");
+    const credentials = grant ? { ...grant.credentials, accountId: b.accountId } : {
       accountId: field(b.accountId, "a Cloudflare account ID", 32).toLowerCase(),
       token: field(b.secret, "a Cloudflare API token", 500),
     };
-    const connectionId = crypto.randomUUID();
+    const connectionId = reconnect ? b.id : crypto.randomUUID();
     const secret = seal(JSON.stringify(credentials), key(ctx, storage.workspaceId, connectionId));
     const subdomain = await verifyCloudflare(ctx, credentials);
     return transact(storage, receipt, (s) => {
+      grant?.consume(s);
       s.integrations ||= [];
+      if (reconnect) {
+        const existing = byId(s.integrations, connectionId, "Cloudflare connection");
+        check(existing.kind === "cloudflare" && existing.subdomain === subdomain,
+          "Choose the original Cloudflare account to keep your release targets.", 409);
+        Object.assign(existing, { secret, oauth: true });
+        return { id: existing.id };
+      }
       check(
         !s.integrations.some((c) => c.kind === "cloudflare"),
         "Disconnect the existing Cloudflare account first.",
@@ -207,6 +200,7 @@ export async function configureIntegration(ctx, storage, user, b) {
         name: "Cloudflare MCP",
         created: Date.now(),
         subdomain,
+        ...(grant && { oauth: true }),
         secret,
       });
       return { id: connectionId };
@@ -465,7 +459,7 @@ export function cloudflareCredentials(ctx, storage, connection) {
     "Reconnect Cloudflare and set the repository release target.",
     409,
   );
-  return JSON.parse(unseal(connection.secret, key(ctx, storage.workspaceId, connection.id)).toString());
+  return openCredentials(ctx, storage, connection, key(ctx, storage.workspaceId, connection.id));
 }
 
 export function botToken(ctx, storage, connection) {

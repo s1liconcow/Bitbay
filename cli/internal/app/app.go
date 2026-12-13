@@ -38,7 +38,7 @@ func New(version string) *cobra.Command {
 		return cmd.Help()
 	}
 	status := &cobra.Command{Use: "status", Short: "Show the connected workspace and identity", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "status", nil) }}
-	root.AddCommand(status, a.setup(), a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers(), a.memory())
+	root.AddCommand(status, a.setup(), a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers(), a.memory(), a.hook())
 	issues := &cobra.Command{Use: "issues", Short: "Inspect the issue board", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "issues.list", nil) }}
 	root.AddCommand(issues)
 	var watch bool

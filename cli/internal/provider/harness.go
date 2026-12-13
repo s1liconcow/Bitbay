@@ -39,7 +39,7 @@ func (s *session) native(ctx context.Context, task string, advice bool) (string,
 		if s.job.Role == "chief" {
 			args = append(args, "--skip-git-repo-check")
 		}
-		args = append(args, "-c", "mcp_servers={}")
+		args = append(args, "-c", "mcp_servers={}", "-c", `model_reasoning_summary="auto"`)
 		args = append(args, modelArgs...)
 		if s.effort != "default" {
 			args = append(args, "-c", "model_reasoning_effort="+jsonText(s.effort))

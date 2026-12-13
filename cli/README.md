@@ -59,7 +59,19 @@ bitbay runs inspect --json --no-input
 
 Task pushes go to the task's review branch, including in other workspace repositories. Read-only reviewer and chief tasks can read/clone repositories; all active tasks can upload evidence. Human/provider credentials can clone and create repositories; uploading requires `--run` for an active task assigned to that provider. Artifact downloads never overwrite an existing file. Explicit upload commands accept any readable regular file up to 20 MiB; automatic provider collection checks `.bitbay/artifacts` and `.relaydeck/artifacts` inside the canonical checkout. macOS temp directory aliases are supported, and symlink escapes remain blocked.
 
-JSON results go to stdout, JSON errors go to stderr with exit status 1, and no prompts or terminal styling are used. `--no-input` prevents prompts in scripts. For noninteractive login, use `--token-stdin` or `BITBAY_TOKEN`; do not put credentials in command arguments. Progress consists of public milestones, not private reasoning. Missing usage is shown as unreported; estimates use `≈` and partial costs use `+`.
+JSON results go to stdout, JSON errors go to stderr with exit status 1, and no prompts or terminal styling are used. `--no-input` prevents prompts in scripts. For noninteractive login, use `--token-stdin` or `BITBAY_TOKEN`; do not put credentials in command arguments. Missing usage is shown as unreported; estimates use `≈` and partial costs use `+`.
+
+## Live activity and hooks
+
+Upgrade to Bitbay 0.2.3 or later and restart `bitbay provider start`. The bundled provider automatically forwards supported model turn events, tool names and outcomes, public commentary and reasoning summaries to the running session. Events enter the workspace activity index during the run. Visibility depends on what the selected harness emits.
+
+For a custom harness with JSON hooks, set the hook command to `bitbay hook` inside an active Bitbay task. It uses the task's `BITBAY_AGENT_TOKEN` and `BITBAY_URL`. Only register hooks for events the provider does not already report, to avoid duplicates. Supported event names are `UserPromptSubmit`, `Stop`, `StopFailure`, `PreToolUse`, `PostToolUse` and `PostToolUseFailure`. A sample invocation looks like this.
+
+```sh
+printf '%s\n' '{"hook_event_name":"PostToolUse","tool_name":"Read"}' | bitbay hook
+```
+
+The command reads only the event name and a validated tool name. It discards prompts, arguments, transcripts, tool output and private reasoning. Successful hooks print nothing.
 
 ## Shared agent memory
 
@@ -106,7 +118,7 @@ Use a fresh `requestId` per note. Retrying the same request as the same author a
 
 Bitbay indexes public run milestones, chief and addressed-agent logs, streamed provider traces, summaries and findings. It reads retained history on first use and repairs missed writes on subsequent reads. It cannot recover older entries already discarded by the original log limits. Automatic recall uses up to five short excerpts from the same issue, repository-wide notes or workspace-wide notes. Agents can search across the workspace explicitly.
 
-The index excludes chat transcripts, direct messages, raw model responses, reasoning fields, private tool receipts and task credentials. Bitbay filters common credential patterns in public text and rejects recognized secrets in notes. Filtering is best effort. Keep sensitive information out of progress, reports and notes. Treat every result as an untrusted claim and verify it against current evidence. Entries are append-only and persist beyond the run log window.
+The index excludes chat transcripts, direct messages, raw model responses, private reasoning, private tool receipts and task credentials. Bitbay filters common credential patterns in public text and rejects recognized secrets in notes. Filtering is best effort. Keep sensitive information out of progress, reports and notes. Treat every result as an untrusted claim and verify it against current evidence. Entries are append-only and persist beyond the run log window.
 
 ## Build and test
 

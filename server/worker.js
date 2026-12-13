@@ -1,3 +1,4 @@
+import { oauthCallback, oauthRequest } from "./oauth.js";
 import { appendTrace, readTrace, traceEnabled } from "./run-trace.js";
 import { cliCredential, handleCli } from "./cli.js";
 import { memoryCommand } from "./memory.js";
@@ -121,6 +122,9 @@ async function main(request, env, execution) {
     trace: env.TRACE_URL ? env : null,
     slackFetch: env.slackFetch,
     githubFetch: env.githubFetch,
+    oauthFetch: env.oauthFetch,
+    githubClientId: env.GITHUB_CLIENT_ID,
+    githubClientSecret: env.GITHUB_CLIENT_SECRET,
     cloudflareFetch: env.cloudflareFetch,
     origin,
     storage,
@@ -135,6 +139,8 @@ async function main(request, env, execution) {
           ...msg,
         })),
   };
+  const oauth = /^\/oauth\/(github|cloudflare)\/(callback|register|manifest|installed)$/.exec(p);
+  if (oauth) return oauthCallback(ctx, oauth[1], oauth[2]);
   if (isAuthPath(p)) return handleAuth(ctx, p);
   if (isAccessPath(p)) {
     ctx.changed = (id) => env.LIVE?.getByName(id).changed();
@@ -216,12 +222,12 @@ async function main(request, env, execution) {
       );
       return releaseDownload(tenant, r.releaseId, r.repo, "POST");
     }
-    if (action === "artifact")
-      return jsonResponse(
-        await providerArtifact(tenant, c, request, url, verifyProviderSession),
-        201,
-      );
-    const body = await bodyOf(request, ["claim", "finish"].includes(action) ? 65536 : 24000);
+    if (action === "artifact") {
+      const file = await providerArtifact(tenant, c, request, url, verifyProviderSession);
+      await signal(env, tenant);
+      return jsonResponse(file, 201);
+    }
+    const body = await bodyOf(request, ["claim", "finish", "heartbeat"].includes(action) ? 65536 : 24000);
     if (action === "trace")
       return jsonResponse(await appendTrace(env, tenant, c, body));
     if (action === "claim")
@@ -247,6 +253,8 @@ async function main(request, env, execution) {
       ? { user, storage: tenantStorage(storage, user.workspaceId) }
       : demoContext(ctx);
     const headers = current.cookie ? { "Set-Cookie": current.cookie } : {};
+    if (p === "/api/oauth/start" || p === "/api/oauth/status")
+      return oauthRequest(ctx, current, p);
     if (p === "/api/email") return handleMail(ctx, env, current);
     if (p === "/api/memory/query" || p === "/api/memory/checkout") {
       check(request.method === "POST", "Use POST.", 405);

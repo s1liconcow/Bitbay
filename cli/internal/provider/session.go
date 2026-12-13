@@ -23,13 +23,13 @@ type session struct {
 	servers               []string
 	cancel                context.CancelFunc
 
-	requestMu      sync.Mutex // order heartbeat and finish requests
-	mu             sync.Mutex // shared with command output and the heartbeat goroutine
-	turn           context.CancelFunc
-	instructions   []instruction
-	applied        []string
-	progress, sent string
-	usage          usage
+	requestMu    sync.Mutex // order heartbeat and finish requests
+	mu           sync.Mutex // shared with command output and the heartbeat goroutine
+	turn         context.CancelFunc
+	instructions []instruction
+	applied      []string
+	pending      []activity
+	usage        usage
 }
 
 func (w *worker) work(ctx context.Context, j *job) error {
@@ -66,8 +66,13 @@ func (w *worker) work(ctx context.Context, j *job) error {
 	s.cwd = filepath.Join(s.root, "repo")
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		for pause(ctx, 4500*time.Millisecond) == nil {
-			_ = s.checkpoint(ctx, "")
+		for tick := 1; pause(ctx, time.Second) == nil; tick++ {
+			s.mu.Lock()
+			due := len(s.pending) > 0 || tick%5 == 0
+			s.mu.Unlock()
+			if due {
+				_ = s.checkpoint(ctx, "")
+			}
 		}
 	})
 	defer func() { cancel(); wg.Wait() }()
@@ -140,17 +145,44 @@ func (s *session) receive(items []instruction) {
 	}
 }
 
-func (s *session) report(data payload) string {
+func (s *session) report(data payload) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	data["run"], data["lease"], data["applied"] = s.job.ID, s.job.Lease, s.applied
 	if s.usage.Calls > 0 {
 		data["usage"] = s.usage
 	}
-	if s.sent != s.progress {
-		return s.progress
+}
+
+// Flush observations in order before finalizing the lease, even for turns
+// shorter than a heartbeat. Retry unacknowledged events with the same IDs.
+func (s *session) flush(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		if len(s.pending) == 0 {
+			s.mu.Unlock()
+			return nil
+		}
+		n := 0
+		for n < len(s.pending) && n < 64 && len(jsonText(s.pending[:n+1])) <= 24000 {
+			n++
+		}
+		batch := slices.Clone(s.pending[:n])
+		s.mu.Unlock()
+		data := payload{"events": batch}
+		s.report(data)
+		r, err := s.api(ctx, "heartbeat", data)
+		if err != nil {
+			if code := status(err); code == 401 || code == 403 || code == 409 {
+				s.cancel()
+			}
+			return err
+		}
+		s.mu.Lock()
+		s.pending = s.pending[n:]
+		s.mu.Unlock()
+		s.receive(r.Instructions)
 	}
-	return ""
 }
 
 func (s *session) checkpoint(ctx context.Context, message string) error {
@@ -173,9 +205,12 @@ func (s *session) checkpoint(ctx context.Context, message string) error {
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
 	data := payload{}
-	progress := s.report(data)
-	if text := cmp.Or(message, progress); text != "" {
-		data["message"] = limit(text, 700)
+	if err := s.flush(ctx); err != nil {
+		return err
+	}
+	s.report(data)
+	if message != "" {
+		data["message"] = limit(message, 700)
 	}
 	r, err := s.api(ctx, "heartbeat", data)
 	if err != nil {
@@ -184,11 +219,6 @@ func (s *session) checkpoint(ctx context.Context, message string) error {
 		}
 		return err
 	}
-	if message == "" && progress != "" {
-		s.mu.Lock()
-		s.sent = progress
-		s.mu.Unlock()
-	}
 	s.receive(r.Instructions)
 	return nil
 }
@@ -196,6 +226,12 @@ func (s *session) checkpoint(ctx context.Context, message string) error {
 func (s *session) finish(ctx context.Context, data payload) (reply, error) {
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
+	// Indexing failures must not prevent a successful handoff.
+	for attempt := 0; attempt < 3 && ctx.Err() == nil; attempt++ {
+		if s.flush(ctx) == nil {
+			break
+		}
+	}
 	s.report(data)
 	for attempt := 1; ; attempt++ {
 		r, err := s.api(ctx, "finish", data)

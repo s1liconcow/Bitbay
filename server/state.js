@@ -130,6 +130,7 @@ export function publicState(s, user, people = [], hostedModel) {
         channel: w.channel,
         thread: w.thread,
         message: w.message,
+        prompt: messages.find(m => m.id === w.message && !m.deleted)?.body,
         harness:
           !w.template || w.template.harness === "Hosted"
             ? "Hosted AI"

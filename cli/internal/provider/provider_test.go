@@ -174,7 +174,8 @@ func TestProviderEnvironmentAndPublicTelemetry(t *testing.T) {
 		io.WriteString(&lines, line[5:]+"\r\n")
 	}
 	data := payload{}
-	data["message"] = s.report(data)
+	s.report(data)
+	data["events"] = s.pending
 	if strings.Contains(jsonText(data), "private") || *s.usage.Input != 55 || *s.usage.Output != 20 || s.usage.Cached != 17 || s.usage.Calls != 2 || s.usage.MissingCost != 1 || *s.usage.Cost != 0.02 {
 		t.Fatal(jsonText(data))
 	}

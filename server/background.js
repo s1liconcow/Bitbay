@@ -23,6 +23,7 @@ export function appContext(env) {
     browser: env.BROWSER,
     slackFetch: env.slackFetch,
     cloudflareFetch: env.cloudflareFetch,
+    oauthFetch: env.oauthFetch,
     sendMail:
       env.EMAIL &&
       ((msg) =>

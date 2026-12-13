@@ -56,6 +56,12 @@ export default defineConfig({
       ...(workerName === "relaydeck"
         ? { AUTH_SECRET: bindings.secret() }
         : { BITBAY_AUTH_SECRET: bindings.secret() }),
+      ...(process.env.GITHUB_CLIENT_ID
+        ? {
+            GITHUB_CLIENT_ID: bindings.text(process.env.GITHUB_CLIENT_ID),
+            GITHUB_CLIENT_SECRET: bindings.secret(),
+          }
+        : {}),
       ...(process.env.BITBAY_OBJGIT_URL
         ? {
             OBJGIT_URL: bindings.text(process.env.BITBAY_OBJGIT_URL),

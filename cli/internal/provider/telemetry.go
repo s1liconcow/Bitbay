@@ -4,16 +4,25 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"regexp"
 	"slices"
 )
 
 // Decode only public event types and accounting fields. Never report raw model
 // events, command output, tool arguments, or thinking blocks.
 type event struct {
-	Type, Model string
-	Item        struct{ Type string }
-	Message     struct{ Content []struct{ Type string } }
-	Usage       struct {
+	Type, Model, Event, Text string
+	Item                     struct {
+		Type, Tool, Status, Phase, Text string
+		Summary                         []struct{ Type, Text string }
+	}
+	Message struct {
+		Content []struct {
+			Type, Name string
+			Failed     bool `json:"is_error"`
+		}
+	}
+	Usage struct {
 		Input   *float64 `json:"input_tokens"`
 		Output  *float64 `json:"output_tokens"`
 		Cached  *float64 `json:"cached_input_tokens"`
@@ -45,27 +54,85 @@ func number(n *float64) float64 {
 	return 0
 }
 
+type activity struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Tool string `json:"tool,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+
+var toolName = regexp.MustCompile(`^[\w.:-]{1,96}$`)
+
 func (s *session) observe(v event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	add := func(kind, tool, text string) {
+		if !toolName.MatchString(tool) {
+			tool = ""
+		}
+		if s.worker != nil {
+			text = s.redact(text)
+			tool = s.redact(tool)
+		}
+		// Bound the backlog when offline. Apply backpressure at the next
+		// heartbeat, without blocking the subprocess's stdout drain.
+		if len(s.pending) < 4096 {
+			s.pending = append(s.pending, activity{uuid(), kind, tool, limit(text, 1600)})
+		}
+	}
+	if v.Type == "" && v.Event == "result" {
+		v.Type = "result"
+	}
 	switch v.Type {
+	case "turn.started", "turn.failed":
+		add(v.Type, "", "")
+	case "response.reasoning_summary_text.done":
+		if v.Text != "" {
+			add("summary", "", v.Text)
+		}
 	case "item.started", "item.completed":
-		action := map[string]string{"command_execution": "Running a command", "file_change": "Updating files",
-			"mcp_tool_call": "Using a connected tool", "web_search": "Searching reference material"}[v.Item.Type]
-		if action != "" {
-			s.progress = action + "…"
+		tool := map[string]string{"command_execution": "Shell", "file_change": "FileChange", "mcp_tool_call": "MCP", "web_search": "WebSearch", "collab_tool_call": "Agent", "dynamic_tool_call": "Tool"}[v.Item.Type]
+		if tool != "" {
+			kind := "tool.started"
 			if v.Type == "item.completed" {
-				s.progress = action + " · completed."
+				kind = "tool.completed"
+			}
+			if v.Item.Status == "failed" {
+				kind = "tool.failed"
+			}
+			add(kind, cmp.Or(v.Item.Tool, tool), "")
+		} else if v.Type == "item.completed" {
+			if v.Item.Type == "agent_message" && v.Item.Phase == "commentary" {
+				add("commentary", "", v.Item.Text)
+			}
+			if v.Item.Type == "reasoning" {
+				for _, part := range v.Item.Summary {
+					if part.Type == "summary_text" {
+						add("summary", "", part.Text)
+					}
+				}
 			}
 		}
-	case "assistant":
+	case "assistant", "user":
+		if v.Type == "assistant" {
+			add("turn.completed", "", "")
+		}
 		for _, part := range v.Message.Content {
 			if part.Type == "tool_use" {
-				s.progress = "Using a tool to work on the task…"
+				add("tool.started", part.Name, "")
+			}
+			if part.Type == "tool_result" {
+				if part.Failed {
+					add("tool.failed", "", "")
+				} else {
+					add("tool.completed", "", "")
+				}
 			}
 		}
 	case "turn.completed", "result", "ollama.done":
-		s.progress = "Model turn completed. Preparing the next step."
+		if v.Type != "result" || s.job.Harness != "Claude Code" {
+			add("turn.completed", "", "")
+		}
 		u := &s.usage
 		input, output := v.Usage.Input, v.Usage.Output
 		if v.Type == "ollama.done" {

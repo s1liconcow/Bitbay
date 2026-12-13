@@ -69,6 +69,8 @@ const env = {
   OBJGIT_WORKSPACE: process.env.BITBAY_OBJGIT_WORKSPACE,
   OBJGIT_TOKEN: process.env.OBJGIT_TOKEN,
   MEMORY: localMemory(root),
+  GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
+  GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
   AUTH_SECRET: readFileSync(secretFile, "utf8"),
   SENDER: "local@bitbay.invalid",
   MAIL_SENDER: "workspace@bitbay.invalid",

@@ -1,6 +1,7 @@
+import { recordActivity } from "./activity.js";
 import { memoryCommand } from "./memory.js";
 import { credentials, activeLease, command } from "./operations.js";
-import { readState, publicState } from "./state.js";
+import { readState, publicState, transact } from "./state.js";
 import { principal } from "./chief.js";
 import { check, byId } from "./domain.js";
 import { repoView } from "./git.js";
@@ -49,6 +50,17 @@ export async function handleCli(request, storage, ctx, cred) {
   }
   check(url.pathname === "/api/cli" && request.method === "POST", "CLI endpoint not found.", 404);
   const b = await bodyOf(request), a = b.args || {};
+  if (b.command === "activity.record") {
+    check(cred.kind === "rdr" && hasRole(user, "operator"), "Use an active task token.", 403);
+    check(typeof a.kind === "string" && /^(turn|tool)\.(started|completed|failed)$/.test(a.kind),
+      "Choose a turn or tool event.");
+    await transact(storage, null, state => {
+      const { run } = cliAccess(state, cred);
+      recordActivity(run, [{ id: b.requestId, kind: a.kind, tool: a.tool }]);
+      return {};
+    });
+    return jsonResponse({ recorded: true });
+  }
   if (["memory.query", "memory.checkout", "memory.contribute"].includes(b.command)) {
     return jsonResponse(await memoryCommand(ctx, storage, s, user, access.run, b.command, a, b.requestId));
   }

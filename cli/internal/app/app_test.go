@@ -196,3 +196,35 @@ func TestSetupIsOfflineAndUsesTheSelectedWorkspace(t *testing.T) {
 		t.Fatal("unsafe host was included in a shell command")
 	}
 }
+
+func TestHookOnlyForwardsPublicEnvelope(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var body struct {
+			Command string
+			Args    map[string]any
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Command != "activity.record" || body.Args["kind"] != "tool.completed" || body.Args["tool"] != "Read" || len(body.Args) != 2 {
+			t.Errorf("unexpected envelope: %#v", body)
+		}
+		w.Write([]byte(`{"recorded":true}`))
+	}))
+	defer srv.Close()
+	t.Setenv("BITBAY_URL", srv.URL)
+	t.Setenv("BITBAY_AGENT_TOKEN", "rdr.workspace.run-test.secret")
+	for _, name := range []string{"PostToolUse", "NotAnEvent"} {
+		cmd := New("test")
+		cmd.SetIn(strings.NewReader(`{"hook_event_name":"` + name + `","tool_name":"Read","tool_input":"private","tool_response":"private","transcript_path":"/secret"}`))
+		cmd.SetArgs([]string{"hook"})
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("got %d requests", requests)
+	}
+}
