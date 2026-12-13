@@ -114,6 +114,7 @@ function Search({ data, go, open }) {
     ...[
       ["overview", "Mission control", "overview"],
       ["channels", "Channels", "channels"],
+      ["mentions", "Mentions", "at"],
       ["issues", "Issue board", "columns"],
       ["runs", "Agent runs", "terminal"],
       ["templates", "Agent templates", "users"],
@@ -1090,7 +1091,7 @@ export function Dialog({
     else
       body = (
         <Form
-          label="Queue run"
+          label={user.demo ? "Start demo run" : "Queue run"}
           icon="play"
           submit={async (b) => {
             const r = await mutate("run.queue", b);
@@ -1129,7 +1130,7 @@ export function Dialog({
           </Field>
           <p class="note">
             {user.demo
-              ? "The demo can queue tasks. Link a provider in a private workspace to execute them."
+              ? "Simulate a QA review of the issue and its run history. The agent will mention you in the thread when it finishes. This uses sample data and leaves the code unchanged."
               : "An available local provider will claim this run and publish changes for review."}
           </p>
         </Form>
@@ -1212,8 +1213,7 @@ export function Dialog({
   if (
     m.kind === "run" &&
     run &&
-    (run.role || run.streamed ||
-      (!run.sample && ["Queued", "Running", "Paused"].includes(run.status)))
+    (run.role || run.sample || run.streamed || ["Queued", "Running", "Paused"].includes(run.status))
   )
     body = <Session {...{ run, data, user, open, go, mutate, notify, api }} />;
   const issuePairing = async (b) => setPairing(await mutate("provider.pair", b));
@@ -1375,7 +1375,7 @@ export function Dialog({
     );
   return (
     <Modal
-      title={names[m.kind] || "Details"}
+      title={m.kind === "queue" && user.demo ? "Start demo run" : names[m.kind] || "Details"}
       close={close}
       wide={!!pairing || [
         "run",

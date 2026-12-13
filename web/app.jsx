@@ -1,3 +1,4 @@
+import { activeRun } from "../public/activity.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { applyDocumentBrand, brandIdentity } from "../public/branding.js";
@@ -7,6 +8,7 @@ import { I, Button, Avatar, Empty } from "./ui.jsx";
 import { Overview, Stream } from "./overview.jsx";
 import { Runs, Repos, Repository, Providers, Integrations } from "./pages.jsx";
 import { IssueBoard } from "./board.jsx";
+import { Mentions, mentionsFor } from "./mentions.jsx";
 import { Chat } from "./chat.jsx";
 import { Dialog } from "./dialogs.jsx";
 import { Workspaces } from "./workspaces.jsx";
@@ -15,6 +17,7 @@ import { EmailPage } from "./email.jsx";
 const nav = [
   ["issues", "Issue board", "columns"],
   ["overview", "Mission control", "overview"],
+  ["mentions", "Mentions", "at"],
   ["runs", "Agent runs", "terminal"],
   ["templates", "Agent templates", "users"],
   ["repos", "Repositories", "git"],
@@ -33,6 +36,7 @@ const pages = {
     "Connect email, GitHub, Slack and Linear, or launch approved sites on Cloudflare.",
   ],
   email: ["Email", "A shared inbox for workspace owners and admins."],
+  mentions: ["Mentions", "Messages addressed to you across channels, threads and direct conversations."],
   overview: ["Mission control", "A live view of your engineering workspace."],
   channels: ["Channels", "Team conversations and engineering handoffs."],
   issues: ["Issue board", "Track work from intake through review."],
@@ -50,7 +54,7 @@ const pages = {
 const route = () => {
   const [view, id, detail] = location.hash.slice(1).split("/");
   return {
-    view: pages[view] || ["repo", "channel"].includes(view) ? view : "issues",
+    view: pages[view] || ["repo", "channel"].includes(view) ? view : view ? "issues" : "",
     id: decodeURIComponent(id || ""),
     detail: decodeURIComponent(detail || ""),
   };
@@ -281,12 +285,45 @@ function App() {
       epoch.current++;
     }
   }
-  const view = page.view;
+  const view = page.view || (session?.user.demo ? "overview" : "issues");
   const data = session?.state,
     user = session?.user,
+    mentions = data ? mentionsFor(data, user) : [],
+    unread = mentions.filter((m) => m.unread),
     mailbox = data?.integrations.find(c => c.kind === "email"),
     channel = data?.channels.find((c) => c.id === page.id) || data?.channels[0],
     repo = data?.repos.find((r) => r.id === page.id);
+  const activeSessions = data ? [...data.runs, ...data.chiefSessions].filter(activeRun) : [];
+  const nextStep = user?.demo && Math.min(...activeSessions
+    .filter((r) => r.sample && r.nextDemoStep)
+    .map((r) => r.nextDemoStep));
+  useEffect(() => {
+    if (!Number.isFinite(nextStep)) return;
+    // Timers only drive simulations. The server checks time and status again
+    // inside the workspace transaction in case another tab advanced first.
+    const timer = setTimeout(() => {
+      mutate("demo.advance", {}).catch((e) => notify(e.message));
+    }, Math.min(4200, Math.max(1000, nextStep - Date.now() + 100)));
+    return () => clearTimeout(timer);
+  }, [session, nextStep]);
+  const unreadChannels = new Set(data?.messages.filter((m) =>
+    !m.deleted && m.authorId !== user.id && m.at > (data.prefs.read[m.channel] || 0),
+  ).map((m) => m.channel));
+  const counts = new Map();
+  for (const m of unread) counts.set(m.channel, (counts.get(m.channel) || 0) + 1);
+  const conversation = (c) => (
+    <button key={c.id}
+      class={"nav-item channel-nav" +
+        (activeChannelId === c.id ? " selected" : "") +
+        (unreadChannels.has(c.id) ? " unread" : "")}
+      aria-current={activeChannelId === c.id ? "page" : undefined}
+      onClick={() => go("channel", c.id)}>
+      {c.kind === "dm" ? <Avatar name={c.name} />
+        : <I n={data.prefs.stars.includes(c.id) ? "star" : "hash"} size={15} />}
+      <span class="conversation-label">{c.name}</span>
+      {counts.has(c.id) && <em class="mention-count">@{counts.get(c.id)}</em>}
+    </button>
+  );
   const active = view === "repo" ? "repos" : view,
     activeChannelId = ["channel", "channels"].includes(view) ? channel?.id : null,
     editable = user?.role !== "viewer",
@@ -314,9 +351,9 @@ function App() {
     } else open(e.type === "agent" ? "run" : "issue", e.target);
   };
   const action = {
-    overview: ["New issue", "newIssue"],
+    overview: user?.demo ? ["Start demo run", "queue"] : ["New issue", "newIssue"],
     issues: ["New issue", "newIssue"],
-    runs: ["Queue run", "queue"],
+    runs: [user?.demo ? "Start demo run" : "Queue run", "queue"],
     repos: ["New repository", "newRepo"],
     channels: ["New channel", "newChannel"],
     channel: ["New channel", "newChannel"],
@@ -382,13 +419,12 @@ function App() {
               >
                 <I n={icon} size={17} />
                 <span>{name}</span>
-                {id === "runs" &&
-                  data.runs.filter((r) => r.status === "Running").length >
-                    0 && (
-                    <em>
-                      {data.runs.filter((r) => r.status === "Running").length}
-                    </em>
-                  )}
+                {id === "mentions" && unread.length > 0 && (
+                  <em class="mention-count">{unread.length}</em>
+                )}
+                {id === "runs" && activeSessions.length > 0 && (
+                  <em title="Running and queued">{activeSessions.length}</em>
+                )}
               </button>
             ))}
             {mailbox && (
@@ -416,32 +452,7 @@ function App() {
             )}
           </div>
           <nav>
-            {data.channels
-              .filter((c) => c.kind !== "dm")
-              .map((c) => (
-                <button
-                  class={
-                    "nav-item channel-nav" +
-                    (activeChannelId === c.id ? " selected" : "") +
-                    (data.messages.some(
-                      (m) =>
-                        m.channel === c.id &&
-                        m.authorId !== user.id &&
-                        m.at > (data.prefs.read[c.id] || 0),
-                    )
-                      ? " unread"
-                      : "")
-                  }
-                  aria-current={activeChannelId === c.id ? "page" : undefined}
-                  onClick={() => go("channel", c.id)}
-                >
-                  <I
-                    n={data.prefs.stars.includes(c.id) ? "star" : "hash"}
-                    size={15}
-                  />
-                  {c.name}
-                </button>
-              ))}
+            {data.channels.filter((c) => c.kind !== "dm").map(conversation)}
           </nav>
         </div>
         <div class="side-section dm-nav">
@@ -457,21 +468,7 @@ function App() {
             </button>
           </div>
           <nav>
-            {data.channels
-              .filter((c) => c.kind === "dm")
-              .map((c) => (
-                <button
-                  class={
-                    "nav-item channel-nav" +
-                    (activeChannelId === c.id ? " selected" : "")
-                  }
-                  aria-current={activeChannelId === c.id ? "page" : undefined}
-                  onClick={() => go("channel", c.id)}
-                >
-                  <Avatar name={c.name} />
-                  {c.name}
-                </button>
-              ))}
+            {data.channels.filter((c) => c.kind === "dm").map(conversation)}
             {!data.channels.some((c) => c.kind === "dm") && (
               <button class="nav-item start-dm" onClick={() => open("newDM")}>
                 <I n="chat" size={14} />
@@ -579,7 +576,7 @@ function App() {
                   <div class="page-context">
                     <span />{" "}
                     {view === "overview"
-                      ? "OPERATIONS CONSOLE"
+                      ? user.demo ? data.workspace.toUpperCase() + " / DEMO WORKSPACE" : "OPERATIONS CONSOLE"
                       : (data.workspace || "Workspace").toUpperCase()}
                   </div>
                   <h1>{title}</h1>
@@ -588,7 +585,9 @@ function App() {
                       ? repo?.description
                       : view === "channel"
                         ? channel.topic
-                        : pages[view]?.[1]}
+                        : user.demo && view === "overview"
+                          ? "Sample sessions and simulated model usage"
+                          : pages[view]?.[1]}
                   </p>
                 </div>
                 <div class="page-actions">
@@ -616,7 +615,7 @@ function App() {
                     (view === "providers" ? admin || user.demo : editable) && (
                       <Button
                         primary
-                        icon="plus"
+                        icon={action[1] === "queue" ? "play" : "plus"}
                         onClick={() => open(action[1])}
                       >
                         {action[0]}
@@ -626,7 +625,9 @@ function App() {
               </div>
             )}
             {view === "overview" ? (
-              <Overview {...{ data, hours, open, go, openEvent, user, online }} />
+              <Overview {...{ data, hours, open, go, openEvent, user, online, mentions }} />
+            ) : view === "mentions" ? (
+              <Mentions {...{ data, user, mentions, go }} />
             ) : view === "templates" ? (
               <AgentTemplates {...{ data, user, open }} />
             ) : view === "appearance" ? (

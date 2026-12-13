@@ -1,3 +1,4 @@
+import { demoReports } from "./demo.js";
 import { check, byId } from "./domain.js";
 import { hasRole } from "../public/permissions.js";
 import { getChannel } from "./chat.js";
@@ -42,7 +43,9 @@ export async function downloadFile(storage, user, id) {
     "File is not shared.",
     403,
   );
-  const obj = await storage.get("chat-files/" + id);
+  const obj = storage.demo && f.sample && Object.hasOwn(demoReports, f.name)
+    ? { body: demoReports[f.name] }
+    : await storage.get("chat-files/" + id);
   check(obj, "File not found.", 404);
   return new Response(obj.body, {
     headers: {

@@ -1,3 +1,4 @@
+import { demoReports } from "./demo.js";
 import { requiredFiles, missingFiles } from "./requirements.js";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -90,7 +91,9 @@ export async function artifactResponse(storage, id, preview) {
     .flatMap((r) => r.artifacts || [])
     .find((a) => a.id === id);
   check(file, "Artifact not found.", 404);
-  const obj = await stored(storage, file.sha);
+  const obj = storage.demo && file.sample && Object.hasOwn(demoReports, file.name)
+    ? { body: demoReports[file.name] }
+    : await stored(storage, file.sha);
   const inline = preview && file.mime.startsWith("image/");
   return new Response(obj.body, {
     headers: {

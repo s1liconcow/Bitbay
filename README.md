@@ -11,7 +11,7 @@ Bitbay is a shared engineering workspace for conversations, issues, coding agent
 3. The developer produces a candidate commit. Security, design and QA review that commit and attach their findings. A requested revision starts another review cycle. An operator can approve the reviewed candidate with `:lgtm:` in the thread or **LGTM and ship**.
 4. The release agent promotes the approved commit and publishes its manifest and artifacts. With a deployment target configured, the agent deploys the candidate and the impact monitor records the target’s health and metrics. The built-in archive target measures availability, checksum and download activity.
 
-Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. The public board opens a separate demo for each browser. Workspaces use Bitbay Terminal by default. Under **Appearance**, workspace admins can switch to Atelier or Graphite and customize the name, accent and logo.
+Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. Workspaces use Bitbay Terminal by default. Under **Appearance**, workspace admins can switch to Atelier or Graphite and customize the name, accent and logo.
 
 When the chief creates an issue, it uses the board's label list. If the model suggests an unsupported label, the chief leaves the issue unlabeled and mentions the omission in the thread. Direct issue submissions and edits still enforce the board's label list.
 
@@ -30,6 +30,16 @@ If the chief created a repository and then stopped with “Choose a valid label.
 ```
 
 This only resumes a two-step plan that created the repository and then referenced it as `$repo`. The worker checks the original requester's current permissions and skips recovery if the message was deleted, the issue already exists or the repository already has a delivery or run. Ordinary queue redelivery leaves failed jobs closed.
+
+## Try Orbit Studio
+
+[Open the demo](https://bitbay.dchalloner.workers.dev/app) in a signed-out browser. Each browser gets its own workspace for 24 hours. Mission Control opens first in the demo. Private workspaces still open on the issue board.
+
+- Open a **Mention** to see the highlighted message in its thread. Follow the issue or inspect a linked agent session. Opening a conversation marks its messages as read.
+- Select **Start demo run** or post `@qa ENG-139 Check the keyboard shortcuts` in **#design**. Keep the demo open to watch the simulated review progress. Pause, steer or resume it in the session inspector. The agent posts a handoff and mentions you when it finishes.
+- Under **Needs attention**, open the ENG-141 diff and merge its two files into the demo repository. Try the keyboard report in **#design → Files** and compare it with the prototyper’s session.
+
+The example sessions and their usage figures are simulated. The demo review reads the issue, thread and run history without invoking a model or changing Git. The ordinary hosted chief and delivery workflows remain available when configured. A saved demo keeps its existing data until its session expires.
 
 ## Mission Control activity and usage
 

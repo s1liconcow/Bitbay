@@ -651,6 +651,8 @@ function Post({
       .sort((a, b) => a.at - b.at),
     saved = data.prefs.saved.includes(m.id),
     own = m.authorId === user.id;
+  const linked = !m.card && !m.deleted && data.issues.find((i) => i.source === m.id);
+  const card = m.card || (linked && { issue: linked.id });
   async function act(type, fields) {
     try {
       await mutate(type, { id: m.id, ...fields });
@@ -762,7 +764,7 @@ function Post({
             {m.files?.map((f) => (
               <Attachment f={f} user={user} />
             ))}
-            {m.broadcast && m.parent && !thread && (
+            {m.parent && !thread && (
               <button class="sl-thread-link" onClick={target}>
                 <I n="reply" size={13} />
                 From a thread
@@ -770,23 +772,23 @@ function Post({
             )}
           </>
         )}
-        {m.card?.issue && (
+        {card?.issue && (
           <div class="thread-work">
-            <button onClick={() => open("issue", m.card.issue)}>
+            <button onClick={() => open("issue", card.issue)}>
               <I n="issue" size={13} />
-              {m.card.issue}
+              {card.issue}
             </button>
-            {m.card.run && (
-              <button onClick={() => open("run", m.card.run)}>
+            {card.run && (
+              <button onClick={() => open("run", card.run)}>
                 <I n="terminal" size={13} />
                 Inspect session
               </button>
             )}
-            {m.card.decision &&
+            {card.decision &&
               editable &&
               data.issues.some(
                 (i) =>
-                  i.id === m.card.issue &&
+                  i.id === card.issue &&
                   i.flow?.phase === "approval" &&
                   i.flow.approvalMessage === m.id,
               ) && (
@@ -800,19 +802,19 @@ function Post({
                   LGTM
                 </button>
               )}
-            {m.card.decision && editable && (
+            {card.decision && editable && (
               <button
-                onClick={() => open("issue", m.card.issue, { revise: true })}
+                onClick={() => open("issue", card.issue, { revise: true })}
               >
                 <I n="reply" size={13} />
                 Request revision
               </button>
             )}
-            {m.card.release && (
+            {card.release && (
               <a
                 href={
                   "/api/releases/" +
-                  encodeURIComponent(m.card.release) +
+                  encodeURIComponent(card.release) +
                   (user.demo
                     ? ""
                     : "?workspace=" + encodeURIComponent(user.workspaceId))
@@ -1056,6 +1058,7 @@ function ConversationFeed({
   channel,
   tab,
   thread = false,
+  highlight,
   ...props
 }) {
   const list = useRef(),
@@ -1071,6 +1074,10 @@ function ConversationFeed({
       list.current.scrollTop = list.current.scrollHeight;
     last.current = id;
   }, [rows.length, channel.id, thread]);
+  useLayoutEffect(() => {
+    if (!highlight) return;
+    list.current?.querySelector(".mentioned-post")?.scrollIntoView({ block: "center" });
+  }, [highlight]);
   return (
     <div
       class="sl-feed"
@@ -1105,7 +1112,7 @@ function ConversationFeed({
           !m.chief &&
           !thread;
         return (
-          <div key={m.id}>
+          <div key={m.id} class={m.id === highlight ? "mentioned-post" : ""}>
             {newDay && !thread && (
               <div class="chat-date">
                 <span>
@@ -1214,8 +1221,14 @@ export function Chat({
   const messages = data.messages
       .filter((m) => m.channel === channel.id)
       .sort((a, b) => a.at - b.at),
-    root = messages.find((m) => m.id === detail && !m.parent),
+    selected = messages.find((m) => m.id === detail),
+    root = selected?.parent ? messages.find((m) => m.id === selected.parent) : selected,
     dm = channel.kind === "dm";
+  const messageIds = new Set(messages.map((m) => m.id));
+  const linkedIds = new Set(data.runs.filter((r) => r.channel === channel.id).map((r) => r.issue));
+  for (const m of messages) if (m.card?.issue) linkedIds.add(m.card.issue);
+  const channelIssues = data.issues.filter((i) =>
+    i.flow?.channel === channel.id || messageIds.has(i.source) || linkedIds.has(i.id));
   const latest = messages.at(-1)?.at || 0;
   useEffect(() => {
     const mark = () => {
@@ -1247,7 +1260,7 @@ export function Chat({
     stars = data.prefs.stars.includes(channel.id),
     rows = messages.filter((m) =>
       tab === "Mentions"
-        ? m.mentions?.includes(user.id)
+        ? !m.deleted && m.mentions?.includes(user.id)
         : tab === "Pins"
           ? m.pinned && !m.deleted
           : tab === "Files"
@@ -1355,27 +1368,21 @@ export function Chat({
             <header>
               <h2>Channel work</h2>
               <span>
-                {
-                  data.issues.filter((i) => i.flow?.channel === channel.id)
-                    .length
-                }{" "}
-                issues
+                {channelIssues.length} {channelIssues.length === 1 ? "issue" : "issues"}
               </span>
             </header>
-            {data.issues
-              .filter((i) => i.flow?.channel === channel.id)
-              .map((i) => (
+            {channelIssues.map((i) => (
                 <button onClick={() => open("issue", i.id)}>
                   <I n="issue" size={16} />
                   <span>
                     <small>{i.id}</small>
                     <strong>{i.title}</strong>
                   </span>
-                  <em>{phaseNames[i.flow.phase]}</em>
+                  <em>{phaseNames[i.flow?.phase] || i.stage}</em>
                   <I n="next" size={14} />
                 </button>
               ))}
-            {!data.issues.some((i) => i.flow?.channel === channel.id) && (
+            {!channelIssues.length && (
               <p>
                 Mention @chief in this channel to turn an idea into an issue.
               </p>
@@ -1423,6 +1430,7 @@ export function Chat({
           </header>
           <ConversationFeed
             key={root.id}
+            highlight={selected?.mentions?.includes(user.id) ? selected.id : undefined}
             {...props}
             tab="Messages"
             rows={[root, ...messages.filter((m) => m.parent === root.id)]}

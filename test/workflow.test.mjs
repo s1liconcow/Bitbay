@@ -12,6 +12,9 @@ import { createHmac, createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import worker from "../server/worker.js";
 import { localMemory } from "../scripts/local-memory.mjs";
+import { directory } from "../server/chief.js";
+import { downloadFile } from "../server/files.js";
+import { artifactResponse } from "../server/evidence.js";
 import { logRun } from "../server/delivery.js";
 import { publicText, syncActivity } from "../server/memory-index.js";
 import { appStorage, r2Storage, tenantStorage } from "../server/tenants.js";
@@ -509,6 +512,159 @@ test("membership gates reads and writes, including explicit workspace selection"
     403,
   );
 });
+test("Orbit Studio has stable, connected conversations, runs, artifacts and activity", async () => {
+  const storage = tenantStorage(r2Storage(bucket()), "demo-" + "b".repeat(64));
+  storage.demoTime = Date.now();
+  const people = await directory({}, storage);
+  const [me] = people;
+  const { state } = await readState(storage);
+  const view = publicState(state, me, people);
+  assert.deepEqual((await readState(storage)).state, state);
+  assert.equal(view.workspace, "Orbit Studio");
+  assert.ok(view.channels.filter((c) => c.kind !== "dm").length >= 5);
+  assert.ok(view.messages.length >= 60);
+  assert.ok(view.chiefSessions.length >= 3);
+  const sessions = [...view.runs, ...view.chiefSessions];
+  const find = (items, id) => {
+    const row = items.find((x) => x.id === id);
+    assert.ok(row, "missing target " + id);
+    return row;
+  };
+  const dms = view.channels.filter((c) => c.kind === "dm");
+  assert.ok(dms.length >= 2);
+  for (const c of dms) {
+    const person = c.participants.find((id) => id !== me.id);
+    const result = await command(storage, me, { type: "dm.open", person, requestId: crypto.randomUUID() }, people);
+    assert.equal(result.result.id, c.id);
+    assert.ok(!publicState(state, { id: "unrelated" }).messages.some((m) => m.channel === c.id));
+  }
+  const mentions = view.messages.filter((m) => m.mentions?.includes(me.id));
+  assert.ok(mentions.some((m) => m.parent));
+  assert.ok(mentions.filter((m) => m.at > view.prefs.read[m.channel]).length >= 3);
+  for (const m of view.messages) {
+    const channel = find(view.channels, m.channel);
+    if (m.parent) {
+      const parent = find(view.messages, m.parent);
+      assert.equal(parent.channel, channel.id);
+      assert.ok(!parent.parent && parent.at < m.at);
+    }
+    if (!m.bot) find(people, m.authorId);
+    for (const id of m.mentions || []) assert.ok(m.body.includes("@" + find(people, id).name));
+    if (m.card?.issue) find(view.issues, m.card.issue);
+    if (m.card?.run) assert.equal(find(sessions, m.card.run).issue, m.card.issue);
+    for (const a of m.actions || []) find(a.type === "issue.create" ? view.issues : sessions, a.id);
+    for (const file of m.files || []) {
+      const response = await downloadFile(storage, me, file.id);
+      assert.equal((await response.arrayBuffer()).byteLength, file.size);
+    }
+  }
+  for (const i of view.issues) find(view.messages, i.source);
+  for (const r of sessions) {
+    assert.ok(r.sample);
+    assert.ok(r.log.length >= 2);
+    assert.equal(find(view.messages, r.thread).channel, r.channel);
+    if (r.role !== "chief") {
+      find(view.issues, r.issue);
+      find(view.repos, r.repo);
+      find(view.providers, r.targetProvider);
+    }
+    if (r.status !== "Queued") assert.ok(r.usage.calls && r.usage.models.length);
+    for (const file of r.artifacts || []) {
+      const response = await artifactResponse(storage, file.id);
+      assert.equal((await response.arrayBuffer()).byteLength, file.size);
+    }
+  }
+  assert.ok(state.work.every((w) => w.status === "done"));
+  const targets = { git: view.repos, issue: view.issues, agent: sessions, chat: view.messages };
+  for (const e of view.events) {
+    const target = find(targets[e.type], e.target);
+    assert.ok(e.at <= storage.demoTime);
+    if (e.type === "chat") assert.notEqual(find(view.channels, target.channel).kind, "dm");
+  }
+  assert.equal(new Set(view.events.map((e) => e.id)).size, view.events.length);
+});
+
+test("demo runs survive steering and competing tabs without duplicate results or live execution", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const root = r2Storage(bucket());
+  const storage = tenantStorage(root, "demo-" + "c".repeat(64));
+  storage.demoTime = Date.now();
+  const [me] = await directory({}, storage);
+  const user = { ...me, demo: true };
+  const act = (type, args) => command(storage, user, { type, requestId: crypto.randomUUID(), ...args });
+  const queue = {
+    issue: "ENG-142", repo: "vector-api", harness: "Codex CLI", requestId: crypto.randomUUID(),
+  };
+  const { result: { id } } = await act("run.queue", queue);
+  assert.equal((await act("run.queue", queue)).result.id, id);
+  const tick = () => act("demo.advance");
+  const run = (v) => v.state.runs.find((r) => r.id === id);
+  assert.equal(run(await tick()).status, "Queued");
+  t.mock.timers.tick(2500);
+  await Promise.all([tick(), tick()]);
+  const claimed = run(await readState(storage));
+  assert.equal(claimed.status, "Running");
+  assert.equal(claimed.usage.calls, 1);
+  await act("session.pause", { id });
+  await act("session.steer", { id, text: "Check the concurrent case" });
+  t.mock.timers.tick(10000);
+  assert.equal(run(await tick()).status, "Paused");
+  await act("session.resume", { id });
+  for (let n = 0; n < 3; n++) {
+    t.mock.timers.tick(5000);
+    await Promise.all([tick(), tick()]);
+  }
+  const done = await readState(storage);
+  assert.equal(run(done).status, "Completed");
+  assert.equal(run(done).usage.calls, 3);
+  assert.ok(run(done).steers[0].applied);
+  const replies = done.state.messages.filter((m) => m.card?.run === id && m.mentions?.includes(me.id));
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].parent, "m-1");
+  assert.ok(done.state.work.every((w) => w.status === "done"));
+  assert.ok(done.state.repos.filter((r) => !r.skillLibrary).every((r) => !r.refs.main));
+  const second = await act("run.queue", { ...queue, requestId: crypto.randomUUID() });
+  await act("run.cancel", { id: second.result.id });
+  t.mock.timers.tick(5000);
+  assert.equal((await tick()).state.runs[0].status, "Cancelled");
+  const other = tenantStorage(root, "demo-" + "d".repeat(64));
+  assert.ok(!(await readState(other)).state.runs.some((r) => r.id === id));
+  const privateStorage = tenantStorage(root, crypto.randomUUID());
+  await assert.rejects(command(privateStorage, user, {
+    type: "demo.advance", requestId: crypto.randomUUID(),
+  }), /Demo workspace required/);
+  assert.equal((await readState(privateStorage)).state.messages.length, 0);
+});
+
+test("a specialist mention in the demo starts a linked run and a status question finds it", async () => {
+  const env = { GIT: bucket(), AUTH_SECRET: randomToken() };
+  const url = "https://demo.invalid";
+  const first = await worker.fetch(new Request(url + "/api/state"), env);
+  const cookie = first.headers.get("set-cookie").split(";")[0];
+  const post = async (body, parent) => {
+    const res = await worker.fetch(new Request(url + "/api/command", {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: url, "X-Bitbay-Request": "1" },
+      body: JSON.stringify({ requestId: crypto.randomUUID(), type: "message.post", channel: "design", body, parent }),
+    }), env);
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const created = await post("@qa ENG-139 Check the keyboard shortcuts");
+  const run = created.state.runs[0];
+  assert.equal(run.thread, created.result.id);
+  assert.equal(run.repo, "console-web");
+  assert.equal(run.role, "qa");
+  assert.equal(run.template.id, "qa");
+  assert.equal(run.harness, "Hosted AI");
+  assert.equal(created.state.messages[0].author, run.template.name);
+  assert.equal(run.status, "Queued");
+  const response = await post("@qa status?", run.thread);
+  assert.equal(response.state.runs.length, created.state.runs.length);
+  assert.equal(response.state.messages[0].card.run, run.id);
+  assert.equal(response.state.messages[0].parent, run.thread);
+});
+
 test("a sample review has real Git objects and merges the reviewed commit", async () => {
   const storage = tenantStorage(r2Storage(bucket()), "demo-" + "1".repeat(64)),
     user = { id: "demo", name: "Demo", role: "operator" };

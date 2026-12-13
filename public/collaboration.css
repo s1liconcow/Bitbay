@@ -1862,3 +1862,32 @@
     height: 34px;
   }
 }
+
+@media (min-width: 761px) and (max-width: 1030px) {
+  .with-thread .sl-tabs {
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 10px;
+  }
+  .with-thread .sl-tabs button {
+    font-size: 11px;
+  }
+  .with-thread .sl-tabs button svg {
+    display: none;
+  }
+}
+@media (max-width: 460px) {
+  .sl-tabs {
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .sl-tabs button svg {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  .board-tools .tool-btn svg,
+  .board-tools .view-modes svg {
+    display: none;
+  }
+}

@@ -428,7 +428,7 @@ function useRunTrace(run, user) {
   return run.streamed && log?.scope === scope ? log : {entries: [], error: ""};
 }
 export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
-  const [tab, T] = useState("Activity"),
+  const [tab, T] = useState(r.sample && r.status === "Review" && r.branch ? "Diff" : "Activity"),
     [text, S] = useState(""),
     [err, E] = useState(""),
     [busy, B] = useState(false);
@@ -478,7 +478,7 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           />
         </div>
         <div>
-          <span class="mono subtle">{r.harness}</span>
+          <span class="mono subtle">{r.role ? r.harness : r.id}{r.sample && " · Simulation"}</span>
           <h3>{label(r)}</h3>
         </div>
         <Pill tone={r.status === "Failed" ? "amber" : "mint"}>{r.status}</Pill>
@@ -488,7 +488,7 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           data.messages.find((m) => m.id === r.message)?.body ||
           "Channel request"}
       </p>
-      <WorkStatus run={r} providers={data.providers} />
+      {(active || !r.summary) && <WorkStatus run={r} providers={data.providers} />}
       <UsageDetails run={r} />
       <div class="session-refs">
         {i && (
@@ -537,7 +537,7 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           </summary>
           {r.runtime && (
             <p class="note">
-              Executed by {r.runtime.provider} ·{" "}
+              {r.sample ? "Simulated with" : "Executed by"} {r.runtime.provider} ·{" "}
               {r.runtime.model || "Provider default"} · {r.runtime.effort}{" "}
               effort
             </p>
@@ -563,6 +563,9 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
         )}
       {r.findings?.length > 0 && (
         <ul class="finding-list">
+          {r.sample && (r.steers?.at(-1)?.text || r.prompt) && (
+            <li>Requested focus — {r.steers?.at(-1)?.text || r.prompt}</li>
+          )}
           {r.findings.map((v) => (
             <li>{v}</li>
           ))}
@@ -573,7 +576,7 @@ export function Session({ run: r, data, user, open, go, mutate, notify, api }) {
           "Activity",
           "Artifacts",
           "Steering",
-          ...(branch && r.head ? ["Diff"] : []),
+          ...(branch && (r.head || (r.sample && r.status === "Review")) ? ["Diff"] : []),
         ].map((t) => (
           <button
             aria-current={tab === t ? "page" : undefined}
