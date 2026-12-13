@@ -44,9 +44,9 @@ if (
   !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)
 )
   throw Error("Use HTTPS or loopback.");
-const concurrency = Number(process.env.BITBAY_PROVIDER_CONCURRENCY || 2);
-if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)
-  throw Error("BITBAY_PROVIDER_CONCURRENCY must be an integer from 1 to 8.");
+const concurrency = Number(process.env.BITBAY_PROVIDER_CONCURRENCY || 4);
+if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 256)
+  throw Error("BITBAY_PROVIDER_CONCURRENCY must be an integer from 1 to 256.");
 const shutdown = new AbortController();
 let token = process.env.BITBAY_TOKEN || process.env.RELAYDECK_TOKEN;
 if (!token) {

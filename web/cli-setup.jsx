@@ -99,7 +99,8 @@ export function CliSetup({ platform: [choice, select], pairing, provider, renew,
             : <>If prompted, get a setup code from <a href="/app#providers">Providers → Link provider</a>.</>}
         </p>
       )}
-      <p class="cli-hint">Requires Git and a configured model harness. Leave the terminal open to run up to two sessions at once by default.</p>
+      <p class="cli-hint">Requires Git and a configured model harness. Leave the terminal open to run up to four sessions at once by default.</p>
+      {!pairing && <p class="cli-hint">Already on Bitbay CLI 0.2.6 or later? Run <code>bitbay upgrade</code> and restart your provider to use the latest version.</p>}
     </section>
   );
 }

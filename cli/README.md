@@ -26,6 +26,14 @@ The installer selects amd64 or arm64 and verifies the SHA-256 checksum. Unix ins
 
 Run `bitbay setup` to see the command offline. Use `bitbay setup --url https://your-bitbay.example` for a self-hosted workspace.
 
+## Upgrade
+
+Run `bitbay upgrade` to install the latest CLI and bundled provider. Use `bitbay upgrade --check` to check for a newer release without installing it. Both commands support `--json`. Versions before 0.2.6 need the [installer](#install) once to get the upgrade command.
+
+The command verifies the archive’s SHA-256 checksum and checks the new executable’s version before replacing the copy you ran. Your saved login stays in place. Running sessions continue on the previous version. Once they finish, stop the provider and run `bitbay provider start` again.
+
+Downloads come from the official Bitbay release host. The updater ignores `BITBAY_URL` and your saved workspace and sends no login credentials. If you publish your own CLI releases, explicitly select a trusted host with `bitbay upgrade --url https://your-bitbay.example`.
+
 ## Explore from a second terminal
 
 ```sh
@@ -45,9 +53,9 @@ The installer starts the bundled provider using its absolute path. If another sh
 
 ## Concurrent sessions
 
-Starting with 0.2.4, one provider can run two sessions at once by default. Stop the old process and run the installer again to upgrade. Your saved login still works. To allow four sessions, start the provider with `bitbay provider start --concurrency 4`. Use `--concurrency 1` to run one at a time.
+One provider can run four sessions at once by default. To allow eight sessions, start the provider with `bitbay provider start --concurrency 8`. Use `--concurrency 1` to run one at a time.
 
-Choose a limit from 1 to 8 to suit your machine and model quota. The CLI and standalone Node.js provider both read `BITBAY_PROVIDER_CONCURRENCY`. The CLI flag overrides that setting. Older providers that omit `concurrency` when claiming work keep a limit of one.
+Choose a limit from 1 to 256 to suit your machine and model quota. The CLI and standalone Node.js provider both read `BITBAY_PROVIDER_CONCURRENCY`. The CLI flag overrides that setting. Older providers that omit `concurrency` when claiming work keep a limit of one.
 
 Each session has its own lease, temporary directory and activity log. Git tasks also get separate review branches. Cancelling or steering one session leaves the others running. Extra work waits in the queue until capacity is available. Open **Providers** and select the machine to inspect its sessions.
 
@@ -144,4 +152,4 @@ npm run build
 
 Go 1.26+ builds the CLI and native provider. The optional `BITBAY_TEST_CLI` setting runs the server’s provider integration tests against that executable. Without it, they exercise the legacy standalone `/bitbay-provider.mjs` download, which still requires Node.js 22+.
 
-The release script cross-compiles six targets into `dist/cli/v<version>` and writes `checksums.txt`. Packaging uses Go, Node, tar and Python. Set `BITBAY_GO` for a specific Go executable. The CLI and installers share `cmd/bitbay/VERSION`. To override it for a release, set `BITBAY_VERSION` for both build steps. The web build verifies the archives and serves them at `/cli/v<version>/`. If there is no local release, the installers use the official Bitbay downloads.
+The release script cross-compiles six targets into `dist/cli/v<version>` and writes `checksums.txt`. Packaging uses Go, Node, tar and Python. Set `BITBAY_GO` for a specific Go executable. The CLI and installers share `cmd/bitbay/VERSION`. To override it for a release, set `BITBAY_VERSION` for both build steps. The web build verifies the archives, serves them at `/cli/v<version>/` and publishes the version and checksums in `/cli/latest.json` for upgrades. If there is no local release, the installers use the official Bitbay downloads.

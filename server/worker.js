@@ -511,6 +511,7 @@ async function main(request, env, execution) {
       }));
   const h = new Headers(asset.headers);
   let body = asset.body;
+  if (page === "/cli/latest.json") h.set("Cache-Control", "no-store");
   if (asset.ok && ["/install.sh", "/install.ps1"].includes(page)) {
     // Only interpolate the validated origin, never query parameters or workspace data.
     check(/^https?:\/\/[a-z0-9.\-:\[\]]+$/i.test(origin), "Invalid installer origin.", 400);

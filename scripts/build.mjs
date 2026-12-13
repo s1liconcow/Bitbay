@@ -16,14 +16,17 @@ if (bundled) {
   const dest = `dist/assets/cli/v${version}`;
   await mkdir(dest, { recursive: true });
   const checksums = await readFile(directory + "/checksums.txt", "utf8");
+  const archives = {};
   for (const { archive } of targets) {
     const bytes = await readFile(directory + "/" + archive);
     const hash = createHash("sha256").update(bytes).digest("hex");
     if (!checksums.split("\n").includes(hash + "  " + archive))
       throw Error("CLI checksum mismatch for " + archive);
+    archives[archive] = hash;
     await writeFile(dest + "/" + archive, bytes);
   }
   await writeFile(dest + "/checksums.txt", checksums);
+  await writeFile("dist/assets/cli/latest.json", JSON.stringify({ version, archives }) + "\n");
 }
 for (const file of ["install.sh", "install.ps1"]) {
   await writeFile("dist/assets/" + file, await installer(file, bundled));

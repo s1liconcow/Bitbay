@@ -1042,8 +1042,8 @@ export function Dialog({
             })}
             {!provider.sample && (
               <p class="note">
-                Bitbay CLI 0.2.4 or later supports 1 to 8 sessions.
-                To run up to four, restart with <code>bitbay provider start --concurrency 4</code>.
+                Bitbay CLI 0.2.6 defaults to four sessions. Choose a limit from 1 to 256
+                when you restart, for example <code>bitbay provider start --concurrency 8</code>.
               </p>
             )}
           </section>

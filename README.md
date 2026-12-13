@@ -137,18 +137,20 @@ The Bitbay CLI includes its provider and runs without Node.js. Install Git and c
 
 The provider polls outbound, clones the assigned repository and pushes to an attempt-specific branch. Screenshots, reports and binaries placed in `.bitbay/artifacts/` appear in the session and approved release. Existing providers can continue to use the original endpoint and environment variables.
 
-Bitbay CLI 0.2.4 runs up to two sessions at once on one linked provider. Run the installer again to upgrade and reuse your saved login. To choose a different limit, restart with `bitbay provider start --concurrency 4`. Open **Providers** and select your machine to see its running sessions. Each checkout has its own branch and task credential. Planning turns, reviews and builds share the limit.
+Each linked provider runs up to four sessions at once by default. To choose a different limit, restart with `bitbay provider start --concurrency 8`. Open **Providers** and select your machine to see its running sessions. Each checkout has its own branch and task credential. Planning turns, reviews and builds share the limit.
+
+Starting in CLI 0.2.6, run `bitbay upgrade` to install the latest version and restart the provider when its sessions finish. For earlier versions, rerun the [installer](https://bitbay.dchalloner.workers.dev/cli) once. Both methods reuse your saved login. See [CLI upgrades](cli/README.md#upgrade) for release checks and self-hosting.
 
 | Optional provider setting | Contract |
 |---|---|
-| `BITBAY_PROVIDER_CONCURRENCY` | Maximum simultaneous sessions on this provider, from 1 to 8. Defaults to 2. The CLI flag takes precedence. |
+| `BITBAY_PROVIDER_CONCURRENCY` | Maximum simultaneous sessions on this provider, from 1 to 256. Defaults to 4. The CLI flag takes precedence. |
 | `BITBAY_MCP_CONFIG` | Path to a local JSON file defining named MCP servers for Claude Code or Codex CLI. The machine advertises the aliases. |
 | `BITBAY_CAPABILITIES` | Optional JSON array overriding native model discovery, e.g. `[{"harness":"Ollama","model":"qwen3:8b","efforts":["default"]}]`. Declare only model and effort combinations supported by this installation. |
 | `BITBAY_CHECK_COMMAND` | Absolute path to an executable. Reads the checkout, repository, issue and commit as JSON on stdin. Writes a result with `passed` and `summary`, or `{"skip":true}`. |
 | `BITBAY_SHIP_COMMAND` | Receives the release, commit, checkout, archive and an idempotency key. Returns a deployment ID, URL and summary. |
 | `BITBAY_IMPACT_COMMAND` | Receives the deployed release and returns health, measurements and a summary. |
 
-Run the installer again and restart the provider to update it. The provider discovers its installed harness’s models and supported effort levels. Ollama discovers installed models on loopback and advertises the default effort. Configure a supported effort explicitly in `BITBAY_CAPABILITIES` to expose it. Sessions with pinned settings wait for a matching provider.
+The provider discovers its installed harness’s models and supported effort levels. Ollama discovers installed models on loopback and advertises the default effort. Configure a supported effort explicitly in `BITBAY_CAPABILITIES` to expose it. Sessions with pinned settings wait for a matching provider.
 
 For MCP tools, set `BITBAY_MCP_CONFIG` to a machine-local file with entries such as the following, and select `design-kit` under **MCP servers** in the template. Install the server on that machine first. Both native adapters support stdio and HTTP servers. Keep credentials in the local file or the provider’s environment. Bitbay stores server aliases in the workspace.
 

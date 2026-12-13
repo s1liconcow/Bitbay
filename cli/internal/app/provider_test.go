@@ -127,7 +127,7 @@ func TestProviderChecksGitBeforePairing(t *testing.T) {
 }
 
 func TestProviderConcurrencyValidatedBeforeLogin(t *testing.T) {
-	for _, value := range []string{"0", "9", "-1", "1.5", "many"} {
+	for _, value := range []string{"0", "257", "-1", "1.5", "many"} {
 		t.Setenv("BITBAY_PROVIDER_CONCURRENCY", value)
 		_, err := runCLI(t, "provider", "start", "--login", "--no-input")
 		if err == nil || !strings.Contains(err.Error(), "--concurrency") {

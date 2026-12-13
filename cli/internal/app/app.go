@@ -39,7 +39,7 @@ func New(version string) *cobra.Command {
 		return cmd.Help()
 	}
 	status := &cobra.Command{Use: "status", Short: "Show the connected workspace and identity", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "status", nil) }}
-	root.AddCommand(status, a.setup(), a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers(), a.memory(), a.hook())
+	root.AddCommand(status, a.setup(), a.upgrade(version), a.auth(), a.repos(), a.artifacts(), a.runs(), a.providers(), a.memory(), a.hook())
 	issues := &cobra.Command{Use: "issues", Short: "Inspect the issue board", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return a.call(c, "issues.list", nil) }}
 	root.AddCommand(issues)
 	var watch bool
@@ -253,8 +253,8 @@ func (a *application) providers() *cobra.Command {
 		if raw := os.Getenv("BITBAY_PROVIDER_CONCURRENCY"); raw != "" && !c.Flags().Changed("concurrency") {
 			concurrency, _ = strconv.Atoi(raw)
 		}
-		if concurrency < 1 || concurrency > 8 {
-			return errors.New("--concurrency or BITBAY_PROVIDER_CONCURRENCY must be an integer from 1 to 8")
+		if concurrency < 1 || concurrency > 256 {
+			return errors.New("--concurrency or BITBAY_PROVIDER_CONCURRENCY must be an integer from 1 to 256")
 		}
 		var cl *client
 		var err error
@@ -275,7 +275,7 @@ func (a *application) providers() *cobra.Command {
 		}
 		return provider.Run(c.Context(), cl.HTTP, cl.URL, cl.Token, concurrency, c.OutOrStdout(), c.ErrOrStderr())
 	}}
-	start.Flags().IntVar(&concurrency, "concurrency", 2, "Maximum simultaneous sessions (1 to 8, overrides BITBAY_PROVIDER_CONCURRENCY)")
+	start.Flags().IntVar(&concurrency, "concurrency", 4, "Maximum simultaneous sessions (1 to 256, overrides BITBAY_PROVIDER_CONCURRENCY)")
 	start.Flags().BoolVar(&login, "login", false, "Sign in first or reuse the saved provider for this origin")
 	start.Flags().BoolVar(&stdin, "token-stdin", false, "Read a setup code or provider token from stdin")
 	g.AddCommand(start, &cobra.Command{

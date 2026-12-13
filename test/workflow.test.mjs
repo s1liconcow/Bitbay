@@ -819,7 +819,7 @@ test(
     assert.equal((await readState(f.storage)).state.issues[0].stage, "Done");
   },
 );
-test("downloadable provider runs two checkouts together and reuses only the cancelled slot", { timeout: 60000 }, async t => {
+test("downloadable provider runs four checkouts by default and reuses only the cancelled slot", { timeout: 60000 }, async t => {
   const f = await fixture();
   t.after(f.close);
   const harness = "Ollama", repo = "parallel";
@@ -827,17 +827,17 @@ test("downloadable provider runs two checkouts together and reuses only the canc
   await f.doCommand("repo.create", { name: repo });
   const issue = await f.doCommand("issue.create", { title: "Test independent sessions" });
   const ids = new Map();
-  for (const name of ["alpha", "beta", "gamma"]) {
+  for (const name of ["alpha", "beta", "gamma", "delta", "epsilon"]) {
     const run = await f.doCommand("run.queue", { issue: issue.id, harness, repo, prompt: "Session " + name });
     ids.set(name, run.id);
   }
-  // Hold inference open until both checkouts have reached the model. A
+  // Hold inference open until four checkouts have reached the model. A
   // serial worker cannot pass this barrier by quickly finishing its first job.
   const requests = new Map();
   const model = await server(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    const name = JSON.parse(body).prompt.match(/Session (alpha|beta|gamma)/)[1];
+    const name = JSON.parse(body).prompt.match(/Session (\w+)/)[1];
     requests.set(name, res);
   });
   t.after(model.close);
@@ -857,14 +857,14 @@ test("downloadable provider runs two checkouts together and reuses only the canc
     }
     assert.fail(log + JSON.stringify((await readState(f.storage)).state.runs.map(r => [r.status, r.summary])));
   };
-  await waitFor(() => requests.size >= 2);
-  const [cancelled, survivor] = requests.keys();
+  await waitFor(() => requests.size >= 4);
+  const [cancelled] = requests.keys();
   const visible = (await f.api("/api/state")).value.state;
-  assert.equal(visible.providers[0].concurrency, 2);
-  assert.deepEqual(new Set(visible.providers[0].sessions.map(s => s.run)), new Set([ids.get(cancelled), ids.get(survivor)]));
+  assert.equal(visible.providers[0].concurrency, 4);
+  assert.deepEqual(new Set(visible.providers[0].sessions.map(s => s.run)), new Set([...requests.keys()].map(name => ids.get(name))));
   assert.equal(visible.runs.filter(r => r.status === "Queued").length, 1);
   await f.doCommand("run.cancel", { id: ids.get(cancelled) });
-  await waitFor(() => requests.size === 3);
+  await waitFor(() => requests.size === 5);
   requests.delete(cancelled);
   for (const [name, res] of requests) {
     res.end(JSON.stringify({ done: true, response: JSON.stringify({
@@ -888,8 +888,10 @@ test("a linked provider shares capacity across planning and Git leases and keeps
   const p = await f.doCommand("provider.create", { name: "Planner", harness });
   const cred = credentials(p.token, "rdp");
   const claim = async concurrency => (await providerWork(f.storage, cred, "claim", { protocol: 5, concurrency })).job;
-  for (const invalid of [0, 9, -1, 1.5, "2", null])
+  for (const invalid of [0, 257, -1, 1.5, "2", null])
     await assert.rejects(() => claim(invalid), e => e.status === 400);
+  assert.equal(await claim(256), null);
+  assert.equal((await readState(f.storage)).state.providers[0].concurrency, 256);
   await claim();
   await f.doCommand("repo.create", { name: repo });
   const issue = await f.doCommand("issue.create", { title: "Capacity" });
@@ -916,6 +918,29 @@ test("a linked provider shares capacity across planning and Git leases and keeps
   assert.notEqual(next.branch, run.branch);
   await f.doCommand("provider.revoke", { id: p.id });
   assert.ok((await readState(f.storage)).state.runs.every(r => r.status === "Queued" && !r.lease));
+});
+
+test("concurrent claims cannot exceed 256 sessions on one linked provider", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const harness = "Codex CLI", repo = "max-capacity";
+  const p = await f.doCommand("provider.create", { name: "Large provider", harness });
+  const cred = credentials(p.token, "rdp");
+  await f.doCommand("repo.create", { name: repo });
+  const issue = await f.doCommand("issue.create", { title: "Capacity boundary" });
+  for (let i = 0; i < 2; i++)
+    await f.doCommand("run.queue", { issue: issue.id, harness, repo });
+  await transact(f.storage, null, s => {
+    for (let i = 0; i < 255; i++)
+      s.runs.push({ ...s.runs[0], id: "busy-" + i, status: "Running", provider: p.id, expires: Date.now() + 60000 });
+    return true;
+  });
+  const claim = () => providerWork(f.storage, cred, "claim", { protocol: 5, concurrency: 256 });
+  const results = await Promise.all([claim(), claim()]);
+  assert.equal(results.filter(r => r.job).length, 1);
+  const { state } = await readState(f.storage);
+  assert.equal(state.runs.filter(r => r.status === "Running").length, 256);
+  assert.equal(state.runs.filter(r => r.status === "Queued").length, 1);
 });
 
 test("a stale run lease cannot finish a reassigned attempt or mutate main", async () => {

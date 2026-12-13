@@ -751,8 +751,8 @@ export async function providerWork(storage, cred, action, b) {
       const previousConcurrency = provider.concurrency;
       // Clients predating concurrent sessions advertise no limit.
       const concurrency = b.concurrency === undefined ? 1 : b.concurrency;
-      check(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 8,
-        "Provider concurrency must be an integer from 1 to 8.");
+      check(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 256,
+        "Provider concurrency must be an integer from 1 to 256.");
       provider.concurrency = concurrency;
       provider.protocol = Number(b.protocol) || 1;
       if (provider.protocol >= 4)
