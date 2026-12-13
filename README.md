@@ -91,7 +91,7 @@ Consultations return findings. Implementation templates produce reviewable Git b
 
 ## Bring your own API key
 
-The provider requires Node.js 22+, Git and a configured harness. Sign in to Codex CLI, Claude Code or Antigravity, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Model credentials stay with the selected harness on that machine. Bitbay exchanges the setup code for a separate, revocable provider credential and saves it locally. For unattended operation you can supply `BITBAY_TOKEN` through the machine’s secret store.
+The Bitbay CLI includes its provider and runs without Node.js. Install Git and configure the harness you want to use. Sign in to Codex CLI, Claude Code or Antigravity, or run Ollama on loopback with `OLLAMA_MODEL` set to an installed model. Model credentials stay with the selected harness on that machine. Bitbay exchanges the setup code for a separate, revocable provider credential and saves it locally. For unattended operation you can supply `BITBAY_TOKEN` through the machine’s secret store.
 
 The provider polls outbound, clones the assigned repository and pushes to an attempt-specific branch. Screenshots, reports and binaries placed in `.bitbay/artifacts/` appear in the session and approved release. Existing providers can continue to use the original endpoint and environment variables.
 

@@ -99,7 +99,7 @@ export function CliSetup({ platform: [choice, select], pairing, provider, renew,
             : <>If prompted, get a setup code from <a href="/app#providers">Providers → Link provider</a>.</>}
         </p>
       )}
-      <p class="cli-hint">Requires Node.js 22+, Git and a configured model harness. Leave the terminal open to accept work.</p>
+      <p class="cli-hint">Requires Git and a configured model harness. Leave the terminal open to accept work.</p>
     </section>
   );
 }

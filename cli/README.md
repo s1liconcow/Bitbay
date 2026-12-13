@@ -4,7 +4,9 @@ A native CLI for macOS, Windows and Linux, built with Charm's Fang, Bubble Tea, 
 
 ## Install
 
-Open **Providers → Link provider**, name your machine and select a harness. Paste the private command into your terminal. It downloads and verifies Bitbay, installs it, signs in and runs the provider. The command works once and expires in 10 minutes. Keep it private and leave the terminal open to accept work. You need Node.js 22+, Git and a configured model harness.
+Bitbay ships as a single executable with a built-in provider. It runs without Node.js. Install Git and configure your chosen model harness. A harness, MCP server or custom script may have its own runtime requirements.
+
+Open **Providers → Link provider**, name your machine and select a harness. Paste the private command into your terminal. It downloads and verifies Bitbay, installs it, signs in and runs the provider. The command works once and expires in 10 minutes. Keep it private and leave the terminal open to accept work.
 
 The [public installer](https://bitbay.dchalloner.workers.dev/cli) detects your OS. It reuses your saved login for this workspace origin or asks for a code. If prompted, choose **Already at the login prompt? → Copy setup code** in the linking dialog.
 
@@ -111,10 +113,13 @@ The index excludes chat transcripts, direct messages, raw model responses, reaso
 ```sh
 cd cli
 go test ./...
-go build -o bitbay ./cmd/bitbay
+go build -o ../dist/bitbay ./cmd/bitbay
 cd ..
+BITBAY_TEST_CLI="$PWD/dist/bitbay" node --test --test-name-pattern=downloadable test/workflow.test.mjs
 npm run build:cli
 npm run build
 ```
 
-The release script cross-compiles six targets into `dist/cli/v<version>` and writes `checksums.txt`. It uses Go 1.26+, Node, tar and Python. Set `BITBAY_GO` for a specific Go executable. The CLI and installers share `cmd/bitbay/VERSION`. To override it for a release, set `BITBAY_VERSION` for both build steps. The web build verifies the archives and serves them at `/cli/v<version>/`. If there is no local release, the installers use the official Bitbay downloads. The provider source is embedded from `internal/provider/runner.mjs` and also published at the original downloadable provider URL.
+Go 1.26+ builds the CLI and native provider. The optional `BITBAY_TEST_CLI` setting runs the server’s provider integration tests against that executable. Without it, they exercise the legacy standalone `/bitbay-provider.mjs` download, which still requires Node.js 22+.
+
+The release script cross-compiles six targets into `dist/cli/v<version>` and writes `checksums.txt`. Packaging uses Go, Node, tar and Python. Set `BITBAY_GO` for a specific Go executable. The CLI and installers share `cmd/bitbay/VERSION`. To override it for a release, set `BITBAY_VERSION` for both build steps. The web build verifies the archives and serves them at `/cli/v<version>/`. If there is no local release, the installers use the official Bitbay downloads.

@@ -62,7 +62,7 @@ func (a *application) setup() *cobra.Command {
   %s
 
   If prompted, paste a setup code from Providers → Link provider.
-  Requires Node.js 22+, Git and your model harness. Leave the terminal open.
+  Requires Git and your model harness. Leave the terminal open.
 
 `, heading.Render("◈  BITBAY  /  SETUP"), muted.Render(platform+" · "+runtime.GOARCH), install)
 			return err

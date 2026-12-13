@@ -26,6 +26,15 @@ import { templateOptions, starterTemplates } from "../public/templates.js";
 import { boardLabels } from "../public/workflow.js";
 import { installer, version } from "../scripts/cli-release.mjs";
 
+// Exercise the same protocol fixtures against the release binary or the
+// standalone download. Node-only test runs keep covering the latter.
+function startProvider(options) {
+  const cli = process.env.BITBAY_TEST_CLI;
+  return cli
+    ? spawn(cli, ["provider", "start", "--no-input"], options)
+    : spawn(process.execPath, ["cli/internal/provider/runner.mjs"], options);
+}
+
 test("Mission Control receives progress before inference completes and retains usage after completion", async (t) => {
   const jobs = [], notifications = [];
   let respond, entered;
@@ -463,7 +472,7 @@ test(
     const alias = temp + "-alias";
     await symlink(temp, alias, "dir");
     t.after(async () => { await rm(alias, { force: true }); await rm(temp, { recursive: true, force: true }); });
-    const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
+    const child = startProvider({
       env: {
         ...process.env,
         BITBAY_URL: f.origin,
@@ -2430,7 +2439,7 @@ test(
       emoji: "lgtm",
       on: true,
     });
-    const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
+    const child = startProvider({
       env: {
         ...process.env,
         BITBAY_URL: f.origin,
@@ -3114,7 +3123,7 @@ test("the downloadable provider runs an Ollama chief without a repository", asyn
     channel: "engineering",
     body: "@chief Summarize the channel",
   });
-  const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
+  const child = startProvider({
     env: {
       ...process.env,
       BITBAY_URL: f.origin,
@@ -3933,7 +3942,7 @@ test(
         repo: "app",
         templateIds: [template.id],
       });
-      const child = spawn(process.execPath, ["cli/internal/provider/runner.mjs"], {
+      const child = startProvider({
         env: {
           ...process.env,
           PATH: dir + path.delimiter + process.env.PATH,

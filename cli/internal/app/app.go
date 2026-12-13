@@ -241,20 +241,17 @@ func (a *application) runs() *cobra.Command {
 func (a *application) providers() *cobra.Command {
 	g := &cobra.Command{Use: "provider", Short: "Run agents on this computer"}
 	var login, stdin bool
-	start := &cobra.Command{Use: "start", Short: "Start the bundled provider (requires Node 22+ and a model harness)", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	start := &cobra.Command{Use: "start", Short: "Start the built-in provider with Git and your model harness", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if a.json {
 			return errors.New("provider start is a long-running worker; use runs list --json for status")
 		}
 		if stdin && !login {
 			return errors.New("--token-stdin requires --login")
 		}
-		// Check prerequisites before consuming a one-time setup code.
-		if err := exec.CommandContext(c.Context(), "node", "-e", "process.exit(Number(process.versions.node.split('.')[0]) < 22 ? 1 : 0)").Run(); err != nil {
-			return errors.New("install Node.js 22+ to run local model harnesses")
-		}
 		var cl *client
 		var err error
 		if login {
+			// Check Git before consuming a one-time setup code.
 			if _, err = exec.LookPath("git"); err != nil {
 				return errors.New("install Git before starting your provider")
 			}
@@ -268,30 +265,16 @@ func (a *application) providers() *cobra.Command {
 		if !strings.HasPrefix(cl.Token, "rdp.") {
 			return errors.New("provider start needs a provider token")
 		}
-		dir, err := os.MkdirTemp("", "bitbay-provider-*")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(dir)
-		file := filepath.Join(dir, "provider.mjs")
-		if err = os.WriteFile(file, provider.Script, 0600); err != nil {
-			return err
-		}
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		cmd := exec.CommandContext(c.Context(), "node", file)
-		cmd.Env = withoutEnv("BITBAY_TOKEN", "BITBAY_AGENT_TOKEN", "BITBAY_URL", "BITBAY_CLI")
-		cmd.Env = append(cmd.Env, "BITBAY_TOKEN="+cl.Token, "BITBAY_URL="+cl.URL, "BITBAY_CLI="+exe)
-		cmd.Stdout = c.OutOrStdout()
-		cmd.Stderr = c.ErrOrStderr()
-		cmd.Stdin = c.InOrStdin()
-		return cmd.Run()
+		return provider.Run(c.Context(), cl.HTTP, cl.URL, cl.Token, c.OutOrStdout(), c.ErrOrStderr())
 	}}
 	start.Flags().BoolVar(&login, "login", false, "Sign in first or reuse the saved provider for this origin")
 	start.Flags().BoolVar(&stdin, "token-stdin", false, "Read a setup code or provider token from stdin")
-	g.AddCommand(start)
+	g.AddCommand(start, &cobra.Command{
+		Use: "mcp-stdio SETTINGS", Hidden: true, Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			return provider.RunMCP(c.Context(), args[0], c.InOrStdin(), c.OutOrStdout(), c.ErrOrStderr())
+		},
+	})
 	return g
 }
 func withoutEnv(prefixes ...string) []string {
