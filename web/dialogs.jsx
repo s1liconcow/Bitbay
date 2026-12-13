@@ -20,12 +20,12 @@ import {
   AgentMark,
   Empty,
   Pill,
-  Priority,
   ago,
   fmtTime,
 } from "./ui.jsx";
-import { boardLabels, laneFor } from "../public/workflow.js";
-import { Form, Field, Diff, stages, priorities, harnesses } from "./pages.jsx";
+import { workspaceQuery } from "./search.js";
+import { NewIssue, IssueHeader } from "./issue-fields.jsx";
+import { Form, Field, Diff, harnesses } from "./pages.jsx";
 const names = {
   template: "Agent template",
   editTemplate: "Edit agent template",
@@ -108,8 +108,9 @@ function Access({ why }) {
     </div>
   );
 }
-function Search({ data, go, open }) {
-  const [q, Q] = useState("");
+function Search({ data, go, open, editable, user, initialQuery }) {
+  const [q, Q] = useState(initialQuery || ""), [index, select] = useState(0);
+  const matches = workspaceQuery(q, data, user);
   const rows = [
     ...[
       ["overview", "Mission control", "overview"],
@@ -127,6 +128,13 @@ function Search({ data, go, open }) {
       group: "Navigate",
       pick: () => go(id),
     })),
+    ...(editable ? [
+      { name: "Create new issue", icon: "plus", group: "Actions", pick: () => open("newIssue") },
+      { name: "New direct message", icon: "chat", group: "Actions", pick: () => open("newDM") },
+    ] : []),
+    { name: "Browse channels", icon: "hash", group: "Navigate", pick: () => open("browseChannels") },
+    { name: "Threads", icon: "thread", group: "Navigate", pick: () => open("threads") },
+    { name: "Saved for later", icon: "save", group: "Navigate", pick: () => open("later") },
     ...templateRoster(data).map((t) => ({
       name: t.name + " · @" + templateHandle(t),
       icon: workflowAgent(t)?.icon || templateIcons[t.kind],
@@ -140,9 +148,9 @@ function Search({ data, go, open }) {
       pick: () => open("issue", i.id),
     })),
     ...data.channels.map((c) => ({
-      name: "#" + c.name,
-      icon: "hash",
-      group: "Channels",
+      name: (c.kind === "dm" ? "" : "#") + c.name,
+      icon: c.kind === "dm" ? "user" : "hash",
+      group: c.kind === "dm" ? "Direct messages" : "Channels",
       pick: () => go("channel", c.id),
     })),
     ...data.repos.map((r) => ({
@@ -151,15 +159,17 @@ function Search({ data, go, open }) {
       group: "Repositories",
       pick: () => go("repo", r.id),
     })),
-    ...data.messages.map((m) => ({
-      name: m.author + " · " + m.body,
+    ...data.messages.filter(m => !m.deleted).map((m) => ({
+      name: m.author + " · " + (m.body || m.files?.map(f => f.name).join(" ") || "Shared file"),
+      message: m,
       icon: "chat",
-      group: "Messages",
+      group: data.channels.find(c => c.id === m.channel)?.name || "Messages",
       pick: () => open("thread", m.parent || m.id),
     })),
   ]
-    .filter((r) => r.name.toLowerCase().includes(q.toLowerCase()))
-    .slice(0, 14);
+    .filter(matches)
+    .slice(0, 50);
+  const active = index < rows.length ? index : 0;
   return (
     <div class="dialog-body">
       <div class="palette-input">
@@ -169,13 +179,30 @@ function Search({ data, go, open }) {
           placeholder="Search issues, messages, repositories…"
           aria-label="Search workspace"
           value={q}
-          onInput={(e) => Q(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && rows[0]?.pick()}
+          role="combobox" aria-expanded="true" aria-controls="workspace-results"
+          aria-activedescendant={rows.length ? "result-" + active : undefined}
+          onInput={e => {
+            Q(e.target.value);
+            select(0);
+            document.getElementById("workspace-results").scrollTop = 0;
+          }}
+          onKeyDown={e => {
+            if (e.isComposing || !rows.length) return;
+            if (e.key === "Enter") { e.preventDefault(); rows[active].pick(); }
+            if (["ArrowDown", "ArrowUp"].includes(e.key)) {
+              e.preventDefault();
+              const next = (active + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+              select(next);
+              document.getElementById("result-" + next)?.scrollIntoView({ block: "nearest" });
+            }
+          }}
         />
       </div>
-      <div class="palette-list">
-        {rows.map((r) => (
-          <button onClick={r.pick}>
+      {initialQuery && <p class="search-hint">Narrow results with from:me, has:file, has:reaction, is:pinned or is:thread</p>}
+      <div class="palette-list" role="listbox" id="workspace-results" aria-label="Results">
+        {rows.map((r, n) => (
+          <button role="option" id={"result-" + n} aria-selected={n === active}
+            onPointerMove={() => select(n)} onClick={r.pick}>
             <I n={r.icon} />
             <span>{r.name}</span>
             <small>{r.group}</small>
@@ -707,7 +734,7 @@ export function Dialog({
       );
     }
   }
-  if (m.kind === "search") body = <Search {...{ data, go, open }} />;
+  if (m.kind === "search") body = <Search {...{ data, go, open, editable, user }} initialQuery={m.query} />;
   if (m.kind === "workspaces") body = <Access />;
   if (m.kind === "members" || m.kind === "account")
     body = (
@@ -827,94 +854,16 @@ export function Dialog({
       </div>
     );
   }
-  const laneChoices = (value, done = false) => (
-    <select name="lane" defaultValue={value}>
-      {data.lanes.map((l) => (
-        <option value={l.id} selected={value === l.id}>
-          {l.name}
-        </option>
-      ))}
-      {done && (
-        <option value="__done" selected={value === "__done"}>
-          Done
-        </option>
-      )}
-    </select>
-  );
   if (m.kind === "releaseSettings" && isAdmin) {
     const repo = data.repos.find((r) => r.id === m.id);
     body = repo && <ReleaseSettings {...{ data, repo, finish, open }} selectCloudflare={m.selectCloudflare} />;
   }
-  if (m.kind === "newIssue")
-    body = (
-      <Form
-        label="Create issue"
-        icon="plus"
-        submit={async (b) => {
-          const r = await mutate("issue.create", {
-            ...b,
-            source: m.source?.id,
-          });
-          open("issue", r.id);
-          notify(r.id + " created.");
-        }}
-      >
-        {m.source && (
-          <blockquote>
-            {m.source.author} · #{m.source.channel}
-            <p>{m.source.body}</p>
-          </blockquote>
-        )}
-        <Field label="Title">
-          <input
-            name="title"
-            data-focus
-            required
-            maxLength={160}
-            defaultValue={m.source?.body.slice(0, 150) || ""}
-            placeholder="What needs to change?"
-          />
-        </Field>
-        <label class="check-line">
-          <input type="checkbox" name="automate" defaultChecked={!!m.source} />
-          Start agent delivery
-        </label>
-        <Field label="Description">
-          <textarea
-            name="description"
-            rows="4"
-            maxLength={6000}
-            defaultValue={m.source?.body || ""}
-            placeholder="Context and acceptance criteria"
-          />
-        </Field>
-        <div class="field-grid">
-          <Field label="Workflow step">
-            {laneChoices(m.lane || data.lanes[0].id)}
-          </Field>
-          <Field label="Priority">
-            {choices(priorities, "Medium", "priority")}
-          </Field>
-        </div>
-        <div class="field-grid">
-          <Field label="Label">
-            {choices(["", ...boardLabels], "", "label")}
-          </Field>
-          <Field label="Assignee">
-            <input name="assignee" maxLength={70} placeholder="Unassigned" />
-          </Field>
-        </div>
-      </Form>
-    );
+  if (m.kind === "newIssue" && editable)
+    body = <NewIssue modal={m} {...{ data, mutate, open, notify }} />;
   if (m.kind === "issue" && issue)
     body = (
       <div class="dialog-body">
-        <div class="detail-top">
-          <span class="mono mint">{issue.id}</span>
-          <Priority value={issue.priority} />
-        </div>
-        <h3 class="detail-title">{issue.title}</h3>
-        <p class="prose">{issue.description || "No description provided."}</p>
+        <IssueHeader {...{ issue, data, editable, mutate, notify, open }} />
         <Delivery
           initialRevise={!!m.revise}
           {...{ issue, data, user, mutate, open, go, notify, api }}
@@ -960,61 +909,6 @@ export function Dialog({
           >
             Source message
           </Button>
-        )}
-        {editable ? (
-          <Form
-            label="Save changes"
-            secondary={
-              <button
-                type="button"
-                class="btn"
-                onClick={() => open("queue", issue.id)}
-              >
-                <I n="play" size={14} />
-                Queue run
-              </button>
-            }
-            submit={(b) =>
-              finish(
-                "issue.update",
-                {
-                  id: issue.id,
-                  ...b,
-                  ...(b.lane === "__done"
-                    ? { lane: undefined, stage: "Done" }
-                    : {}),
-                },
-                "Issue updated.",
-              )
-            }
-          >
-            <div class="field-grid">
-              <Field label="Workflow step">
-                {laneChoices(
-                  issue.stage === "Done"
-                    ? "__done"
-                    : laneFor(issue, data.lanes).id,
-                  true,
-                )}
-              </Field>
-              <Field label="Priority">
-                {choices(priorities, issue.priority, "priority")}
-              </Field>
-            </div>
-            <Field label="Label">
-              {choices(["", ...boardLabels], issue.label || "", "label")}
-            </Field>
-            <Field label="Assignee">
-              <input
-                name="assignee"
-                defaultValue={issue.assignee}
-                maxLength={70}
-                placeholder="Unassigned"
-              />
-            </Field>
-          </Form>
-        ) : (
-          <Pill>{issue.stage}</Pill>
         )}
         {data.runs.some((r) => r.issue === issue.id) && (
           <div class="linked">
@@ -1381,6 +1275,8 @@ export function Dialog({
         "run",
         "editFile",
         "search",
+        "issue",
+        "newIssue",
         "copyTemplate",
         "editTemplate",
       ].includes(m.kind)}

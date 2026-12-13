@@ -1,3 +1,5 @@
+import emojiData from "@emoji-mart/data" with { type: "json" };
+import { emojiCatalog } from "../web/emoji.js";
 import { build } from "esbuild";
 import { mkdir, cp, rm, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -29,6 +31,8 @@ for (const file of ["install.sh", "install.ps1"]) {
 await build({
   entryPoints: ["web/app.jsx", "web/cli.jsx"],
   outdir: "dist/assets",
+  define: { BITBAY_EMOJI_DATA: JSON.stringify(emojiCatalog(emojiData)) },
+  banner: { js: "/* @emoji-mart/data\n" + await readFile("node_modules/@emoji-mart/data/LICENSE", "utf8") + "*/" },
   bundle: true,
   minify: true,
   format: "esm",

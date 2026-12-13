@@ -401,9 +401,17 @@ function App() {
             )}
           </nav>
         </div>
+        {activeChannelId && (
+          <nav class="chat-nav" aria-label="Conversations">
+            <button class="nav-item" onClick={() => open("threads")}><I n="thread" size={16} />Threads</button>
+            <button class="nav-item" onClick={() => open("later")}><I n="save" size={16} />Later
+              {!!data.prefs.saved.length && <em>{data.prefs.saved.length}</em>}
+            </button>
+          </nav>
+        )}
         <div class="side-section quickchannels">
           <div class="nav-label">
-            Channels
+            <button class="channel-browser" title="Browse channels" onClick={() => open("browseChannels")}>Channels</button>
             {editable && (
               <button
                 class="iconbtn"
@@ -418,6 +426,7 @@ function App() {
           <nav>
             {data.channels
               .filter((c) => c.kind !== "dm")
+              .sort((a, b) => Number(data.prefs.stars.includes(b.id)) - Number(data.prefs.stars.includes(a.id)))
               .map((c) => (
                 <button
                   class={
@@ -701,7 +710,10 @@ function App() {
         <Dialog
           key={modal.kind + ":" + modal.id}
           modal={modal}
-          close={() => M(null)}
+          close={() => {
+            if (view === "issues" && page.id && modal.kind === "issue") go("issues");
+            else M(null);
+          }}
           {...{ open, go, data, user, mutate, notify, cliPlatform }}
           api={(path) =>
             call(path, undefined, user.demo ? null : user.workspaceId)

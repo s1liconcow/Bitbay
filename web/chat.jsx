@@ -1,49 +1,26 @@
 import { templateRoster } from "../public/templates.js";
 import { agentDirectory, agentName, phaseNames, team } from "../public/team.js";
 import { h } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { I, Avatar, Button, Modal, Empty } from "./ui.jsx";
 import { Field, Form } from "./pages.jsx";
 import { ChiefMark } from "./board.jsx";
+import { catalog, emojiText } from "./emoji.js";
+import { completionAt, replaceRange } from "./completion.js";
+import { EmojiPicker, SuggestionList, suggestions, rememberEmoji } from "./chat-pickers.jsx";
+import { Popover } from "./popover.jsx";
 
-const emoji = {
-  lgtm: "✅",
-  thumbsup: "👍",
-  "+1": "👍",
-  eyes: "👀",
-  raised_hands: "🙌",
-  heart: "❤️",
-  tada: "🎉",
-  white_check_mark: "✅",
-  rocket: "🚀",
-  thinking_face: "🤔",
-  wave: "👋",
-  smile: "😄",
-  fire: "🔥",
-  pray: "🙏",
-  clap: "👏",
-  sparkles: "✨",
-  thumbsdown: "👎",
-  bug: "🐛",
-  gear: "⚙️",
-  ship: "🚢",
-  100: "💯",
-};
-const time = (t) =>
-  new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const emoji = catalog.icons;
+const time = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const day = (t) =>
   new Date(t).toLocaleDateString([], {
     weekday: "long",
     month: "long",
     day: "numeric",
-    ...(new Date(t).getFullYear() !== new Date().getFullYear()
-      ? { year: "numeric" }
-      : {}),
+    ...(new Date(t).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
   });
 const sizeLabel = (n) =>
-  n > 1048576
-    ? (n / 1048576).toFixed(1) + " MB"
-    : Math.max(1, Math.round(n / 1024)) + " KB";
+  n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 function fileUrl(f, user) {
   return (
     f.url ||
@@ -54,33 +31,23 @@ function fileUrl(f, user) {
 }
 function inline(str, data, message) {
   const token =
-    /(<https?:\/\/[^>\s|]+(?:\|[^>]+)?>|https?:\/\/[^\s<>]+|<@[A-Z0-9]+>|<!subteam\^[A-Z0-9]+(?:\|[^>]+)?>|<#[A-Z0-9]+\|[^>]+>|\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|:[a-z0-9_+-]+:|@(?:chief(?:[ -]of[ -]staff)?|cos)\b)/gi;
+    /(<https?:\/\/[^>\s|]+(?:\|[^>]+)?>|https?:\/\/[^\s<>]+|<@[A-Z0-9]+>|<!subteam\^[A-Z0-9]+(?:\|[^>]+)?>|<#[A-Z0-9]+\|[^>]+>|\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|:[a-z0-9_+-]+:|(?<![\w#])#[\w-]+|\b[A-Z][A-Z0-9]{0,15}-\d+\b|@(?:chief(?:[ -]of[ -]staff)?|cos)\b)/gi;
   return str.split(token).map((v, i) => {
     if (!i || i % 2 === 0) {
       const names = [
         ...data.people.map((p) => p.name),
-        ...agentDirectory(data.providers, templateRoster(data)).map(
-          (a) => a.handle,
-        ),
+        ...agentDirectory(data.providers, templateRoster(data)).map((a) => a.handle),
       ].sort((a, b) => b.length - a.length);
       const escaped = names.map((n) =>
         Array.from(n)
           .map((c) => ("^$.*+?()[]{}|\\".includes(c) ? "\\" + c : c))
           .join(""),
       );
-      const raw = v
-        .replaceAll("&lt;", "<")
-        .replaceAll("&gt;", ">")
-        .replaceAll("&amp;", "&");
+      const raw = v.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
       return !escaped.length
         ? raw
         : raw
-            .split(
-              new RegExp(
-                "(@(?:" + escaped.join("|") + "))(?=$|[^a-z0-9_-])",
-                "ig",
-              ),
-            )
+            .split(new RegExp("(@(?:" + escaped.join("|") + "))(?=$|[^a-z0-9_-])", "ig"))
             .map((t, n) => (n % 2 ? <span class="mention">{t}</span> : t));
     }
     if (/^<?https?:/i.test(v)) {
@@ -92,13 +59,32 @@ function inline(str, data, message) {
         </a>
       );
     }
-    if (v.startsWith("<#"))
-      return <span class="mention">#{v.split("|")[1].slice(0, -1)}</span>;
+    if (v.startsWith("<#") || v.startsWith("#")) {
+      const name = v[0] === "#" ? v.slice(1) : v.split("|")[1].slice(0, -1);
+      const channel = data.channels.find(
+        (c) => c.kind !== "dm" && c.name.toLowerCase() === name.toLowerCase(),
+      );
+      return channel ? (
+        <a class="mention" href={"#channel/" + encodeURIComponent(channel.id)}>
+          #{name}
+        </a>
+      ) : (
+        "#" + name
+      );
+    }
+    if (/^[A-Z]/i.test(v)) {
+      const issue = data.issues.find((i) => i.id === v.toUpperCase());
+      return issue ? (
+        <a href={"#issues/" + encodeURIComponent(issue.id)} title={issue.title}>
+          {v}
+        </a>
+      ) : (
+        v
+      );
+    }
     if (v.startsWith("<@") || v.startsWith("<!subteam^")) {
       const id = v.slice(v.startsWith("<@") ? 2 : 9, -1).split("|")[0];
-      const integration = data.integrations.find(
-        (c) => c.id === message.slack?.connection,
-      );
+      const integration = data.integrations.find((c) => c.id === message.slack?.connection);
       const agent = Object.entries(integration?.agentIds || {}).find(
         ([, remote]) => remote === id,
       )?.[0];
@@ -106,23 +92,16 @@ function inline(str, data, message) {
         integration?.botUser === id
           ? agentName("chief", data)
           : agent
-            ? agentDirectory(data.providers, templateRoster(data)).find(
-                (a) => a.id === agent,
-              )?.name
+            ? agentDirectory(data.providers, templateRoster(data)).find((a) => a.id === agent)
+                ?.name
             : message.slackMentionNames?.[id] ||
               data.messages.find(
-                (m) =>
-                  m.slack?.connection === integration?.id &&
-                  m.authorId === "slack:" + id,
+                (m) => m.slack?.connection === integration?.id && m.authorId === "slack:" + id,
               )?.author;
-      return (
-        <span class="mention">
-          @{name || v.slice(0, -1).split("|")[1] || id}
-        </span>
-      );
+      return <span class="mention">@{name || v.slice(0, -1).split("|")[1] || id}</span>;
     }
     if (v[0] === "@") return <span class="mention">{v}</span>;
-    if (v[0] === ":") return emoji[v.slice(1, -1)] || v;
+    if (v[0] === ":") return emoji[v.slice(1, -1).toLowerCase()] || v;
     if (v[0] === "*") return <strong>{v.replace(/^\*+|\*+$/g, "")}</strong>;
     if (v[0] === "_") return <em>{v.slice(1, -1)}</em>;
     if (v[0] === "~") return <s>{v.slice(1, -1)}</s>;
@@ -131,7 +110,16 @@ function inline(str, data, message) {
 }
 function MessageText({ text, data, message }) {
   return (
-    <div class="sl-message-text">
+    <div
+      class={
+        "sl-message-text" +
+        (/^[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji_Modifier}\ufe0f\u200d\s]+$/u.test(
+          text,
+        )
+          ? " jumbo-emoji"
+          : "")
+      }
+    >
       {text.split(/(\x60{3}[\s\S]*?\x60{3})/g).map((p, i) =>
         i % 2 ? (
           <pre>{p.slice(3, -3).replace(/^\n/, "")}</pre>
@@ -155,10 +143,7 @@ function Face({ m }) {
   if (m.agent)
     return (
       <span class="chief-face">
-        <I
-          n={team.find((t) => t.id === m.agent)?.icon || "terminal"}
-          size={21}
-        />
+        <I n={team.find((t) => t.id === m.agent)?.icon || "terminal"} size={21} />
       </span>
     );
   return m.chief ? (
@@ -180,24 +165,6 @@ function IconButton({ icon, label, selected = false, ...props }) {
     >
       <I n={icon} size={17} />
     </button>
-  );
-}
-function EmojiPicker({ pick }) {
-  return (
-    <div class="emoji-pick" role="group" aria-label="Choose emoji">
-      {Object.entries(emoji)
-        .filter(([k]) => k !== "+1")
-        .map(([k, v]) => (
-          <button
-            type="button"
-            title={":" + k + ":"}
-            aria-label={":" + k + ":"}
-            onClick={() => pick(k)}
-          >
-            {v}
-          </button>
-        ))}
-    </div>
   );
 }
 function Attachment({ f, user }) {
@@ -222,6 +189,16 @@ function Attachment({ f, user }) {
     </a>
   );
 }
+const formats = [
+  ["bold", "Bold", "*", "*", "b"],
+  ["italic", "Italic", "_", "_", "i"],
+  ["strike", "Strikethrough", "~", "~", "shift+x"],
+  ["code", "Inline code", "\x60", "\x60", "shift+c"],
+  ["codeblock", "Code block", "\x60\x60\x60\n", "\n\x60\x60\x60", "alt+c"],
+  ["quote", "Quote", "> ", "", "shift+9"],
+  ["ordered", "Numbered list", "1. ", "", "shift+7"],
+  ["bullet", "Bulleted list", "• ", "", "shift+8"],
+];
 function Composer({
   channel,
   user,
@@ -230,8 +207,10 @@ function Composer({
   mutate,
   onSent,
   chiefDraft = false,
-  notify,
   typingPulse,
+  editing,
+  cancel,
+  editLast,
 }) {
   const key =
     "relaydeck.draft." +
@@ -243,6 +222,7 @@ function Composer({
     "." +
     (parent || "channel");
   const [text, T] = useState(() => {
+      if (editing) return editing.body;
       try {
         return localStorage.getItem(key) || "";
       } catch {
@@ -253,18 +233,30 @@ function Composer({
     [busy, B] = useState(false),
     [uploading, U] = useState(false),
     [err, E] = useState(""),
-    [menu, M] = useState(""),
-    [mentionQ, MQ] = useState(""),
-    [mentionAt, MA] = useState(null),
+    [menu, M] = useState(null),
     [selection, Sel] = useState(0),
-    [picked, Pick] = useState([]),
+    [picked, Pick] = useState(editing?.mentions || []),
     [fmt, Format] = useState(true),
     [broadcast, Cast] = useState(false);
   const input = useRef(),
     file = useRef(),
-    anchor = useRef(),
+    listId = useId(),
     lock = useRef(false);
+  const rows = suggestions(menu, data, channel, user);
+  const selected = selection < rows.length ? selection : 0;
+  useLayoutEffect(() => {
+    const el = input.current;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+  }, [text]);
+  useLayoutEffect(() => {
+    if (editing || parent) {
+      input.current.focus();
+      input.current.setSelectionRange(text.length, text.length);
+    }
+  }, []);
   useEffect(() => {
+    if (editing) return;
     try {
       if (text) localStorage.setItem(key, text);
       else localStorage.removeItem(key);
@@ -276,89 +268,133 @@ function Composer({
       requestAnimationFrame(() => input.current?.focus());
     }
   }, [chiefDraft]);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e) => {
-      if (!anchor.current?.contains(e.target)) M("");
-    };
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, [menu]);
-  function insert(left, right = "", placeholder = "") {
-    const t = input.current;
-    if (!t) return;
-    let a = t.selectionStart,
-      b = t.selectionEnd;
-    const selected = text.slice(a, b) || placeholder;
-    const draft = text.slice(0, a) + left + selected + right + text.slice(b);
-    T(draft);
-    M("");
-    requestAnimationFrame(() => {
-      t.focus();
-      t.setSelectionRange(a + left.length, a + left.length + selected.length);
-    });
-  }
-  const entries = [
-    ...(channel.chief
-      ? agentDirectory(data.providers, templateRoster(data)).map((a) => ({
-          ...a,
-          kind: "agent",
-          tag: a.handle,
-        }))
-      : []),
-    ...data.people.map((p) => ({
-      ...p,
-      kind: "person",
-      tag: p.name,
-      purpose: "Workspace member",
-    })),
-  ];
-  const matches = entries
-    .filter((a) =>
-      (a.name + " " + a.tag).toLowerCase().includes(mentionQ.toLowerCase()),
-    )
-    .slice(0, 22);
-  function selectMention(a) {
+  function update(value, start, end = start) {
+    if (value.length > input.current.maxLength) {
+      E("Messages must be 12,000 characters or fewer.");
+      return;
+    }
+    T(value);
+    M(null);
+    // Restore the caret synchronously so fast typing follows an insertion.
     const el = input.current;
-    if (!el || !a) return;
-    const end = el.selectionStart,
-      start = mentionAt ?? end,
-      value = "@" + a.tag + " ";
-    T(text.slice(0, start) + value + text.slice(end));
-    if (a.kind === "person") Pick((v) => [...new Set([...v, a.id])]);
-    M("");
-    MQ("");
-    MA(null);
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(start + value.length, start + value.length);
-    });
+    el.value = value;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(start, end);
   }
-  function mentionInput(el) {
-    const match = /(?:^|\s)@([\w-]*)$/.exec(
-      el.value.slice(0, el.selectionStart),
+  function format([, , left, right]) {
+    const { selectionStart: start, selectionEnd: end } = input.current;
+    const selected = text.slice(start, end) || "text";
+    const content = right
+      ? left + selected + right
+      : selected
+          .split("\n")
+          .map((line, i) => (left === "1. " ? i + 1 + ". " : left) + line)
+          .join("\n");
+    update(
+      text.slice(0, start) + content + text.slice(end),
+      start + left.length,
+      start + content.length - right.length,
     );
-    if (match) {
-      MA(el.selectionStart - match[1].length - 1);
-      MQ(match[1]);
-      Sel(0);
-      M("mention");
-    } else if (menu === "mention") {
-      M("");
-      MA(null);
+  }
+  function choose(row) {
+    const { text: next, caret } = replaceRange(
+      text,
+      menu,
+      row.key ? emojiText(row.key) : row.title,
+    );
+    if (row.person) Pick((v) => [...new Set([...v, row.person.id])]);
+    if (row.key) rememberEmoji(row.key, user);
+    update(next, caret);
+  }
+  function suggest(el) {
+    const range = completionAt(el.value, el.selectionStart, el.selectionEnd);
+    Sel(0);
+    M(range && (range.trigger !== "/" || channel.chief) ? { ...range, anchor: el } : null);
+  }
+  function change(e) {
+    const el = e.currentTarget;
+    E("");
+    if (!e.isComposing && e.data === ":" && el.selectionStart === el.selectionEnd) {
+      const token = completionAt(el.value, el.selectionStart - 1);
+      const key = token?.query.toLowerCase();
+      if (token?.trigger === ":" && emoji[key] && key !== "lgtm") {
+        update(
+          el.value.slice(0, token.start) + emoji[key] + el.value.slice(el.selectionEnd),
+          token.start + emoji[key].length,
+        );
+        return;
+      }
+    }
+    T(el.value);
+    if (!e.isComposing) suggest(el);
+    if (el.value.trim()) typingPulse?.(parent || "");
+  }
+  function keydown(e) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (menu && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") M(null);
+    if (menu?.trigger && rows.length && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (["ArrowDown", "ArrowUp"].includes(e.key)) {
+        e.preventDefault();
+        Sel((selected + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
+        return;
+      }
+      if (["Enter", "Tab"].includes(e.key)) {
+        e.preventDefault();
+        choose(rows[selected]);
+        return;
+      }
+    }
+    if (e.ctrlKey || e.metaKey) {
+      const shortcut =
+        (e.altKey ? "alt+" : "") +
+        (e.shiftKey ? "shift+" : "") +
+        e.code.replace(/^(Key|Digit)/, "").toLowerCase();
+      const command = formats.find((row) => row[4] === shortcut);
+      if (command) {
+        e.preventDefault();
+        format(command);
+        return;
+      }
+    }
+    if (e.key === "ArrowUp" && !text && !files.length && editLast && !e.shiftKey) {
+      e.preventDefault();
+      editLast();
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    } else if (e.key === "Escape" && editing) {
+      e.preventDefault();
+      cancel();
+    } else if (menu && ["ArrowLeft", "ArrowRight", "Home", "End", "Tab"].includes(e.key)) {
+      M(null);
     }
   }
+  function toggle(e, trigger) {
+    const el = input.current;
+    const range = completionAt(text, el.selectionStart, el.selectionEnd);
+    Sel(0);
+    if (trigger) el.focus();
+    M(
+      menu && menu.trigger === trigger
+        ? null
+        : {
+            anchor: trigger ? el : e.currentTarget,
+            start: range?.trigger === (trigger || ":") ? range.start : el.selectionStart,
+            end: el.selectionEnd,
+            trigger,
+            query: "",
+          },
+    );
+  }
   async function upload(list) {
-    if (!list?.length) return;
+    if (editing || !list?.length || uploading || busy) return;
     U(true);
     E("");
     const added = [];
     try {
-      if (files.length + list.length > 5)
-        throw Error("Attach up to five files.");
+      if (files.length + list.length > 5) throw Error("Attach up to five files.");
       for (const f of list) {
-        if (f.size > 5 * 1024 * 1024)
-          throw Error("Files must be 5 MB or smaller.");
+        if (f.size > 5 * 1024 * 1024) throw Error("Files must be 5 MB or smaller.");
         const url = new URL("/api/files", location.origin);
         url.searchParams.set("channel", channel.id);
         if (!user.demo) url.searchParams.set("workspace", user.workspaceId);
@@ -388,6 +424,11 @@ function Composer({
     B(true);
     E("");
     try {
+      if (editing) {
+        await mutate("message.edit", { id: editing.id, body: text, mentions: picked });
+        cancel();
+        return;
+      }
       const r = await mutate("message.post", {
         body: text,
         mentions: picked,
@@ -399,7 +440,7 @@ function Composer({
       T("");
       Pick([]);
       F([]);
-      M("");
+      M(null);
       Cast(false);
       input.current?.focus();
       onSent?.(r);
@@ -425,7 +466,6 @@ function Composer({
       )}
       <div
         class="sl-composer"
-        ref={anchor}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("Files")) e.preventDefault();
         }}
@@ -438,63 +478,44 @@ function Composer({
       >
         {fmt && (
           <div class="format-tools" aria-label="Text formatting">
-            {[
-              ["bold", "Bold", "*", "*"],
-              ["italic", "Italic", "_", "_"],
-              ["strike", "Strikethrough", "~", "~"],
-              ["code", "Inline code", "\x60", "\x60"],
-              ["quote", "Quote", "> ", ""],
-            ].map(([ic, label, left, right]) => (
+            {formats.map((row) => (
               <IconButton
-                icon={ic}
-                label={label}
+                icon={row[0]}
+                label={row[1]}
+                title={row[1] + " · Ctrl/⌘+" + row[4].toUpperCase()}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => insert(left, right, "text")}
+                onClick={() => format(row)}
               />
             ))}
           </div>
         )}
         <textarea
           ref={input}
-          rows={2}
+          rows={1}
           maxLength={12000}
-          aria-label={parent ? "Reply to thread" : "Message " + target}
+          readOnly={busy}
+          aria-label={
+            editing ? "Edit message" : parent ? "Reply to thread" : "Message " + target
+          }
           placeholder={parent ? "Reply…" : "Message " + target}
+          aria-autocomplete="list"
+          aria-controls={menu?.trigger ? listId : undefined}
+          aria-activedescendant={
+            menu?.trigger && rows.length ? listId + "-" + selected : undefined
+          }
           value={text}
-          onInput={(e) => {
-            T(e.target.value);
-            mentionInput(e.currentTarget);
-            if (e.target.value.trim()) typingPulse?.(parent || "");
+          onInput={change}
+          onCompositionEnd={(e) => suggest(e.currentTarget)}
+          onClick={() => M(null)}
+          onSelect={(e) => {
+            if (
+              menu?.trigger &&
+              (e.currentTarget.selectionStart !== menu.end ||
+                e.currentTarget.selectionEnd !== menu.end)
+            )
+              M(null);
           }}
-          onKeyDown={(e) => {
-            if (menu === "mention" && matches.length && !e.isComposing) {
-              if (["ArrowDown", "ArrowUp"].includes(e.key)) {
-                e.preventDefault();
-                Sel(
-                  (selection +
-                    (e.key === "ArrowDown" ? 1 : -1) +
-                    matches.length) %
-                    matches.length,
-                );
-                return;
-              }
-              if (["Enter", "Tab"].includes(e.key)) {
-                e.preventDefault();
-                selectMention(matches[selection] || matches[0]);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                M("");
-                return;
-              }
-            }
-
-            if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-              e.preventDefault();
-              send();
-            } else if (e.key === "Escape") M("");
-          }}
+          onKeyDown={keydown}
           onPaste={(e) => {
             if (e.clipboardData.files.length) {
               e.preventDefault();
@@ -517,20 +538,24 @@ function Composer({
           </div>
         )}
         <div class="compose-bottom">
-          <IconButton
-            icon="pluscircle"
-            label="Attach files"
-            onClick={() => file.current.click()}
-            disabled={uploading}
-          />
-          <input
-            class="sr-only"
-            ref={file}
-            type="file"
-            multiple
-            aria-label="Choose files"
-            onChange={(e) => upload(e.target.files)}
-          />
+          {!editing && (
+            <>
+              <IconButton
+                icon="pluscircle"
+                label="Attach files"
+                onClick={() => file.current.click()}
+                disabled={uploading}
+              />
+              <input
+                class="sr-only"
+                ref={file}
+                type="file"
+                multiple
+                aria-label="Choose files"
+                onChange={(e) => upload(e.target.files)}
+              />
+            </>
+          )}
           <button
             type="button"
             class="sl-icon type-toggle"
@@ -543,73 +568,51 @@ function Composer({
           <IconButton
             icon="emoji"
             label="Insert emoji"
-            onClick={() => M(menu === "emoji" ? "" : "emoji")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => toggle(e, null)}
           />
           <IconButton
             icon="at"
             label="Mention someone"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              MQ("");
-              MA(null);
-              Sel(0);
-              M(menu === "mention" ? "" : "mention");
-              input.current?.focus();
-            }}
+            onClick={(e) => toggle(e, "@")}
           />
           <div class="compose-space" />
           {uploading && <small>Uploading…</small>}
+          {editing && (
+            <button type="button" class="btn small" onClick={cancel}>
+              Cancel
+            </button>
+          )}
           <button
-            class="send-msg"
+            type="button"
+            class={editing ? "btn small primary" : "send-msg"}
             disabled={busy || uploading || (!text.trim() && !files.length)}
-            aria-label={parent ? "Send reply" : "Send message"}
-            title="Send · Enter"
+            aria-label={editing ? "Save edit" : parent ? "Send reply" : "Send message"}
+            title={editing ? "Save · Enter" : "Send · Enter"}
             onClick={send}
           >
-            <I n="send" size={16} />
+            {editing ? "Save" : <I n="send" size={16} />}
           </button>
         </div>
-        {menu === "emoji" && (
-          <div class="compose-pop">
-            <EmojiPicker
-              pick={(k) => insert((k === "lgtm" ? ":lgtm:" : emoji[k]) + " ")}
+        {menu &&
+          (menu.trigger ? (
+            <SuggestionList
+              {...{ menu, rows, selected }}
+              id={listId}
+              select={Sel}
+              pick={choose}
+              close={() => M(null)}
             />
-          </div>
-        )}
-        {menu === "mention" && (
-          <div
-            class="compose-pop mention-menu"
-            role="listbox"
-            aria-label="Mention a person or agent"
-          >
-            {matches.map((a, n) => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={n === selection}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => selectMention(a)}
-              >
-                {a.kind === "agent" ? (
-                  <span class="mention-icon">
-                    <I n={a.icon} size={15} />
-                  </span>
-                ) : (
-                  <Avatar name={a.name} />
-                )}
-                <span>
-                  <strong>{a.name}</strong>
-                  <small>
-                    {a.kind === "agent"
-                      ? (a.templateId ? "" : "Provider · ") + "@" + a.handle
-                      : a.purpose}
-                  </small>
-                </span>
-              </button>
-            ))}
-            {!matches.length && <p>No matching people or agents</p>}
-          </div>
-        )}
+          ) : (
+            <EmojiPicker
+              user={user}
+              anchor={menu.anchor}
+              above
+              close={() => M(null)}
+              pick={(key) => choose({ key })}
+            />
+          ))}
       </div>
       {err && (
         <p class="form-error" role="alert">
@@ -631,21 +634,15 @@ function Post({
   mutate,
   notify,
   showThread,
+  channel,
+  editTarget,
+  setEditTarget,
   api,
 }) {
-  const [menu, M] = useState(""),
-    [edit, Edit] = useState(null),
+  const [menu, M] = useState(null),
     [privateItems, Private] = useState(null),
     [deleting, Del] = useState(false);
-  const anchor = useRef();
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e) => {
-      if (!anchor.current?.contains(e.target)) M("");
-    };
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, [menu]);
+  const edit = editTarget?.id === m.id && editTarget.thread === thread;
   const replies = data.messages
       .filter((x) => x.parent === m.id && !x.deleted)
       .sort((a, b) => a.at - b.at),
@@ -661,7 +658,8 @@ function Post({
     }
   }
   const react = (k) => {
-    M("");
+    M(null);
+    rememberEmoji(k, user);
     return act("message.react", {
       emoji: k,
       on: !(m.reactions?.[k] || []).some((p) => p.id === user.id),
@@ -673,7 +671,7 @@ function Post({
     buttons.push([
       "emoji",
       "Add reaction",
-      () => M(menu === "emoji" ? "" : "emoji"),
+      (e) => M(menu?.type === "emoji" ? null : { type: "emoji", anchor: e.currentTarget }),
     ]);
   }
   if (!thread && !m.parent) buttons.push(["thread", "Reply in thread", target]);
@@ -686,35 +684,29 @@ function Post({
   buttons.push([
     "more",
     "More message actions",
-    () => M(menu === "more" ? "" : "more"),
+    (e) => M(menu?.type === "more" ? null : { type: "more", anchor: e.currentTarget }),
   ]);
   const participants = [...new Set(replies.map((x) => x.author))].slice(0, 3);
   function receipt(a) {
     if (a.type.startsWith("issue.")) open("issue", a.id);
-    else if (a.type.startsWith("run.") || a.type === "agent.delegate")
-      open("run", a.id);
+    else if (a.type.startsWith("run.") || a.type === "agent.delegate") open("run", a.id);
     else if (a.type === "repo.create") go("repo", a.id);
     else go("channel", a.id);
   }
   return (
     <article
-      class={
-        "sl-post" + (group ? " grouped" : "") + (m.deleted ? " is-deleted" : "")
-      }
+      class={"sl-post" + (group ? " grouped" : "") + (m.deleted ? " is-deleted" : "")}
       data-message-id={m.id}
-      ref={anchor}
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          M("");
+        if (e.key === "Escape" && (deleting || edit)) {
+          e.preventDefault();
           Del(false);
-          Edit(null);
+          setEditTarget(null);
         }
       }}
     >
-      <div class="sl-face-col">
-        {group ? <time>{time(m.at)}</time> : <Face m={m} />}
-      </div>
+      <div class="sl-face-col">{group ? <time>{time(m.at)}</time> : <Face m={m} />}</div>
       <div class="sl-post-main">
         {m.pinned && (
           <div class="pin-note">
@@ -735,26 +727,12 @@ function Post({
         )}
         {m.deleted ? (
           <em class="removed-msg">This message was deleted.</em>
-        ) : edit !== null ? (
-          <Form
-            label="Save edit"
-            submit={async (b) => {
-              if (await act("message.edit", b)) Edit(null);
-            }}
-            secondary={
-              <button type="button" class="btn" onClick={() => Edit(null)}>
-                Cancel
-              </button>
-            }
-          >
-            <textarea
-              name="body"
-              defaultValue={edit}
-              maxLength={12000}
-              required
-              autoFocus
-            />
-          </Form>
+        ) : edit ? (
+          <Composer
+            {...{ channel, user, data, mutate }}
+            editing={m}
+            cancel={() => setEditTarget(null)}
+          />
         ) : (
           <>
             <MessageText text={m.body} data={data} message={m} />
@@ -792,18 +770,14 @@ function Post({
               ) && (
                 <button
                   class="approve-chat"
-                  onClick={() =>
-                    act("message.react", { emoji: "lgtm", on: true })
-                  }
+                  onClick={() => act("message.react", { emoji: "lgtm", on: true })}
                 >
                   <I n="checks" size={13} />
                   LGTM
                 </button>
               )}
             {m.card.decision && editable && (
-              <button
-                onClick={() => open("issue", m.card.issue, { revise: true })}
-              >
+              <button onClick={() => open("issue", m.card.issue, { revise: true })}>
                 <I n="reply" size={13} />
                 Request revision
               </button>
@@ -813,9 +787,7 @@ function Post({
                 href={
                   "/api/releases/" +
                   encodeURIComponent(m.card.release) +
-                  (user.demo
-                    ? ""
-                    : "?workspace=" + encodeURIComponent(user.workspaceId))
+                  (user.demo ? "" : "?workspace=" + encodeURIComponent(user.workspaceId))
                 }
               >
                 <I n="arrowdown" size={13} />
@@ -829,9 +801,7 @@ function Post({
             (a) =>
               a.id &&
               (/^(issue|run)\./.test(a.type) ||
-                ["repo.create", "channel.create", "agent.delegate"].includes(
-                  a.type,
-                )),
+                ["repo.create", "channel.create", "agent.delegate"].includes(a.type)),
           )
           .map((a) => (
             <button class="receipt-link" onClick={() => receipt(a)}>
@@ -855,11 +825,7 @@ function Post({
             onClick={async () => {
               try {
                 Private(
-                  (
-                    await api(
-                      "/api/chief/private/" + encodeURIComponent(m.jobKey),
-                    )
-                  ).results,
+                  (await api("/api/chief/private/" + encodeURIComponent(m.jobKey))).results,
                 );
               } catch (e) {
                 notify(e.message);
@@ -884,9 +850,7 @@ function Post({
           <div class="reaction-row">
             {Object.entries(m.reactions).map(([k, v]) => (
               <button
-                title={
-                  v.map((p) => p.name).join(", ") + " reacted with :" + k + ":"
-                }
+                title={v.map((p) => p.name).join(", ") + " reacted with :" + k + ":"}
                 aria-label={":" + k + ": " + v.length}
                 aria-pressed={v.some((p) => p.id === user.id)}
                 disabled={!editable}
@@ -905,13 +869,10 @@ function Post({
             ))}
             <strong>
               {replies.length
-                ? replies.length +
-                  (replies.length === 1 ? " reply" : " replies")
+                ? replies.length + (replies.length === 1 ? " reply" : " replies")
                 : "Open chief thread"}
             </strong>
-            {replies.length > 0 && (
-              <small>Last reply {time(replies.at(-1).at)}</small>
-            )}
+            {replies.length > 0 && <small>Last reply {time(replies.at(-1).at)}</small>}
             <I n="next" size={12} />
           </button>
         )}
@@ -933,27 +894,47 @@ function Post({
           </div>
         )}
       </div>
-      <div class={"post-actions" + (menu ? " open" : "")}>
-        {buttons.map(([ic, label, fn]) => (
-          <IconButton
-            icon={ic}
-            label={label}
-            selected={ic === "save" && saved}
-            onClick={fn}
-          />
-        ))}
-      </div>
-      {menu === "emoji" && (
-        <div class="post-pop">
-          <EmojiPicker pick={react} />
+      {!edit && (
+        <div class={"post-actions" + (menu ? " open" : "")}>
+          {editable &&
+            !m.deleted &&
+            ["thumbsup", "eyes", "raised_hands"].map((key) => (
+              <button
+                class="sl-icon quick-reaction"
+                type="button"
+                title={":" + key + ":"}
+                aria-label={"React with :" + key + ":"}
+                aria-pressed={!!m.reactions?.[key]?.some((p) => p.id === user.id)}
+                onClick={() => react(key)}
+              >
+                {emoji[key]}
+              </button>
+            ))}
+          {buttons.map(([ic, label, fn]) => (
+            <IconButton
+              icon={ic}
+              label={label}
+              selected={ic === "save" && saved}
+              onClick={fn}
+            />
+          ))}
         </div>
       )}
-      {menu === "more" && (
-        <div class="post-pop menu-list">
+      {menu?.type === "emoji" && (
+        <EmojiPicker
+          user={user}
+          anchor={menu.anchor}
+          alignRight
+          close={() => M(null)}
+          pick={react}
+        />
+      )}
+      {menu?.type === "more" && (
+        <Popover anchor={menu.anchor} alignRight close={() => M(null)} className="menu-list">
           {!m.deleted && editable && (
             <button
               onClick={() => {
-                M("");
+                M(null);
                 act("message.pin", { on: !m.pinned });
               }}
             >
@@ -964,7 +945,7 @@ function Post({
           {!m.deleted && editable && (
             <button
               onClick={() => {
-                M("");
+                M(null);
                 open("newIssue", null, { source: m });
               }}
             >
@@ -972,31 +953,29 @@ function Post({
               Create issue from message
             </button>
           )}
-          {!m.deleted &&
-            editable &&
-            data.channels.find((c) => c.id === m.channel)?.chief && (
-              <button
-                onClick={async () => {
-                  M("");
-                  try {
-                    const r = await mutate("message.post", {
-                      channel: m.channel,
-                      parent: m.parent || m.id,
-                      body: "@chief Summarize this thread and suggest the next step.",
-                    });
-                    showThread(m.parent || m.id);
-                  } catch (e) {
-                    notify(e.message);
-                  }
-                }}
-              >
-                <I n="bot" />
-                Ask the chief about this thread
-              </button>
-            )}
+          {!m.deleted && editable && data.channels.find((c) => c.id === m.channel)?.chief && (
+            <button
+              onClick={async () => {
+                M(null);
+                try {
+                  const r = await mutate("message.post", {
+                    channel: m.channel,
+                    parent: m.parent || m.id,
+                    body: "@chief Summarize this thread and suggest the next step.",
+                  });
+                  showThread(m.parent || m.id);
+                } catch (e) {
+                  notify(e.message);
+                }
+              }}
+            >
+              <I n="bot" />
+              Ask the chief about this thread
+            </button>
+          )}
           <button
             onClick={async () => {
-              M("");
+              M(null);
               try {
                 const url = new URL(location.href);
                 url.hash =
@@ -1023,8 +1002,8 @@ function Post({
           {own && !m.deleted && editable && (
             <button
               onClick={() => {
-                M("");
-                Edit(m.body);
+                M(null);
+                setEditTarget({ id: m.id, thread });
               }}
             >
               <I n="design" />
@@ -1036,7 +1015,7 @@ function Post({
             (own || (["admin", "owner"].includes(user.role) && !m.source)) && (
               <button
                 onClick={() => {
-                  M("");
+                  M(null);
                   Del(true);
                 }}
               >
@@ -1044,30 +1023,19 @@ function Post({
                 Delete message
               </button>
             )}
-        </div>
+        </Popover>
       )}
     </article>
   );
 }
-function ConversationFeed({
-  rows,
-  data,
-  user,
-  channel,
-  tab,
-  thread = false,
-  ...props
-}) {
+function ConversationFeed({ rows, data, user, channel, tab, thread = false, ...props }) {
   const list = useRef(),
     near = useRef(true),
     last = useRef("");
   useLayoutEffect(() => {
     if (!list.current) return;
     const id = rows.at(-1)?.id || "";
-    if (
-      near.current ||
-      (rows.at(-1)?.authorId === user.id && last.current !== id)
-    )
+    if (near.current || (rows.at(-1)?.authorId === user.id && last.current !== id))
       list.current.scrollTop = list.current.scrollHeight;
     last.current = id;
   }, [rows.length, channel.id, thread]);
@@ -1083,11 +1051,7 @@ function ConversationFeed({
       {!thread && tab === "Messages" && (
         <div class="channel-intro">
           <span>
-            {channel.kind === "dm" ? (
-              <Avatar name={channel.name} />
-            ) : (
-              <I n="hash" size={25} />
-            )}
+            {channel.kind === "dm" ? <Avatar name={channel.name} /> : <I n="hash" size={25} />}
           </span>
           <h2>{channel.kind === "dm" ? channel.name : "#" + channel.name}</h2>
           {channel.topic && <p>{channel.topic}</p>}
@@ -1120,7 +1084,7 @@ function ConversationFeed({
                 {rows.length - 1} {rows.length === 2 ? "reply" : "replies"}
               </div>
             )}
-            <Post {...{ m, group, thread, data, user, ...props }} />
+            <Post {...{ m, group, thread, data, user, channel, ...props }} />
           </div>
         );
       })}
@@ -1153,6 +1117,7 @@ export function Chat({
 }) {
   const [tab, T] = useState("Messages"),
     [dialog, D] = useState(""),
+    [editTarget, setEditTarget] = useState(null),
     lastRead = useRef(0),
     lastType = useRef({}),
     [typing, Types] = useState([]);
@@ -1167,9 +1132,7 @@ export function Chat({
     lastType.current[thread] = Date.now();
     const u = typingUrl();
     if (thread) u.searchParams.set("thread", thread);
-    fetch(u, { method: "POST", headers: { "X-Bitbay-Request": "1" } }).catch(
-      () => {},
-    );
+    fetch(u, { method: "POST", headers: { "X-Bitbay-Request": "1" } }).catch(() => {});
   }
   useEffect(() => {
     if (!live) return;
@@ -1206,8 +1169,7 @@ export function Chat({
       .map((t) => t.name);
     return names.length ? (
       <div class="typing-line">
-        {names.slice(0, 3).join(", ")} {names.length === 1 ? "is" : "are"}{" "}
-        typing…
+        {names.slice(0, 3).join(", ")} {names.length === 1 ? "is" : "are"} typing…
       </div>
     ) : null;
   }
@@ -1237,8 +1199,7 @@ export function Chat({
   useEffect(() => {
     if (!detail) return;
     const esc = (e) => {
-      if (e.key === "Escape" && !dialog && !e.defaultPrevented)
-        go("channel", channel.id);
+      if (e.key === "Escape" && !dialog && !e.defaultPrevented) go("channel", channel.id);
     };
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
@@ -1254,11 +1215,18 @@ export function Chat({
             ? m.files?.length && !m.deleted
             : tab === "Saved"
               ? data.prefs.saved.includes(m.id)
-              : !m.parent ||
-                m.broadcast ||
-                !messages.some((p) => p.id === m.parent),
+              : !m.parent || m.broadcast || !messages.some((p) => p.id === m.parent),
     );
+  function editLast(thread) {
+    const last = messages.findLast(
+      (m) =>
+        m.authorId === user.id && !m.deleted && (thread ? m.parent === root?.id : !m.parent),
+    );
+    if (last) setEditTarget({ id: last.id, thread });
+  }
   const props = {
+    editTarget,
+    setEditTarget,
     data,
     user,
     editable,
@@ -1274,8 +1242,7 @@ export function Chat({
   const mapping = data.integrations.find(
     (c) =>
       c.kind === "slack" &&
-      (c.channel === channel.id ||
-        c.links?.some((l) => l.channel === channel.id)),
+      (c.channel === channel.id || c.links?.some((l) => l.channel === channel.id)),
   );
   const slackChannel =
     mapping &&
@@ -1299,8 +1266,8 @@ export function Chat({
             label={stars ? "Unstar conversation" : "Star conversation"}
             selected={stars}
             onClick={() =>
-              mutate("channel.star", { channel: channel.id, on: !stars }).catch(
-                (e) => notify(e.message),
+              mutate("channel.star", { channel: channel.id, on: !stars }).catch((e) =>
+                notify(e.message),
               )
             }
           />
@@ -1308,6 +1275,7 @@ export function Chat({
           {!dm && (
             <button
               class="ask-chief"
+              aria-label="Ask chief"
               onClick={() => {
                 T("Messages");
                 go("channel", channel.id, "chief");
@@ -1317,6 +1285,15 @@ export function Chat({
               <span>Ask chief</span>
             </button>
           )}
+          <IconButton
+            icon="search"
+            label="Search this conversation"
+            onClick={() =>
+              open("search", null, {
+                query: "in:" + (dm ? channel.id : "#" + channel.name) + " ",
+              })
+            }
+          />
           <button
             class="member-stack"
             aria-label="Conversation members"
@@ -1341,10 +1318,7 @@ export function Chat({
             ["Files", "clip"],
             ["Saved", "save"],
           ].map(([name, ic]) => (
-            <button
-              aria-current={tab === name ? "page" : undefined}
-              onClick={() => T(name)}
-            >
+            <button aria-current={tab === name ? "page" : undefined} onClick={() => T(name)}>
               <I n={ic} size={14} />
               {name}
             </button>
@@ -1355,11 +1329,7 @@ export function Chat({
             <header>
               <h2>Channel work</h2>
               <span>
-                {
-                  data.issues.filter((i) => i.flow?.channel === channel.id)
-                    .length
-                }{" "}
-                issues
+                {data.issues.filter((i) => i.flow?.channel === channel.id).length} issues
               </span>
             </header>
             {data.issues
@@ -1376,9 +1346,7 @@ export function Chat({
                 </button>
               ))}
             {!data.issues.some((i) => i.flow?.channel === channel.id) && (
-              <p>
-                Mention @chief in this channel to turn an idea into an issue.
-              </p>
+              <p>Mention @chief in this channel to turn an idea into an issue.</p>
             )}
           </div>
         ) : (
@@ -1388,15 +1356,24 @@ export function Chat({
         {tab === "Messages" && (
           <>
             {!!activeJobs.length && (
-              <div class={"chief-working " + (activeJobs.some((j) => j.status === "working") ? "is-running" : "is-queued")} role="status">
+              <div
+                class={
+                  "chief-working " +
+                  (activeJobs.some((j) => j.status === "working") ? "is-running" : "is-queued")
+                }
+                role="status"
+              >
                 <ChiefMark />
-                {activeJobs.find((j) => j.status === "working")?.progress || activeJobs[0]?.progress || channel.chief.name + " request queued…"}
+                {activeJobs.find((j) => j.status === "working")?.progress ||
+                  activeJobs[0]?.progress ||
+                  channel.chief.name + " request queued…"}
               </div>
             )}
             {typers("")}
             {editable && (
               <Composer
                 {...props}
+                editLast={() => editLast(false)}
                 chiefDraft={detail === "chief"}
                 onSent={(r) => {
                   if (detail === "chief") showThread(r.id);
@@ -1429,21 +1406,35 @@ export function Chat({
             thread
           />
           {activeJobs.some((j) => j.thread === root.id) && (
-            <div class={"chief-working " + (activeJobs.some((j) => j.thread === root.id && j.status === "working") ? "is-running" : "is-queued")} role="status">
+            <div
+              class={
+                "chief-working " +
+                (activeJobs.some((j) => j.thread === root.id && j.status === "working")
+                  ? "is-running"
+                  : "is-queued")
+              }
+              role="status"
+            >
               <ChiefMark />
-              {activeJobs.find((j) => j.thread === root.id)?.progress || channel.chief.name + " request queued…"}
+              {activeJobs.find((j) => j.thread === root.id)?.progress ||
+                channel.chief.name + " request queued…"}
             </div>
           )}
           {typers(root.id)}
-          {editable && <Composer key={root.id} {...props} parent={root.id} />}
+          {editable && (
+            <Composer
+              key={root.id}
+              {...props}
+              parent={root.id}
+              editLast={() => editLast(true)}
+            />
+          )}
         </aside>
       )}
       {dialog && (
         <Modal
           title={
-            dialog === "members"
-              ? "Conversation members"
-              : (dm ? "" : "#") + channel.name
+            dialog === "members" ? "Conversation members" : (dm ? "" : "#") + channel.name
           }
           close={() => D("")}
         >
@@ -1455,7 +1446,8 @@ export function Chat({
                     <ChiefMark />
                   </span>
                   <span>
-                    {channel.chief.name}<small>Channel agent</small>
+                    {channel.chief.name}
+                    <small>Channel agent</small>
                   </span>
                 </div>
               )}
@@ -1479,12 +1471,7 @@ export function Chat({
                   class="btn"
                   target="_blank"
                   rel="noopener noreferrer"
-                  href={
-                    "https://app.slack.com/client/" +
-                    mapping.team +
-                    "/" +
-                    slackChannel
-                  }
+                  href={"https://app.slack.com/client/" + mapping.team + "/" + slackChannel}
                 >
                   Open channel in Slack <I n="up" size={13} />
                 </a>
@@ -1501,11 +1488,7 @@ export function Chat({
                   }}
                 >
                   <Field label="Topic">
-                    <textarea
-                      name="topic"
-                      defaultValue={channel.topic}
-                      maxLength={250}
-                    />
+                    <textarea name="topic" defaultValue={channel.topic} maxLength={250} />
                   </Field>
                 </Form>
               ) : (
@@ -1540,8 +1523,8 @@ export function Chat({
                   <div>
                     <strong>{channel.chief.name}</strong>
                     <p>
-                      Mention @chief to create an issue, dispatch a coding agent
-                      or ask about workspace activity.
+                      Mention @chief to create an issue, dispatch a coding agent or ask about
+                      workspace activity.
                     </p>
                   </div>
                 </div>

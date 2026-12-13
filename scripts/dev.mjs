@@ -122,5 +122,5 @@ const srv = http.createServer(async (req, res) => {
   }
 });
 srv.listen(port, host, () =>
-  console.log("Bitbay listening on http://" + host + ":" + port),
+  console.log("Bitbay listening on http://" + host + ":" + srv.address().port),
 );

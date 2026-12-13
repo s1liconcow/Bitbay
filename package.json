@@ -12,9 +12,11 @@
     "dev": "node scripts/dev.mjs",
     "test": "node --test test/*.test.mjs",
     "test:objgit": "deploy/objgit/build.sh && node test/objgit-r2.mjs",
-    "deploy": "npm run build:cli && npm run build && cf build && cf deploy"
+    "deploy": "npm run build:cli && npm run build && cf build && cf deploy",
+    "test:collaboration": "npm run build && node --test test/collaboration.browser.mjs"
   },
   "dependencies": {
+    "@emoji-mart/data": "1.2.1",
     "@simplewebauthn/server": "14.1.0",
     "html-to-text": "10.0.1",
     "lucide-preact": "^0.577.0",
@@ -26,6 +28,7 @@
     "cf": "^1.0.0-rc.7",
     "esbuild": "^0.27.0",
     "miniflare": "5.20261201.0-beta",
+    "playwright-core": "1.62.1",
     "vite": "^8.4.0"
   }
 }

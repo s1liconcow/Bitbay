@@ -190,6 +190,12 @@ Only assigned workspaces can connect. A new signup has no access to the installa
 
 ## Slack and Linear
 
+**Chat.** Type `:` in a channel, direct message, reply or edit to find emoji. Use ↑ and ↓ to choose, Enter or Tab to insert, and Escape to dismiss. The smile button opens a searchable picker. The ordinary ✅ check mark is separate from Bitbay’s `:lgtm:` approval. Type `@` for people and agents, `#` for channels or `/` at the start of a channel message for chief commands. Shift+Enter adds a line. Up Arrow in an empty composer edits your last message.
+
+**Search.** Ctrl/⌘+K opens workspace search. Combine words and filters such as `in:#engineering from:me has:file`. Search inside a conversation with its magnifying glass. Click a channel name or issue ID in a message to follow the link.
+
+**Issues.** Press C to create an issue and Ctrl/⌘+Enter to submit it. Press F to filter or ? for all board shortcuts. Navigate with J/K or the arrow keys and open an issue with Enter. On a focused issue, use S for status, P for priority, A for assignee, I to assign yourself and L for label. In **Display**, choose how to group issues. Dragging across groups updates the corresponding property. The usual delivery approval rules still apply.
+
 Chat, threads, mentions, attachments, reactions and the issue board share the same workspace. To connect external services, open **Integrations** in a private workspace. Slack supports signed events, linked channels and native mentions. Linear’s signed issue webhooks update linked work. Each integration has its own tenant-scoped URL. Keep the signing and API credentials private.
 
 ## Where data lives
@@ -214,9 +220,12 @@ Open [the landing page](http://127.0.0.1:3000/) or [the issue board](http://127.
 
 ```sh
 npm test
+npm run test:collaboration
 npm ci --prefix deploy/gcp/runtime
 node --test deploy/gcp/tests/*.test.mjs
 ```
+
+The collaboration browser tests start a temporary demo workspace on a free local port. Set `CHROMIUM` to your Chromium executable if it is outside `/usr/bin/chromium`.
 
 ## Host Bitbay
 

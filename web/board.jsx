@@ -5,16 +5,23 @@ import { templateRoster } from "../public/templates.js";
 import { phaseNames } from "../public/team.js";
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { I, Avatar, Priority, Button, Modal } from "./ui.jsx";
+import { I, Button, Modal } from "./ui.jsx";
 import { Field, Form, priorities } from "./pages.jsx";
 import { boardLabels, boardColors, laneFor } from "../public/workflow.js";
 
-const laneIcon = {
-  intake: "inbox",
-  design: "design",
-  build: "code",
-  review: "review",
-};
+import {
+  doneLane,
+  fieldLabels,
+  fieldNames,
+  fieldPatch,
+  fieldShortcut,
+  isTyping,
+  Property,
+  statusOf,
+  StatusIcon,
+} from "./issue-fields.jsx";
+import { Popover } from "./popover.jsx";
+
 export function ChiefMark({ large = false }) {
   const rows = [
     "....++++....",
@@ -48,13 +55,7 @@ export function ChiefMark({ large = false }) {
                 width={large ? 0.85 : 1}
                 height={large ? 0.85 : 1}
                 fill={
-                  ch === "+"
-                    ? "#6da492"
-                    : y < 3
-                      ? "#e1ffcf"
-                      : y < 7
-                        ? "#b0f2c5"
-                        : "#85d6ae"
+                  ch === "+" ? "#6da492" : y < 3 ? "#e1ffcf" : y < 7 ? "#b0f2c5" : "#85d6ae"
                 }
               />
             ),
@@ -81,80 +82,147 @@ function useBoardPref(scope) {
   }
   return [pref, change];
 }
-function IssueCard({ issue: i, data, open, editable, details, owner }) {
-  const runs = data.runs.filter((r) => r.issue === i.id),
-    files = data.messages.find((m) => m.id === i.source)?.files || [];
+function IssueCard({ issue, data, open, change, pref, list }) {
+  const runs = data.runs.filter((r) => r.issue === issue.id);
+  const files = data.messages.find((m) => m.id === issue.source)?.files || [];
+  const property = (field) => <Property {...{ issue, data, change, field }} compact />;
+  const details = pref.details !== false && (runs.length > 0 || issue.flow);
   return (
-    <button
-      class={"work-card" + (i.stage === "Done" ? " complete" : "")}
-      aria-label={i.id + " " + i.title}
-      draggable={editable}
+    <article
+      class={(list ? "issue-row" : "work-card") + (issue.stage === "Done" ? " complete" : "")}
+      data-issue={issue.id}
+      draggable={!!change}
       onDragStart={(e) => {
-        e.dataTransfer.setData("application/x-relaydeck-issue", i.id);
+        e.dataTransfer.setData("application/x-relaydeck-issue", issue.id);
         e.dataTransfer.effectAllowed = "move";
       }}
-      onClick={() => open("issue", i.id)}
     >
-      <div class="work-meta">
-        <span>{i.id}</span>
-        <Priority value={i.priority} />
-      </div>
-      <h3>{i.title}</h3>
-      <WorkStatus run={issueActivity(i, runs)} providers={data.providers} />
-      {i.label && (
-        <span class={"work-label label-" + i.label.toLowerCase()}>
-          <i />
-          {i.label}
-        </span>
-      )}
-      {i.flow && (
-        <span class={"board-delivery phase-" + i.flow.phase}>
-          <i />
-          {phaseNames[i.flow.phase]} · r{i.flow.cycle}
-        </span>
-      )}
-      {details && runs.length > 0 && !i.flow && (
-        <div
-          class={
-            "card-artifact " + (runs[0].status === "Review" ? "review-art" : "")
-          }
-        >
-          <I
-            n={runs[0].status === "Review" ? "review" : "terminal"}
-            size={13}
-          />
-          <span>{runs[0].harness}</span>
-          <em>{runs[0].status}</em>
-        </div>
-      )}
-      <div class="work-foot">
-        <span>
-          {owner && i.assignee ? (
-            <>
-              <Avatar name={i.assignee} />
-              {i.assignee}
-            </>
-          ) : owner ? (
-            <>
-              <I n="user" size={13} />
-              Unassigned
-            </>
-          ) : null}
-        </span>
-        <span>
+      <span class="issue-key">{issue.id}</span>
+      <button
+        class="issue-open"
+        aria-label={issue.id + " " + issue.title}
+        onClick={() => open("issue", issue.id)}
+      >
+        {issue.title}
+      </button>
+      {property("lane")}
+      {property("priority")}
+      {property("label")}
+      {pref.owner !== false && property("assignee")}
+      {(files.length > 0 || issue.source) && (
+        <span class="issue-links">
           {files.length > 0 && (
             <>
               <I n="clip" size={13} />
               {files.length}
             </>
           )}
-          {i.source && <I n="chat" size={13} />}
-          {i.stage === "Done" && <I n="done" size={15} />}
+          {issue.source && <I n="chat" size={13} />}
         </span>
-      </div>
-    </button>
+      )}
+      {details && (
+        <span class="issue-progress">
+          <WorkStatus
+            run={issueActivity(issue, runs)}
+            providers={data.providers}
+            compact={list}
+          />
+          {!list &&
+            (issue.flow ? (
+              <span>
+                {phaseNames[issue.flow.phase]} · r{issue.flow.cycle}
+              </span>
+            ) : (
+              <span>
+                <I n="terminal" size={12} /> {runs[0].harness} · {runs[0].status}
+              </span>
+            ))}
+        </span>
+      )}
+      {list && issue.created && (
+        <time title={new Date(issue.created).toLocaleString()}>
+          {new Date(issue.created).toLocaleDateString([], { month: "short", day: "numeric" })}
+        </time>
+      )}
+    </article>
   );
 }
+
+function issueGroups(data, pref, filter) {
+  const group = fieldNames.includes(pref.group) ? pref.group : "lane";
+  const showDone = filter.lane ? filter.lane === doneLane.id : pref.done;
+  const options = {
+    lane: [...data.lanes, doneLane],
+    priority: priorities.map((name) => ({ id: name, name })),
+    assignee: [
+      ...new Set([
+        "",
+        ...data.people.map((p) => p.name),
+        ...data.issues.map((i) => i.assignee || ""),
+      ]),
+    ].map((id) => ({ id, name: id || "Unassigned" })),
+    label: ["", ...boardLabels].map((id) => ({ id, name: id || "No label" })),
+  };
+  const groups = options[group]
+    .filter((l) => group !== "lane" || showDone || l.id !== doneLane.id)
+    .map((l) => ({ ...l, items: [] }));
+  const byId = new Map(groups.map((l) => [l.id, l]));
+  const q = filter.q?.trim().toLowerCase();
+  for (const i of data.issues) {
+    if (!showDone && i.stage === "Done") continue;
+    if (q && !(i.id + " " + i.title + " " + (i.description || "")).toLowerCase().includes(q))
+      continue;
+    const value = (key) => (key === "lane" ? statusOf(i, data.lanes).id : i[key] || "");
+    if (fieldNames.some((key) => filter[key] != null && value(key) !== filter[key])) continue;
+    byId.get(value(group))?.items.push(i);
+  }
+  for (const l of groups) {
+    l.items.sort((a, b) =>
+      pref.sort === "priority"
+        ? priorities.indexOf(a.priority) - priorities.indexOf(b.priority)
+        : pref.sort === "title"
+          ? a.title.localeCompare(b.title)
+          : pref.sort === "updated"
+            ? (b.updated || b.created || 0) - (a.updated || a.created || 0)
+            : (b.created || 0) - (a.created || 0),
+    );
+  }
+  return { group, groups, options };
+}
+
+function BoardShortcuts({ close }) {
+  return (
+    <Modal title="Issue shortcuts" close={close}>
+      <div class="dialog-body shortcut-list">
+        {[
+          ["Create issue", "C"],
+          ["Submit new issue", "Ctrl/⌘ Enter"],
+          ["Filter issues", "F"],
+          ["Move between issues", "J K ↑ ↓"],
+          ["Switch columns", "← →"],
+          ["Open issue", "Enter"],
+          ["Change status", "S"],
+          ["Set priority", "P"],
+          ["Assign", "A"],
+          ["Assign to me", "I"],
+          ["Set label", "L"],
+          ["Command palette", "Ctrl/⌘ K"],
+          ["Dismiss", "Esc"],
+        ].map(([name, keys]) => (
+          <div>
+            {name}
+            <span>
+              {keys.split(" ").map((key) => (
+                <kbd>{key}</kbd>
+              ))}
+            </span>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
 function Workflow({ data, mutate, close, editable, notify }) {
   const [lanes, set] = useState(() => data.lanes.map((l) => ({ ...l })));
   function change(i, prop, v) {
@@ -177,9 +245,7 @@ function Workflow({ data, mutate, close, editable, notify }) {
           close();
         }}
       >
-        <p class="note">
-          Set the order, status and owner of each step on the issue board.
-        </p>
+        <p class="note">Set the order, status and owner of each step on the issue board.</p>
         {lanes.map((l, i) => (
           <fieldset class="flow-step" disabled={!editable} key={l.id}>
             <legend>Step {i + 1}</legend>
@@ -200,20 +266,14 @@ function Workflow({ data, mutate, close, editable, notify }) {
                 />
               </Field>
               <Field label="Status">
-                <select
-                  value={l.stage}
-                  onChange={(e) => change(i, "stage", e.target.value)}
-                >
+                <select value={l.stage} onChange={(e) => change(i, "stage", e.target.value)}>
                   {["Backlog", "In progress", "In review"].map((v) => (
                     <option>{v}</option>
                   ))}
                 </select>
               </Field>
               <Field label="Color">
-                <select
-                  value={l.color}
-                  onChange={(e) => change(i, "color", e.target.value)}
-                >
+                <select value={l.color} onChange={(e) => change(i, "color", e.target.value)}>
                   {boardColors.map((v) => (
                     <option>{v}</option>
                   ))}
@@ -276,147 +336,165 @@ function Workflow({ data, mutate, close, editable, notify }) {
   );
 }
 export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
-  const [pref, save] = useBoardPref(user.workspaceId + "." + user.id),
-    [menu, M] = useState(""),
-    [workflow, W] = useState(false),
-    [filter, F] = useState({}),
-    [drag, D] = useState(""),
-    [busy, B] = useState(false);
-  const tools = useRef();
+  const [pref, save] = useBoardPref(user.workspaceId + "." + user.id);
+  const [menu, setMenu] = useState(null),
+    [dialog, setDialog] = useState("");
+  const [filter, setFilter] = useState({}),
+    [drag, setDrag] = useState(null);
+  const [busy, setBusy] = useState(false),
+    [collapsed, collapse] = useState([]);
+  const board = useRef(),
+    filterButton = useRef(),
+    search = useRef();
   useEffect(() => {
-    if (!menu) return;
-    const close = (e) => {
-        if (!tools.current?.contains(e.target)) M("");
-      },
-      esc = (e) => {
-        if (e.key === "Escape") M("");
-      };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", esc);
-    };
+    if (menu?.name === "filter") search.current?.focus({ preventScroll: true });
   }, [menu]);
-  const items = data.issues
-    .filter(
-      (i) =>
-        (pref.done || i.stage !== "Done") &&
-        (!filter.q ||
-          (i.id + " " + i.title)
-            .toLowerCase()
-            .includes(filter.q.toLowerCase())) &&
-        (!filter.priority || i.priority === filter.priority) &&
-        (!filter.label || i.label === filter.label) &&
-        (!filter.assignee || i.assignee === filter.assignee),
-    )
-    .sort((a, b) =>
-      pref.sort === "priority"
-        ? priorities.indexOf(a.priority) - priorities.indexOf(b.priority)
-        : pref.sort === "title"
-          ? a.title.localeCompare(b.title)
-          : (b.created || 0) - (a.created || 0),
-    );
-  const groups = data.lanes.map((l) => ({
-    ...l,
-    items: items.filter((i) => laneFor(i, data.lanes).id === l.id),
-  }));
+  const { group, groups, options } = issueGroups(data, pref, filter);
+  const list = pref.mode === "list";
+  const total = groups.reduce((n, l) => n + l.items.length, 0);
   const review = data.issues.filter(
     (i) => i.stage !== "Done" && !laneFor(i, data.lanes).staff,
   ).length;
   const chief =
-    data.channels.find((c) => c.id === "engineering") ||
-    data.channels.find((c) => c.chief);
+    data.channels.find((c) => c.id === "engineering") || data.channels.find((c) => c.chief);
   async function briefing() {
     if (!chief) return;
-    if (!editable) {
-      go("channel", chief.id);
-      return;
-    }
-    B(true);
+    if (!editable) return go("channel", chief.id);
+    setBusy(true);
     try {
-      const r = await mutate("message.post", {
-        channel: chief.id,
-        body: "/brief",
-      });
+      const r = await mutate("message.post", { channel: chief.id, body: "/brief" });
       go("channel", chief.id, r.id);
-    } catch (e) {
-      notify(e.message);
+    } catch (err) {
+      notify(err.message);
     } finally {
-      B(false);
+      setBusy(false);
     }
   }
-  async function drop(e, l) {
-    e.preventDefault();
-    D("");
-    const id = e.dataTransfer.getData("application/x-relaydeck-issue"),
-      i = data.issues.find((i) => i.id === id);
-    if (
-      !editable ||
-      !i ||
-      (laneFor(i, data.lanes).id === l.id && i.stage !== "Done")
-    )
-      return;
+
+  async function change(id, patch) {
     try {
-      await mutate("issue.update", { id, lane: l.id });
-      notify(id + " moved to " + l.name + ".");
+      await mutate("issue.update", { id, ...patch });
     } catch (err) {
       notify(err.message);
     }
   }
-  const n = Object.values(filter).filter(Boolean).length;
+  function drop(e, lane) {
+    e.preventDefault();
+    setDrag(null);
+    const id = e.dataTransfer.getData("application/x-relaydeck-issue");
+    if (
+      !editable ||
+      !data.issues.some((i) => i.id === id) ||
+      lane.items.some((i) => i.id === id)
+    )
+      return;
+    change(id, fieldPatch(group, lane.id));
+  }
+  function toggle(name, anchor) {
+    setMenu(menu?.name === name ? null : { name, anchor });
+  }
+  function updateFilter(key, value) {
+    const next = { ...filter, [key]: value };
+    if (value == null || (key === "q" && !value)) delete next[key];
+    setFilter(next);
+    collapse([]);
+  }
+  useEffect(() => {
+    function keys(e) {
+      if (isTyping(e) || document.querySelector(".overlay, .floating-menu, .mobile-open"))
+        return;
+      const key = e.key.toLowerCase();
+      if (key === "?") {
+        setDialog("shortcuts");
+        return;
+      }
+      if (key === "c" && editable) {
+        e.preventDefault();
+        open("newIssue");
+        return;
+      }
+      if (key === "f" || key === "/") {
+        e.preventDefault();
+        filterButton.current.click();
+        return;
+      }
+      const root = board.current;
+      const current =
+        document.activeElement?.closest("[data-issue]") ||
+        root.querySelector("[data-issue]:hover");
+      const cards = [...root.querySelectorAll("[data-issue]")];
+      if (!cards.length) return;
+      let target = current || cards[0];
+      if (["j", "k", "arrowup", "arrowdown"].includes(key)) {
+        const step = ["j", "arrowdown"].includes(key) ? 1 : -1;
+        if (current) target = cards[cards.indexOf(current) + step] || current;
+        else if (step === -1) target = cards.at(-1);
+      } else if (!list && ["arrowleft", "arrowright"].includes(key)) {
+        const lanes = [...root.querySelectorAll(".work-lane")].filter((l) =>
+          l.querySelector("[data-issue]"),
+        );
+        const from = target.closest(".work-lane");
+        const position = [...from.querySelectorAll("[data-issue]")].indexOf(target);
+        const lane = lanes[lanes.indexOf(from) + (key === "arrowleft" ? -1 : 1)];
+        const rows = lane?.querySelectorAll("[data-issue]");
+        if (rows) target = rows[Math.min(position, rows.length - 1)];
+      } else if (key === "escape") {
+        current?.querySelector(":focus")?.blur();
+        return;
+      } else if (editable && fieldShortcut(e, target)) return;
+      else if (editable && current && key === "i") {
+        change(current.dataset.issue, { assignee: user.name });
+        return;
+      } else return;
+      e.preventDefault();
+      target.querySelector(".issue-open").focus();
+    }
+    document.addEventListener("keydown", keys);
+    return () => document.removeEventListener("keydown", keys);
+  }, [editable, user.name, list]);
+
   return (
-    <div class="issue-board">
-      <div class="page-heading board-title">
-        <div>
-          <div class="page-context">
-            <span />
-            {(data.workspace || "Workspace").toUpperCase()}
-          </div>
-          <h1>Issue board</h1>
-        </div>
+    <div class="issue-board" ref={board}>
+      <div class="issues-heading">
+        <h1>Issues</h1>
+        <span class="board-total">{total}</span>
+        <button
+          class="review-link"
+          disabled={busy || !chief}
+          onClick={briefing}
+          aria-label="Open briefing"
+          title={"Open briefing from " + (chief?.chief?.name || "Chief of Staff")}
+        >
+          <ChiefMark />
+          {busy ? "Opening…" : review + " ready for review"}
+        </button>
         <div class="page-actions">
-          <Button icon="nodes" onClick={() => W(true)}>
+          <button
+            type="button"
+            class="iconbtn"
+            onClick={() => setDialog("shortcuts")}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+          >
+            <I n="keyboard" size={17} />
+          </button>
+          <Button icon="nodes" onClick={() => setDialog("workflow")}>
             Workflow
           </Button>
           {editable && (
-            <Button primary icon="plus" onClick={() => open("newIssue")}>
+            <Button
+              primary
+              icon="plus"
+              title="New issue (C)"
+              aria-keyshortcuts="c"
+              onClick={() => open("newIssue")}
+            >
               New issue
             </Button>
           )}
         </div>
       </div>
-      <section class="chief-banner" aria-label="Channel briefing">
-        <div class="brief-copy">
-          <span>
-            <I n="terminal" size={15} />
-            {chief?.chief?.name || "Chief of Staff"}
-          </span>
-          <h2>
-            {review
-              ? review +
-                (review === 1 ? " issue" : " issues") +
-                " ready for review."
-              : "Your review queue is clear."}
-          </h2>
-          <button
-            class="brief-btn"
-            onClick={briefing}
-            disabled={busy || !chief}
-          >
-            <I n="chat" size={14} />
-            {busy ? "Opening…" : "Open briefing"}
-            <I n="right" size={13} />
-          </button>
-        </div>
-        <div class="brief-art" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <ChiefMark large />
-        </div>
-      </section>
-      <div class="board-tools" ref={tools}>
+      <div class="board-tools">
         <div class="view-modes" role="group" aria-label="Board layout">
           {[
             ["board", "columns", "Board"],
@@ -431,89 +509,100 @@ export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
             </button>
           ))}
         </div>
-        <small class="board-total">
-          {items.length} {items.length === 1 ? "issue" : "issues"}
-        </small>
         <div class="board-options">
           <button
             class="tool-btn"
-            aria-expanded={menu === "filter"}
-            onClick={() => M(menu === "filter" ? "" : "filter")}
+            ref={filterButton}
+            title="Filter issues (F)"
+            aria-keyshortcuts="f"
+            aria-expanded={menu?.name === "filter"}
+            onClick={(e) => toggle("filter", e.currentTarget)}
           >
-            <I n="filter" size={14} />
-            Filter{n > 0 ? " · " + n : ""}
+            <I n="list" size={15} />
+            Filter{Object.keys(filter).length ? " · " + Object.keys(filter).length : ""}
           </button>
           <button
             class="tool-btn"
-            aria-expanded={menu === "display"}
-            onClick={() => M(menu === "display" ? "" : "display")}
+            aria-expanded={menu?.name === "display"}
+            onClick={(e) => toggle("display", e.currentTarget)}
           >
             <I n="settings" size={14} />
             Display
           </button>
           {menu && (
-            <div
-              class="board-pop"
+            <Popover
+              className="board-pop"
               role="group"
-              aria-label={
-                menu === "filter" ? "Issue filters" : "Display options"
-              }
+              alignRight
+              anchor={menu.anchor}
+              close={() => setMenu(null)}
+              aria-label={menu.name === "filter" ? "Issue filters" : "Display options"}
             >
-              {menu === "filter" ? (
+              {menu.name === "filter" ? (
                 <>
                   <Field label="Search">
                     <input
-                      autoFocus
+                      ref={search}
                       value={filter.q || ""}
-                      placeholder="Issue title or ID"
-                      onInput={(e) => F({ ...filter, q: e.target.value })}
+                      placeholder="Search issues…"
+                      onInput={(e) => updateFilter("q", e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.isComposing) {
+                          e.preventDefault();
+                          setMenu(null);
+                          board.current.querySelector(".issue-open")?.focus();
+                        }
+                      }}
                     />
                   </Field>
-                  {[
-                    ["Priority", "priority", priorities],
-                    ["Label", "label", boardLabels],
-                    [
-                      "Assignee",
-                      "assignee",
-                      [
-                        ...new Set(
-                          data.issues.map((i) => i.assignee).filter(Boolean),
-                        ),
-                      ],
-                    ],
-                  ].map(([name, key, values]) => (
-                    <Field label={name}>
+                  {fieldNames.map((key) => (
+                    <Field label={fieldLabels[key]}>
                       <select
-                        value={filter[key] || ""}
+                        value={filter[key] ?? "__all"}
                         onChange={(e) =>
-                          F({ ...filter, [key]: e.target.value })
+                          updateFilter(key, e.target.value === "__all" ? null : e.target.value)
                         }
                       >
-                        <option value="">All</option>
-                        {values.map((v) => (
-                          <option>{v}</option>
+                        <option value="__all">All</option>
+                        {options[key].map((v) => (
+                          <option value={v.id}>{v.name}</option>
                         ))}
                       </select>
                     </Field>
                   ))}
-                  <button class="btn" onClick={() => F({})}>
+                  <button class="btn" onClick={() => setFilter({})}>
                     Clear filters
                   </button>
                 </>
               ) : (
                 <>
+                  <Field label="Grouping">
+                    <select
+                      value={group}
+                      onChange={(e) => {
+                        save({ group: e.target.value });
+                        collapse([]);
+                      }}
+                    >
+                      {fieldNames.map((key) => (
+                        <option value={key}>{fieldLabels[key]}</option>
+                      ))}
+                    </select>
+                  </Field>
                   <Field label="Sort issues">
                     <select
                       value={pref.sort || "newest"}
                       onChange={(e) => save({ sort: e.target.value })}
                     >
                       <option value="newest">Newest first</option>
+                      <option value="updated">Last updated</option>
                       <option value="priority">Priority</option>
                       <option value="title">Title</option>
                     </select>
                   </Field>
                   {[
                     ["done", "Completed issues", false],
+                    ["empty", "Empty groups", true],
                     ["details", "Linked work", true],
                     ["owner", "Assignees", true],
                   ].map(([key, label, def]) => (
@@ -528,109 +617,126 @@ export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
                   ))}
                 </>
               )}
-            </div>
+            </Popover>
           )}
         </div>
       </div>
-      {pref.mode === "list" ? (
-        <div class="board-list">
-          {items.map((i) => (
-            <button onClick={() => open("issue", i.id)}>
-              <span class="mono">{i.id}</span>
-              <strong>{i.title}</strong>
-              <span class={"lane-ink " + laneFor(i, data.lanes).color}>
-                {i.stage === "Done" ? "Done" : laneFor(i, data.lanes).name}
-              </span>
-              <Priority value={i.priority} />
+      {!!Object.keys(filter).length && (
+        <div class="filter-chips">
+          {Object.entries(filter).map(([key, value]) => (
+            <button onClick={() => updateFilter(key, null)}>
+              {fieldLabels[key] || "Search"}{" "}
+              <strong>{options[key]?.find((v) => v.id === value)?.name ?? value}</strong>
+              <I n="x" size={12} />
             </button>
           ))}
-          {!items.length && <p>No matching issues.</p>}
-        </div>
-      ) : (
-        <div class="work-lanes">
-          {groups.map((l) => (
-            <section
-              key={l.id}
-              aria-label={l.name + " lane"}
-              class={
-                "work-lane lane-" +
-                l.color +
-                (drag === l.id ? " drop-target" : "")
-              }
-              onDragOver={(e) => {
-                if (
-                  editable &&
-                  e.dataTransfer.types.includes("application/x-relaydeck-issue")
-                ) {
-                  e.preventDefault();
-                  D(l.id);
-                }
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget)) D("");
-              }}
-              onDrop={(e) => drop(e, l)}
-              onDragEnd={() => D("")}
-            >
-              <header>
-                <span class={"lane-dot " + l.color}>
-                  <I n={laneIcon[l.id] || "circle"} size={15} />
-                </span>
-                <h2>{l.name}</h2>
-                <span class="lane-count">{l.items.length}</span>
-                {editable && (
-                  <button
-                    class="iconbtn"
-                    aria-label={"New issue in " + l.name}
-                    onClick={() => open("newIssue", null, { lane: l.id })}
-                  >
-                    <I n="plus" size={15} />
-                  </button>
-                )}
-              </header>
-              <div class="lane-owner">
-                <I n={l.staff ? "bot" : "user"} size={12} />
-                {l.staff || "Human review"}
-              </div>
-              <div class="lane-cards">
-                {l.items.map((i) => (
-                  <IssueCard
-                    key={i.id}
-                    {...{
-                      issue: i,
-                      data,
-                      open,
-                      editable,
-                      details: pref.details !== false,
-                      owner: pref.owner !== false,
-                    }}
-                  />
-                ))}
-              </div>
-              {editable && (
-                <button
-                  class="lane-add"
-                  onClick={() => open("newIssue", null, { lane: l.id })}
-                >
-                  <I n="plus" size={14} />
-                  Add issue
-                </button>
-              )}
-            </section>
-          ))}
+          <button onClick={() => setFilter({})}>Clear filters</button>
         </div>
       )}
-      {workflow && (
+      {!total && (
+        <div class="board-empty">
+          {Object.keys(filter).length ? "No matching issues." : "No issues in this view."}
+        </div>
+      )}
+      <div class={list ? "board-list" : "work-lanes"}>
+        {groups
+          .filter((l) => pref.empty !== false || l.items.length)
+          .map((l) => {
+            const folded = collapsed.includes(l.id);
+            const create = editable && !(group === "lane" && l.id === doneLane.id);
+            return (
+              <section
+                key={group + l.id}
+                aria-label={l.name + " lane"}
+                class={
+                  (list ? "issue-group" : "work-lane") + (drag === l.id ? " drop-target" : "")
+                }
+                onDragOver={(e) => {
+                  if (
+                    editable &&
+                    e.dataTransfer.types.includes("application/x-relaydeck-issue")
+                  ) {
+                    e.preventDefault();
+                    setDrag(l.id);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) setDrag(null);
+                }}
+                onDrop={(e) => drop(e, l)}
+                onDragEnd={() => setDrag(null)}
+              >
+                <header>
+                  <button
+                    class="group-toggle"
+                    aria-expanded={!folded}
+                    onClick={() =>
+                      collapse(
+                        folded ? collapsed.filter((id) => id !== l.id) : [...collapsed, l.id],
+                      )
+                    }
+                  >
+                    {group === "lane" ? (
+                      <StatusIcon lane={l} />
+                    ) : (
+                      <I
+                        n={group === "assignee" ? "user" : group === "label" ? "tag" : "list"}
+                        size={14}
+                      />
+                    )}
+                    <h2>{l.name}</h2>
+                    <span class="lane-count">{l.items.length}</span>
+                    <I n={folded ? "next" : "down"} size={12} />
+                  </button>
+                  {create && (
+                    <button
+                      class="iconbtn"
+                      aria-label={"New issue in " + l.name}
+                      onClick={() => open("newIssue", null, { [group]: l.id })}
+                    >
+                      <I n="plus" size={16} />
+                    </button>
+                  )}
+                </header>
+                {!folded && (
+                  <>
+                    {group === "lane" && !list && l.id !== doneLane.id && (
+                      <div class="lane-owner">
+                        <I n={l.staff ? "bot" : "user"} size={12} />
+                        {l.staff || "Human review"}
+                      </div>
+                    )}
+                    <div class="lane-cards">
+                      {l.items.map((issue) => (
+                        <IssueCard
+                          key={issue.id}
+                          {...{ issue, data, open, pref, list }}
+                          change={editable && ((patch) => change(issue.id, patch))}
+                        />
+                      ))}
+                    </div>
+                    {create && !list && (
+                      <button
+                        class="lane-add"
+                        onClick={() => open("newIssue", null, { [group]: l.id })}
+                      >
+                        <I n="plus" size={14} /> Add issue
+                      </button>
+                    )}
+                  </>
+                )}
+              </section>
+            );
+          })}
+      </div>
+      {dialog === "workflow" && (
         <Workflow
-          {...{
-            data,
-            mutate,
-            notify,
-            editable: user.demo || ["admin", "owner"].includes(user.role),
-            close: () => W(false),
-          }}
+          {...{ data, mutate, notify }}
+          editable={user.demo || ["admin", "owner"].includes(user.role)}
+          close={() => setDialog("")}
         />
       )}
+      {dialog === "shortcuts" && <BoardShortcuts close={() => setDialog("")} />}
     </div>
   );
 }

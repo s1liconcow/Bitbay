@@ -1,0 +1,298 @@
+// Exercise real local writes against a throwaway demo workspace, never a linked service.
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+let server, browser, directory, url;
+before(async () => {
+  directory = await mkdtemp(join(tmpdir(), "bitbay-ui-"));
+  server = spawn(process.execPath, ["scripts/dev.mjs"], {
+    env: { ...process.env, BITBAY_DATA: directory, HOST: "127.0.0.1", PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const [line] = await once(server.stdout, "data");
+  url = line.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0] + "/app#";
+  browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
+  });
+});
+after(async () => {
+  await browser?.close();
+  if (server && server.exitCode == null) {
+    server.kill();
+    await once(server, "exit");
+  }
+  if (directory) await rm(directory, { recursive: true, force: true });
+});
+
+async function workspace(t, route, width = 1280) {
+  const page = await browser.newPage({ viewport: { width, height: 800 } });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.goto(url + route);
+  await page.locator(".shell").waitFor();
+  return page;
+}
+
+test("Slack-style completion, commands, edits and reactions", async (t) => {
+  const page = await workspace(t, "channel/engineering");
+  const input = page.getByLabel("Message #engineering", { exact: true });
+  const options = page.getByRole("option");
+  await input.pressSequentially(":");
+  await options.first().waitFor();
+  await input.press("ArrowDown");
+  const second = await options.nth(1).locator(".emoji-glyph").textContent();
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), second + " ");
+  await input.fill("Team  today");
+  await input.evaluate((el) => el.setSelectionRange(5, 5));
+  await input.pressSequentially(":rocke");
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "Team 🚀 today");
+  for (const value of [
+    "https:",
+    "12:30",
+    "hello:",
+    "@missing ",
+    "literal ` :smile:",
+    "a@b.com",
+  ]) {
+    await input.fill(value);
+    assert.equal(await page.getByRole("listbox").count(), 0);
+  }
+  await input.fill(":sm");
+  await input.press("Escape");
+  assert.equal(await input.inputValue(), ":sm");
+  assert.equal(await page.getByRole("listbox").count(), 0);
+  await input.fill(":lgtm");
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), ":lgtm: ");
+  await input.fill("@chief");
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "@chief ");
+  await input.fill("/iss");
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "/issue ");
+  await input.fill("#rel");
+  await input.press("Tab");
+  assert.equal(await input.inputValue(), "#releases ");
+  await input.pressSequentially(":smile:");
+  assert.equal(await input.inputValue(), "#releases 😄");
+  await input.press("Shift+Enter");
+  await input.pressSequentially("ENG-142 ");
+  await page.getByLabel("Insert emoji").click();
+  await page.getByLabel("Search emoji").fill("tada");
+  await page.getByLabel("Search emoji").press("Enter");
+  assert.equal(await input.inputValue(), "#releases 😄\nENG-142 🎉 ");
+  await input.press("Enter");
+  const post = page.locator(".sl-post").filter({ hasText: "ENG-142 🎉" });
+  await post.waitFor();
+  assert.equal(await post.getByText("ENG-142").getAttribute("href"), "#issues/ENG-142");
+  assert.equal(await post.getByText("#releases").getAttribute("href"), "#channel/releases");
+  await input.press("ArrowUp");
+  const edit = page.getByRole("textbox", { name: "Edit message" });
+  await edit.fill("Updated :wave");
+  await edit.press("Tab");
+  await edit.press("Enter");
+  const edited = page.locator(".sl-post").filter({ hasText: "Updated 👋" });
+  await edited.hover();
+  await edited.getByLabel("Add reaction").click();
+  await page.getByLabel("Search emoji").fill("coffee");
+  await page.getByRole("button", { name: ":coffee:", exact: true }).click();
+  await edited.getByRole("button", { name: ":coffee: 1" }).click();
+  await edited.getByRole("button", { name: ":coffee: 1" }).waitFor({ state: "hidden" });
+});
+
+test("mobile thread Escape dismisses only suggestions and drafts survive", async (t) => {
+  const page = await workspace(t, "channel/engineering/m-1", 375);
+  const reply = page.getByLabel("Reply to thread");
+  await reply.fill("Reply :smi");
+  const popup = page.locator(".composer-suggestions");
+  const box = await popup.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 375 && box.y >= 0);
+  await reply.press("Escape");
+  await popup.waitFor({ state: "hidden" });
+  assert.equal(await reply.inputValue(), "Reply :smi");
+  await page.reload();
+  assert.equal(await reply.inputValue(), "Reply :smi");
+  await reply.pressSequentially("le");
+  await page.getByRole("option").filter({ hasText: ":smile:" }).click();
+  assert.equal(await reply.inputValue(), "Reply 😄 ");
+  await reply.press("Enter");
+  await page.locator(".sl-thread .sl-message-text").filter({ hasText: "Reply 😄" }).waitFor();
+});
+
+test("create, edit, and change issue properties from the keyboard", async (t) => {
+  const page = await workspace(t, "issues");
+  const press = (key) => page.keyboard.press(key);
+  const dialog = page.getByRole("dialog");
+  await press("c");
+  const title = dialog.getByLabel("Title", { exact: true });
+  await title.fill("Check field shortcuts");
+  const desc = dialog.getByLabel("Description", { exact: true });
+  await desc.fill("Shortcuts stay local while typing");
+  await dialog.getByLabel(/^Priority ·/).click();
+  await page.getByRole("combobox").press("1");
+  await dialog.getByLabel("Priority · Urgent").waitFor();
+  await dialog.getByLabel(/^Assignee ·/).click();
+  await dialog.getByRole("combobox").fill("Maya");
+  await press("Enter");
+  await dialog.getByLabel("Assignee · Maya Chen").waitFor();
+  await desc.press("Control+Enter");
+  await dialog.getByLabel("Edit title").click();
+  assert.ok(await title.evaluate((el) => el === document.activeElement));
+  await title.fill("Discard this");
+  await title.press("Escape");
+  await dialog.getByText("Check field shortcuts", { exact: true }).waitFor();
+  await dialog.getByLabel("Edit title").click();
+  await title.fill("Edited title");
+  await title.press("Enter");
+  await dialog.getByText("Edited title", { exact: true }).waitFor();
+  await dialog.getByLabel("Edit description").click();
+  await desc.fill("Edited description");
+  await desc.press("Control+Enter");
+  await dialog.getByText("Edited description", { exact: true }).waitFor();
+  await press("s");
+  await dialog.getByRole("option", { name: "Design", exact: true }).click();
+  await dialog.getByLabel("Status · Design").waitFor();
+  await press("Escape");
+  const card = page.locator("[data-issue]").filter({ hasText: "Edited title" });
+  await card.getByLabel("Priority · Urgent").waitFor();
+  await card.locator(".issue-open").focus();
+  await press("l");
+  await page.getByRole("option", { name: "Bug" }).click();
+  await card.getByLabel("Label · Bug").waitFor();
+  await press("p");
+  await page.getByRole("combobox").press("3");
+  await card.getByLabel("Priority · Medium").waitFor();
+  await card.locator(".issue-open").click();
+  await dialog.getByText("Edited description", { exact: true }).waitFor();
+  await press("Escape");
+  await card.getByLabel("Status · Design").click();
+  await page.getByRole("option", { name: "Done" }).click();
+  await card.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Display" }).click();
+  await page.getByLabel("Completed issues").check();
+  await press("Escape");
+  await page.getByLabel("Done lane").getByText("Edited title").waitFor();
+  await page.reload();
+  await card.getByLabel("Status · Done").waitFor();
+  await card.getByLabel("Assignee · Maya Chen").waitFor();
+});
+
+test("board and list keyboard navigation, grouping, filters, drag, command palette", async (t) => {
+  const page = await workspace(t, "issues");
+  const press = (key) => page.keyboard.press(key);
+  const card = page.locator('[data-issue="ENG-142"]');
+  const priority = card.getByLabel("Priority · Urgent");
+  await priority.click();
+  await page.getByRole("combobox").press("Escape");
+  await page.getByRole("option").first().waitFor({ state: "hidden" });
+  await card.locator(".issue-open").focus();
+  await press("ArrowRight");
+  assert.equal(
+    await page.evaluate(() => document.activeElement.closest("[data-issue]").dataset.issue),
+    "ENG-141",
+  );
+  await press("j");
+  assert.equal(
+    await page.evaluate(() => document.activeElement.closest("[data-issue]").dataset.issue),
+    "ENG-135",
+  );
+  await press("k");
+  await press("Enter");
+  await page.getByRole("dialog", { name: "Issue details" }).waitFor();
+  await press("Escape");
+  await page.getByRole("button", { name: "Display" }).click();
+  await page.getByLabel("Grouping").selectOption("priority");
+  await press("Escape");
+  await card.locator(".issue-open").dragTo(page.getByLabel("Low lane").locator("header"));
+  await card.getByLabel("Priority · Low").waitFor();
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await page.getByLabel("Low lane").locator('[data-issue="ENG-142"]').waitFor();
+  await press("f");
+  await page.getByPlaceholder("Search issues…").waitFor();
+  await page.keyboard.type("ENG-142");
+  await press("Enter");
+  assert.equal(await page.locator(".issue-row").count(), 1);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.reload();
+  await page.locator(".issue-row").first().waitFor();
+  await press("Control+k");
+  await page.getByLabel("Search workspace").fill("ENG-14");
+  await press("ArrowDown");
+  await press("Enter");
+  await page
+    .getByRole("dialog", { name: "Issue details" })
+    .getByText("ENG-141", { exact: true })
+    .waitFor();
+});
+
+test("read-only mobile board exposes navigation without edit commands", async (t) => {
+  const page = await workspace(t, "issues", 375);
+  await page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.user.role = "viewer";
+    json.user.demo = false;
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await page.locator(".issue-open").first().waitFor();
+  await page.keyboard.press("c");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await page.locator("button[data-property]").count(), 0);
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  assert.ok(
+    await page.evaluate(() => document.querySelector("main").scrollWidth <= innerWidth),
+  );
+  await page.locator(".issue-open").first().click();
+  assert.equal(await page.getByLabel("Edit title").count(), 0);
+  assert.equal(await page.locator("button[data-property]").count(), 0);
+});
+
+test("channel search, saved messages, DM completion, and formatting", async (t) => {
+  const page = await workspace(t, "channel/engineering");
+  const article = page.locator(".sl-post").filter({ hasText: "reconnect fix" });
+  await article.hover();
+  await article.getByLabel("Save for later").click();
+  await article.getByLabel("Remove from saved").waitFor();
+  await page.getByRole("button", { name: "Search this conversation" }).click();
+  const search = page.getByLabel("Search workspace");
+  assert.equal(await search.inputValue(), "in:#engineering ");
+  await search.fill("in:#engineering from:maya is:saved");
+  assert.equal(await page.getByRole("option").count(), 1);
+  await search.press("Enter");
+  await page.locator(".sl-thread").waitFor();
+  await page.getByRole("button", { name: "Later", exact: false }).first().click();
+  await page
+    .getByRole("dialog")
+    .getByText(/reconnect fix/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("New direct message").click();
+  await page.getByRole("dialog").getByText("Maya Chen", { exact: true }).click();
+  const dm = page.getByRole("textbox", { name: /Message Maya/ });
+  await dm.fill("Hello");
+  await dm.selectText();
+  await dm.press("Control+b");
+  assert.equal(await dm.inputValue(), "*Hello*");
+  await dm.fill("Hello :+1");
+  await dm.press("Tab");
+  assert.equal(await dm.inputValue(), "Hello 👍 ");
+  await dm.fill("/issue");
+  assert.equal(await page.getByRole("listbox").count(), 0);
+  await dm.fill("A draft");
+  await page.reload();
+  assert.equal(await dm.inputValue(), "A draft");
+});
