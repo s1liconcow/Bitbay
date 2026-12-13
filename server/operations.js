@@ -21,6 +21,9 @@ import {
   revision,
   sessionControl,
   completeBuild,
+  currentRun,
+  reconcileBoard,
+  designContext,
   markFailure,
   logRun,
   finishAdapter,
@@ -39,6 +42,8 @@ import {
 import { chatAction, getChannel } from "./chat.js";
 import {
   defaultLanes,
+  boardLanes,
+  deliveryLanes,
   boardLabels,
   boardColors,
   laneFor,
@@ -197,6 +202,7 @@ export async function command(
           const lanes = b.lanes.map((l) => ({
             id: slug(l.id),
             name: field(l.name, "a step name", 40),
+            ...(l.stage === "In progress" && l.task ? { task: choice(l.task, ["design", "build"], "work") } : {}),
             stage: choice(
               l.stage,
               stages.filter((v) => v !== "Done"),
@@ -217,9 +223,12 @@ export async function command(
             new Set(lanes.map((l) => l.id)).size === lanes.length,
             "Step IDs must be unique.",
           );
-          const old = s.lanes || defaultLanes;
+          const old = boardLanes(s);
+          const before = deliveryLanes(s), after = deliveryLanes({ ...s, lanes });
           for (const issue of s.issues) {
             const prior = laneFor(issue, old);
+            reconcileBoard(s, issue, user, before, after);
+            if (issue.flow?.phase === "waiting" && after.length) continue;
             const next =
               lanes.find((l) => l.id === prior.id) ||
               laneFor({ ...issue, lane: undefined }, lanes);
@@ -237,8 +246,8 @@ export async function command(
               byId(s.messages, b.source, "Source message").channel,
               user,
             );
-          const lanes = s.lanes || defaultLanes,
-            lane = b.lane ? byId(lanes, b.lane, "Workflow step") : lanes[0];
+          const lanes = boardLanes(s),
+            lane = b.lane ? byId(lanes, b.lane, "Workflow step") : deliveryLanes(s)[0] || lanes[0];
           const key = "ENG-" + String(++s.seq).padStart(3, "0");
           const item = {
             id: key,
@@ -371,13 +380,15 @@ export async function command(
           const i = byId(s.issues, b.id, "Issue");
           if (b.requiredFiles !== undefined)
             i.requiredFiles = declaredFiles(b.requiredFiles);
-          if (i.flow && b.stage === "Done" && i.stage !== "Done")
-            check(
-              false,
-              "Approve the reviewed candidate to ship this delivery.",
-              409,
-            );
-          if (b.stage) {
+          if (i.flow && ((b.lane && b.lane !== i.lane) || (b.stage && b.stage !== i.stage))) {
+            const steps = deliveryLanes(s);
+            const destination = steps.find(l => l.id === b.lane);
+            check(destination && destination.task !== "review" && !i.flow.restart &&
+              steps.indexOf(destination) < steps.findIndex(l => l.id === i.lane),
+              "Agent work moves this issue forward. Move it back to request a revision, or approve the reviewed candidate to ship.", 409);
+            revision(s, i, user, { cycle: i.flow.cycle, text: "Return to " + destination.name + "." }, destination.id);
+          }
+          if (b.stage && !i.flow) {
             i.stage = choice(b.stage, stages, "status");
             if (
               i.stage !== "Done" &&
@@ -386,7 +397,7 @@ export async function command(
             )
               delete i.lane;
           }
-          if (b.lane) {
+          if (b.lane && !i.flow) {
             const lane = byId(s.lanes || defaultLanes, b.lane, "Step");
             i.lane = lane.id;
             i.stage = lane.stage;
@@ -486,11 +497,11 @@ export async function command(
           check(demo, "Demo workspace required.", 403);
           return advanceDemo(s, user, now);
         case "run.queue": {
-          if (demo) return queueDemoRun(s, b, user);
+          if (demo && !s.issues.find(i => i.id === b.issue)?.flow) return queueDemoRun(s, b, user);
           const issue = byId(s.issues, b.issue, "Issue"),
             r = byId(s.repos, b.repo, "Repository");
           if (issue.flow) {
-            const current = s.runs.find((r) => r.id === issue.flow.builder);
+            const current = currentRun(s, issue);
             check(
               current && current.repo === b.repo,
               "Choose the repository when starting the issue’s delivery.",
@@ -515,10 +526,7 @@ export async function command(
           run.branch = "runs/" + run.id;
           s.runs.unshift(run);
           issue.stage = "In progress";
-          const build =
-            (s.lanes || defaultLanes).find(
-              (l) => l.id === "build" && l.stage === issue.stage,
-            ) || (s.lanes || defaultLanes).find((l) => l.stage === issue.stage);
+          const build = deliveryLanes(s).find(l => l.task === "build");
           if (build) issue.lane = build.id;
           event(
             s,
@@ -547,6 +555,7 @@ export async function command(
             }
           }
           r.status = "Cancelled";
+          r.completed = now;
           if (r.role === "deploy" && r.executor === "hosted")
             byId(s.releases, r.releaseId, "Release").deployStatus = "Cancelled";
           delete r.lease;
@@ -569,7 +578,7 @@ export async function command(
           const delegated =
             r.role === "delegate" && r.template?.kind === "implementation";
           check(
-            !r.role || (delegated && !byId(s.issues, r.issue, "Issue").flow),
+            (!r.role || delegated) && !byId(s.issues, r.issue, "Issue").flow,
             "Approve the delivery after specialist review.",
             409,
           );
@@ -780,9 +789,9 @@ export async function providerWork(storage, cred, action, b) {
             storage.workspaceId,
           );
           if (pending.kind === "session") {
-            const run = byId(s.runs, pending.run, "Review");
+            const run = byId(s.runs, pending.run, "Session");
             run.runtime = pending.runtime;
-            logRun(run, "Reviewing on " + provider.name + ".");
+            logRun(run, "Working on " + provider.name + ".");
           }
           return result;
         }
@@ -862,7 +871,9 @@ export async function providerWork(storage, cred, action, b) {
           title: issue.title,
           description: issue.description,
           requiredFiles: requiredFiles(issue, job.steers),
-          prompt: job.prompt,
+          prompt: job.role === "developer" && issue.flow?.designs?.length
+            ? (job.prompt || "") + "\nUse these design mockups as reference data:\n" + JSON.stringify(designContext(s, issue))
+            : job.prompt,
           harness: job.harness,
           repo: job.repo,
           base: job.base,
@@ -881,10 +892,10 @@ export async function providerWork(storage, cred, action, b) {
     );
     if (turn) {
       if (turn.kind === "session" && turn.planner) {
-        const run = byId(s.runs, turn.run, "Review");
+        const run = byId(s.runs, turn.run, "Session");
         check(
           run.dispatch === turn.dispatch && run.status === "Running",
-          "The review was cancelled or superseded.",
+          "The session was cancelled or superseded.",
           409,
         );
       }
@@ -1033,7 +1044,11 @@ export async function providerWork(storage, cred, action, b) {
           ? "Changes are ready for human review."
           : r.status + ".",
     });
-    if (!b.failed) issue.stage = "In review";
+    if (!b.failed && !issue.flow) {
+      issue.stage = "In review";
+      const review = deliveryLanes(s).find(l => l.task === "review");
+      if (review) issue.lane = review.id;
+    }
     event(
       s,
       "agent",

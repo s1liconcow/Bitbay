@@ -472,7 +472,7 @@ export function providerCatalog(b, harness) {
 export function canClaimTemplate(p, t) {
   if (!t) return true;
   // Automatic builds have no pinned runtime and predate template support.
-  if (t.id === "developer" && t.autoRoute && t.harness !== "Hosted")
+  if (t.kind === "implementation" && t.autoRoute && t.harness !== "Hosted")
     return (
       p.protocol >= 2 &&
       p.harness === t.harness &&

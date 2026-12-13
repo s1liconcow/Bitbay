@@ -1718,12 +1718,10 @@ button.issue-property[aria-expanded="true"] {
   overflow: auto;
 }
 .channel-work header,
-.delivery-panel > header,
 .delivery-phase,
 .session-top,
 .release-link,
 .session-timeline > div,
-.session-links button,
 .evidence-card {
   display: flex;
   align-items: center;
@@ -1765,26 +1763,23 @@ button.issue-property[aria-expanded="true"] {
 .channel-work strong {
   font-size: 13px;
 }
-.delivery-panel {
+.board-handoff {
   border: 1px solid #34423b;
   background: linear-gradient(120deg, #17221d, #141b19 75%);
   padding: 14px;
   border-radius: 7px;
   margin: 12px 0;
 }
-.delivery-panel > header {
-  justify-content: space-between;
-}
-.delivery-panel h4,
+.issue-work-log h4,
 .impact-table h4 {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
 }
-.delivery-panel > header span {
+.delivery-phase .mono {
   font-size: 10px;
 }
 .delivery-phase {
-  margin: 12px 0 6px;
+  margin: 0 0 6px;
   gap: 7px;
 }
 .delivery-phase strong {
@@ -1813,12 +1808,15 @@ button.issue-property[aria-expanded="true"] {
   background: var(--amber);
 }
 .progress-steps {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin: 14px 0 11px;
 }
 .progress-steps span {
+  flex: 1 1 68px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1835,23 +1833,6 @@ button.issue-property[aria-expanded="true"] {
 }
 .progress-steps .current {
   font-weight: 650;
-}
-.session-links {
-  display: grid;
-  margin: 9px 0;
-}
-.session-links button {
-  padding: 7px 3px;
-  border-top: 1px solid #2a3730;
-  color: var(--text);
-  font-size: 12px;
-}
-.session-links button > svg:first-child {
-  color: var(--muted);
-}
-.session-links button > small {
-  margin-left: auto;
-  font: 10px var(--mono);
 }
 .delivery-panel .inline-actions {
   margin-top: 12px;
@@ -2313,3 +2294,48 @@ button.issue-property[aria-expanded="true"] {
 .oauth-connect { min-width: 0; }
 .oauth-connect .check-line { margin: 8px 0; }
 .oauth-connect .check-line + .btn { margin-top: 6px; }
+
+.issue-work-log { margin: 20px 0 10px; }
+.issue-work-log header, .work-byline, .work-commit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.issue-work-log header .btn, .work-byline time { margin-left: auto; }
+.issue-work-log ol { list-style: none; margin: 14px 0 0; padding: 0; }
+.work-entry { position: relative; display: grid; grid-template-columns: 30px minmax(0,1fr); gap: 11px; padding-bottom: 20px; }
+.work-entry:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 30px;
+  bottom: 0;
+  border-left: 1px solid var(--line);
+}
+.work-marker {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.work-content { min-width: 0; overflow-wrap: anywhere; }
+.work-byline { padding-top: 1px; gap: 4px 8px; font-size: 12px; }
+.work-agent, .work-commit code { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.work-agent { text-align: left; font-size: 13px; font-weight: 650; }
+.work-agent svg { color: var(--subtle); }
+.work-agent:hover, .work-commit button { color: var(--mint); }
+.work-outcome { font-size: 10px; font-weight: 550; background: var(--surface2); border-radius: 4px; padding: 3px 6px; }
+.work-byline time, .work-content small, .work-instructions, .work-commit { color: var(--muted); font-size: 11px; }
+.work-content p { white-space: pre-wrap; line-height: 1.55; margin: 7px 0 0; }
+.work-content .finding-list { margin: 6px 0; padding-left: 18px; }
+.work-content .work-status, .work-commit, .work-instructions, .work-content .evidence-grid { margin-top: 8px; }
+.work-content .work-status { display: flex; }
+.work-instructions summary { cursor: pointer; }
+.work-content .review-files { margin: 0; border: none; padding: 0; }
+.work-content .evidence-grid { grid-template-columns: minmax(0,1fr); }
+.work-content .artifact-row .evidence-card { min-width: 0; }

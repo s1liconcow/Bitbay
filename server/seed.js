@@ -334,6 +334,11 @@ export function demoState(now = Date.now()) {
   handoff(shortcuts, 190, "ENG-139 is in Design. The prototyper will reproduce the focus loss, then the design reviewer will check the fix.", [prototype]);
   report(prototype, 64, "Arrow keys and nested Escape work. Closing the last layer still sends focus to the page body.",
     { report: "keyboard-review.md", broadcast: true });
+  prototype.artifacts.push({
+    id: "demo-palette-mockup", name: "command-palette.html", kind: "mockup",
+    mime: "application/octet-stream", sample: true, at: prototype.completed,
+    size: new TextEncoder().encode(demoReports["command-palette.html"]).length,
+  });
   reply(palette, 20, alex, "@template-design I’ve updated the launcher. Can you try the nested menu again?");
   report(design, 11, "The nested menu is fixed. I’ll check both shortcut paths with a screen reader.");
   post("focus", 15, "design", alex,

@@ -7,7 +7,7 @@ import { h } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { I, Button, Modal } from "./ui.jsx";
 import { Field, Form, priorities } from "./pages.jsx";
-import { boardLabels, boardColors, laneFor } from "../public/workflow.js";
+import { boardLabels, boardColors, laneFor, boardLanes } from "../public/workflow.js";
 
 import {
   doneLane,
@@ -84,7 +84,7 @@ function useBoardPref(scope) {
 }
 function IssueCard({ issue, data, open, change, pref, list }) {
   const runs = data.runs.filter((r) => r.issue === issue.id);
-  const files = data.messages.find((m) => m.id === issue.source)?.files || [];
+  const files = [...(data.messages.find((m) => m.id === issue.source)?.files || []), ...runs.flatMap(r => r.artifacts || [])];
   const property = (field) => <Property {...{ issue, data, change, field }} compact />;
   const details = pref.details !== false && (runs.length > 0 || issue.flow);
   return (
@@ -223,8 +223,18 @@ function BoardShortcuts({ close }) {
   );
 }
 
+function LaneOwner({ data, lane }) {
+  const agents = (lane.templates || []).map(id => templateRoster(data).find(t => t.id === id)?.name).filter(Boolean);
+  const names = [...new Set([...agents, lane.staff].filter(Boolean))];
+  if (!lane.staff) names.push("Human review");
+  return <div class="lane-owner" title={names.join(" · ")}>
+    <I n={agents.length || lane.staff ? "bot" : "user"} size={12} />
+    {names.join(" · ")}
+  </div>;
+}
+
 function Workflow({ data, mutate, close, editable, notify }) {
-  const [lanes, set] = useState(() => data.lanes.map((l) => ({ ...l })));
+  const [lanes, set] = useState(() => boardLanes(data));
   function change(i, prop, v) {
     set(lanes.map((l, n) => (n === i ? { ...l, [prop]: v } : l)));
   }
@@ -245,7 +255,9 @@ function Workflow({ data, mutate, close, editable, notify }) {
           close();
         }}
       >
-        <p class="note">Set the order, status and owner of each step on the issue board.</p>
+        <p class="note">Agent delivery follows these steps in order, starting after intake. Design agents attach mockups. Builders work in sequence. Reviewers check the same commit independently.</p>
+        <p class="note">Security, product design and QA are required. Any of these agents left unassigned will review in the last review step.</p>
+        <p class="note">Unmodified starter agents can use hosted AI when their local harness is unlinked. Edited templates keep their runtime settings.</p>
         {lanes.map((l, i) => (
           <fieldset class="flow-step" disabled={!editable} key={l.id}>
             <legend>Step {i + 1}</legend>
@@ -265,11 +277,16 @@ function Workflow({ data, mutate, close, editable, notify }) {
                   onInput={(e) => change(i, "staff", e.target.value)}
                 />
               </Field>
-              <Field label="Status">
-                <select value={l.stage} onChange={(e) => change(i, "stage", e.target.value)}>
-                  {["Backlog", "In progress", "In review"].map((v) => (
-                    <option>{v}</option>
-                  ))}
+              <Field label="Work">
+                <select value={l.task} onChange={e => {
+                  const task = e.target.value;
+                  const stage = task === "intake" ? "Backlog" : task === "review" ? "In review" : "In progress";
+                  set(lanes.map((row, n) => n === i ? { ...row, task, stage } : row));
+                }}>
+                  <option value="intake">Backlog</option>
+                  <option value="design">Design mockups</option>
+                  <option value="build">Build candidate</option>
+                  <option value="review">Review candidate</option>
                 </select>
               </Field>
               <Field label="Color">
@@ -281,9 +298,9 @@ function Workflow({ data, mutate, close, editable, notify }) {
               </Field>
             </div>
             <div class="stage-templates">
-              <strong>Suggested agents</strong>
+              <strong>{l.stage === "Backlog" ? "Suggested agents" : "Assigned agents"}</strong>
               <TemplateChoices
-                templates={templateRoster(data)}
+                templates={templateRoster(data).filter(t => l.task !== "build" || t.kind === "implementation" || l.templates?.includes(t.id))}
                 ids={l.templates || []}
                 onChange={(ids) => change(i, "templates", ids)}
               />
@@ -321,6 +338,7 @@ function Workflow({ data, mutate, close, editable, notify }) {
                 {
                   id: "step-" + crypto.randomUUID().slice(0, 8),
                   name: "New step",
+                  task: "design",
                   stage: "In progress",
                   staff: "",
                   color: "blue",
@@ -353,7 +371,7 @@ export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
   const list = pref.mode === "list";
   const total = groups.reduce((n, l) => n + l.items.length, 0);
   const review = data.issues.filter(
-    (i) => i.stage !== "Done" && !laneFor(i, data.lanes).staff,
+    (i) => i.flow ? i.flow.phase === "approval" : i.stage !== "Done" && !laneFor(i, data.lanes).staff,
   ).length;
   const chief =
     data.channels.find((c) => c.id === "engineering") || data.channels.find((c) => c.chief);
@@ -701,10 +719,7 @@ export function IssueBoard({ data, user, open, go, mutate, notify, editable }) {
                 {!folded && (
                   <>
                     {group === "lane" && !list && l.id !== doneLane.id && (
-                      <div class="lane-owner">
-                        <I n={l.staff ? "bot" : "user"} size={12} />
-                        {l.staff || "Human review"}
-                      </div>
+                      <LaneOwner lane={l} data={data} />
                     )}
                     <div class="lane-cards">
                       {l.items.map((issue) => (

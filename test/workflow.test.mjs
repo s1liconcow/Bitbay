@@ -1051,6 +1051,7 @@ test("a channel chief executes a dependent issue and run plan once and records t
   const f = await fixture({
     AI: {
       async run(model, input) {
+        if (input.response_format?.json_schema.properties.mockups) return mockupResponse();
         const request = JSON.parse(input.messages[1].content);
         calls.push(request);
         return {
@@ -1095,9 +1096,9 @@ test("a channel chief executes a dependent issue and run plan once and records t
   assert.equal(calls[0].channel, "shipping");
   assert.equal(state.issues.length, 1);
   assert.equal(state.issues[0].source, root);
-  assert.equal(state.runs.length, 1);
+  assert.equal(state.runs.length, 3);
   assert.equal(state.runs[0].issue, state.issues[0].id);
-  const reply = state.messages.find((m) => m.parent === root);
+  const reply = state.messages.find((m) => m.parent === root && m.chief);
   assert.equal(reply.authorId, "chief:shipping");
   assert.deepEqual(
     reply.actions.map((a) => a.type),
@@ -1127,7 +1128,7 @@ function projectPlan(label) {
 }
 
 test("a linked chief can start delivery even if it suggests an unknown label", async (t) => {
-  const f = await fixture();
+  const f = await fixture({ AI: deliveryModel() });
   t.after(f.close);
   const harness = "Codex CLI";
   const p = await f.doCommand("provider.create", { name: "Planner", harness });
@@ -1158,7 +1159,7 @@ test("a linked chief can start delivery even if it suggests an unknown label", a
   assert.equal(s.issues[0].label, "");
   assert.equal(s.issues[0].source, root.id);
   assert.equal(s.issues[0].priority, "High");
-  assert.equal(s.runs.length, 1);
+  assert.equal(s.runs.length, 3);
   const developer = await claim();
   assert.equal(developer.id, s.issues[0].flow.builder);
   assert.equal(developer.template.id, "engineer");
@@ -1173,7 +1174,7 @@ test("a linked chief can start delivery even if it suggests an unknown label", a
 
 test("a hosted chief preserves a recognized label despite capitalization and whitespace", async (t) => {
   const f = await fixture({
-    AI: { async run() { return { response: projectPlan("  feATure ") }; } },
+    AI: { async run(name, input) { return input.response_format.json_schema.properties.mockups ? mockupResponse() : { response: projectPlan("  feATure ") }; } },
   });
   t.after(f.close);
   await f.doCommand("message.post", { channel: "engineering", body: "@chief Build a demo" });
@@ -1223,7 +1224,7 @@ test("only an explicit, matching queue retry resumes a failed repository and iss
   assert.equal(s.repos.filter((r) => r.id === "arcade").length, 1);
   assert.equal(s.issues.length, 1);
   assert.equal(s.issues[0].source, msg.id);
-  assert.equal(s.runs.length, 1);
+  assert.deepEqual(s.runs.map(r => r.role), ["mockup", "mockup"]);
   assert.equal(s.runs[0].repo, "arcade");
 });
 
@@ -1638,11 +1639,22 @@ test("a direct-message attachment cannot be posted to a public channel or fetche
   assert.match(await data.text(), /private/);
 });
 
+function mockupResponse(title = "Ready state") {
+  return { response: {
+    summary: "Show the result of the readiness check.",
+    mockups: [{ title, layout: "flow", elements: [
+      { kind: "card", label: "Check", detail: "Read the readiness marker" },
+      { kind: "code", label: "Response", detail: "ready" },
+    ] }],
+  } };
+}
+
 function deliveryModel() {
   let generation = 0;
   return {
     async run(model, input) {
       const schema = input.response_format?.json_schema.properties;
+      if (schema?.mockups) return mockupResponse();
       if (schema?.files)
         return {
           response: {
@@ -1664,6 +1676,193 @@ function deliveryModel() {
     },
   };
 }
+
+test("the board drives every handoff, retains mockups across revisions and gates on every reviewer", async t => {
+  const jobs = [], inputs = [], model = deliveryModel();
+  const env = {
+    WORK: { async sendBatch(batch) { jobs.push(...batch.map(j => j.body.key)); } },
+    AI: { async run(name, input) {
+      const data = JSON.parse(input.messages[1].content);
+      inputs.push(data);
+      if (input.response_format.json_schema.properties.mockups)
+        return mockupResponse(data.step + " <script>alert(1)</script>");
+      return model.run(name, input);
+    } },
+  };
+  const { performWork } = await import("../server/background.js");
+  const f = await fixture(env);
+  t.after(f.close);
+  const read = async () => (await readState(f.storage)).state;
+  const run = key => performWork(env, f.storage, key, { storage: f.root, origin: f.origin });
+  async function advance(role) {
+    const state = await read();
+    const session = state.runs.find(r => r.role === role && r.status === "Queued");
+    const job = state.work.find(j => j.run === session?.id && j.status === "queued");
+    assert.ok(job, "Missing job for " + role);
+    await run(job.key);
+    return job.key;
+  }
+  await f.doCommand("repo.create", { name: "console" });
+  const step = (id, name, task, ...templates) => ({
+    id, name, task, templates, color: "blue",
+    stage: task === "review" ? "In review" : task === "intake" ? "Backlog" : "In progress",
+  });
+  const lanes = [
+    step("triage", "Inbox", "intake"),
+    step("ideas", "Concepts", "design", "design", "prototyper"),
+    step("prototype", "Prototype", "design", "design"),
+    step("code", "Implementation", "build", "developer"),
+    step("risk", "Risk assessment", "review", "security"),
+    step("verify", "Checks", "review", "qa", "design-review", "design"),
+  ];
+  await f.doCommand("board.workflow", { lanes: lanes.map(l =>
+    l.id === "code" ? { ...l, templates: ["engineer"] } : l) });
+  const { id } = await f.doCommand("issue.create", {
+    lane: "code", title: "Check the status", repo: "console", automate: true,
+  });
+  const initial = await read();
+  assert.equal(initial.issues[0].lane, "ideas");
+  assert.equal(initial.issues[0].flow.builder, undefined);
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(initial.runs.map(r => r.template.id).sort(), ["design", "prototyper"]);
+  assert.equal((await f.api("/api/command", {
+    type: "issue.update", id, lane: "code", requestId: crypto.randomUUID(),
+  })).status, 409);
+  await f.doCommand("delivery.start", { id });
+  const done = await advance("mockup");
+  const partial = await read();
+  assert.equal(partial.issues[0].lane, "ideas");
+  // Editing a future assignment preserves the active step and takes effect at handoff.
+  await f.doCommand("board.workflow", { lanes });
+  assert.ok(partial.runs.every(r => r.role === "mockup"));
+  const file = partial.runs.find(r => r.status === "Completed").artifacts[0];
+  const preview = await f.request("/api/artifacts/" + file.id + "?preview=1");
+  assert.equal(preview.headers.get("content-type"), "text/html");
+  assert.match(preview.headers.get("content-security-policy"), /sandbox/);
+  const html = await preview.text();
+  assert.match(html, /Concepts &lt;script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  await Promise.all([run(done), advance("mockup")]);
+  assert.equal((await read()).issues[0].lane, "prototype");
+  await advance("mockup");
+  const built = await read();
+  assert.equal(built.issues[0].lane, "code");
+  assert.equal(built.runs[0].template.id, "developer");
+  assert.equal(inputs.at(-1).earlierDesigns.length, 2);
+  await advance("developer");
+  assert.equal(inputs.at(-1).designs.length, 3);
+  assert.ok(inputs.at(-1).designs.some(d => d.files[0].id === file.id));
+  let state = await read();
+  assert.equal(state.issues[0].lane, "risk");
+  assert.deepEqual(Object.keys(state.issues[0].flow.reviews), ["security"]);
+  await advance("security");
+  assert.equal((await read()).issues[0].lane, "verify");
+  await advance("qa");
+  await advance("design");
+  assert.equal((await read()).issues[0].flow.phase, "reviewing");
+  await advance("review-design");
+  state = await read();
+  const flow = state.issues[0].flow;
+  assert.equal(flow.phase, "approval");
+  assert.equal(Object.keys(flow.reviews).length, 4);
+  assert.ok(inputs.slice(-4).every(x => x.head === flow.candidate.head && x.designs.length === 3));
+  await f.doCommand("issue.update", { id, lane: "code" });
+  state = await read();
+  assert.equal(state.issues[0].flow.cycle, 2);
+  assert.deepEqual(state.issues[0].flow.designs, flow.designs);
+  assert.equal(state.runs[0].start, flow.candidate.head);
+  await f.doCommand("issue.update", { id, lane: "ideas" });
+  state = await read();
+  assert.equal(state.issues[0].flow.cycle, 3);
+  assert.equal(state.runs.find(r => r.cycle === 2).status, "Cancelled");
+  assert.equal(state.issues[0].flow.designs.length, 2);
+  assert.equal(await (await artifactResponse(f.storage, file.id)).text(), html);
+});
+
+test("asking QA to review again keeps the existing report and retires its approval", async t => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "reviews" });
+  const { id } = await f.doCommand("issue.create", { title: "Add a readiness marker", automate: true });
+  const before = (await readState(f.storage)).state;
+  const flow = before.issues[0].flow;
+  assert.equal(flow.phase, "approval");
+  const report = before.runs.find(r => r.id === flow.reviews.qa);
+  await f.doCommand("message.post", {
+    channel: flow.channel, parent: flow.thread, body: "@qa Check the readiness marker again.",
+  });
+  const after = (await readState(f.storage)).state;
+  const current = after.issues[0].flow;
+  assert.equal(current.phase, "approval");
+  assert.notEqual(current.reviews.qa, report.id);
+  assert.equal(current.reviews.security, flow.reviews.security);
+  assert.notEqual(current.reviewToken, flow.reviewToken);
+  assert.deepEqual(after.runs.find(r => r.id === report.id), report);
+  const next = after.runs.find(r => r.id === current.reviews.qa);
+  assert.equal(next.head, report.head);
+  assert.match(next.steers.at(-1).text, /readiness marker again/);
+  assert.equal((await f.api("/api/command", {
+    type: "delivery.approve", id, cycle: flow.cycle, head: report.head,
+    reviewToken: flow.reviewToken, requestId: crypto.randomUUID(),
+  })).status, 409);
+});
+
+test("a missing mockup blocks the issue and a revision retries design without losing the failure", async t => {
+  const model = deliveryModel();
+  let fail = true;
+  const f = await fixture({ AI: { async run(name, input) {
+    if (fail && input.response_format.json_schema.properties.mockups) {
+      fail = false;
+      return { response: { summary: "No designs", mockups: [] } };
+    }
+    return model.run(name, input);
+  } } });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "demo" });
+  const { id } = await f.doCommand("issue.create", { title: "Show status", automate: true });
+  const first = (await readState(f.storage)).state;
+  assert.equal(first.issues[0].lane, "design");
+  assert.equal(first.issues[0].flow.phase, "blocked");
+  assert.ok(first.runs.every(r => r.role === "mockup"));
+  await f.doCommand("delivery.revise", { id, cycle: 1, text: "Show the success state" });
+  const after = (await readState(f.storage)).state;
+  assert.equal(after.issues[0].flow.phase, "approval");
+  assert.equal(after.runs.filter(r => r.role === "developer").length, 1);
+  assert.equal(after.runs.filter(r => r.status === "Failed").length, 1);
+  assert.ok(after.runs.filter(r => r.cycle === 2 && r.role === "mockup").every(r => r.artifacts.length));
+});
+
+test("a pinned design agent uses a credential-free local turn and hands the exact mockup to the linked builder", async t => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  const provider = await f.doCommand("provider.create", { name: "Studio", harness: "Claude Code" });
+  const cred = credentials(provider.token, "rdp");
+  const claim = async () => (await providerWork(f.storage, cred, "claim", { protocol: 5 })).job;
+  await claim();
+  const { agentTemplates, lanes } = (await f.api("/api/state")).value.state;
+  await f.doCommand("template.save", {
+    ...agentTemplates.find(t => t.id === "design"), providerId: provider.id,
+  });
+  await f.doCommand("board.workflow", {
+    lanes: lanes.map(l => l.id === "design" ? { ...l, templates: ["design"] } : l),
+  });
+  await f.doCommand("issue.create", { title: "Provide system status", automate: true });
+  const session = await claim();
+  assert.equal(session.template.id, "design");
+  assert.equal(session.gitToken, undefined);
+  assert.equal(session.agentToken, undefined);
+  assert.match(session.systemInstructions, /mockups/);
+  const finish = await f.api("/api/provider/finish", {
+    run: session.id, lease: session.lease, answer: JSON.stringify(mockupResponse("Workspace health").response),
+  }, { Authorization: "Bearer " + provider.token });
+  assert.equal(finish.status, 200);
+  const build = await claim();
+  assert.equal(build.template.id, "engineer");
+  assert.match(build.prompt, /Workspace health/);
+  assert.match(build.prompt, /mockups\/design-1.html/);
+  assert.equal((await readState(f.storage)).state.issues[0].lane, "build");
+});
 
 test("a channel ticket builds, receives independent reviews, invalidates stale approval and publishes the reviewed release", async (t) => {
   const f = await fixture({ AI: deliveryModel() });
@@ -1811,7 +2010,7 @@ test("retrying an interrupted revision keeps its previous candidate tree", async
 });
 
 async function providerBuild(t) {
-  const f = await fixture();
+  const f = await fixture({ AI: deliveryModel() });
   t.after(f.close);
   await f.doCommand("repo.create", { name: "app" });
   const p = await f.doCommand("provider.create", { name: "Builder", harness: "Codex CLI" });
@@ -1913,7 +2112,7 @@ test("a private push retry keeps the failed build's evidence and starts exactly 
   assert.ok(next.prompt.includes(job.id));
   await deliver(retry);
   const { state } = await readState(f.storage);
-  assert.equal(state.runs.length, 2);
+  assert.equal(state.runs.length, 4);
   assert.deepEqual(state.runs[1], failed);
   assert.equal(state.runs[0].targetProvider, failed.provider);
   assert.equal(state.issues[0].flow.builder, next.id);
@@ -2833,6 +3032,7 @@ test("a static web candidate attaches a scoped PNG, exposes its visual evidence 
           };
         }
         const type = input.response_format.json_schema.properties;
+        if (type.mockups) return mockupResponse();
         if (type.files)
           return {
             response: {
@@ -3595,7 +3795,9 @@ test("delivery uses saved builder, reviewer and release templates, retaining the
   const roster = (await state()).agentTemplates;
   const model = "@cf/qwen/qwen2.5-coder-32b-instruct";
   for (const id of [
-    "developer",
+    "design",
+    "prototyper",
+    "engineer",
     "security",
     "design-review",
     "qa",
@@ -3604,6 +3806,7 @@ test("delivery uses saved builder, reviewer and release templates, retaining the
     await f.doCommand("template.save", {
       ...roster.find((t) => t.id === id),
       model,
+      harness: "Hosted",
       name: "Custom " + id,
       systemPrompt:
         id === "release"
@@ -3619,10 +3822,10 @@ test("delivery uses saved builder, reviewer and release templates, retaining the
   const before = await state(),
     flow = before.issues[0].flow;
   assert.equal(flow.phase, "approval");
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   for (const run of before.runs) {
     assert.equal(run.template.revision, 2);
-    assert.equal(templateHandle(run.template), run.role);
+    if (run.build) assert.equal(templateHandle(run.template), run.role);
     assert.ok(
       calls.some(
         (c) =>
@@ -3631,7 +3834,7 @@ test("delivery uses saved builder, reviewer and release templates, retaining the
       ),
     );
   }
-  assert.ok(before.messages.some((m) => m.author === "Custom developer"));
+  assert.ok(before.messages.some((m) => m.author === "Custom engineer"));
   await f.doCommand("message.react", {
     id: flow.approvalMessage,
     emoji: "lgtm",
@@ -3639,7 +3842,7 @@ test("delivery uses saved builder, reviewer and release templates, retaining the
   });
   const published = await state();
   assert.equal(published.issues[0].flow.phase, "monitoring");
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   assert.ok(published.messages.some((m) => m.author === "Custom release"));
   for (const role of ["release", "monitor"])
     assert.equal(
@@ -3671,6 +3874,9 @@ test("a local specialist answers chat and reviews the exact candidate without ta
   const f = await fixture({ AI: deliveryModel() });
   t.after(f.close);
   const state = async () => (await readState(f.storage)).state;
+  await f.doCommand("board.workflow", { lanes: (await f.api("/api/state")).value.state.lanes.map(l =>
+    l.id === "design" ? { ...l, templates: ["prototyper"] } :
+    l.id === "build" ? { ...l, templates: ["developer"] } : l) });
   const p = await f.doCommand("provider.create", {
     name: "Review station",
     harness: "Claude Code",
@@ -4302,7 +4508,7 @@ test("adding a library preserves an existing skills project and saved template s
 });
 
 test("automatic delivery waits for a project when only the skills library exists", async (t) => {
-  const f = await fixture();
+  const f = await fixture({ AI: deliveryModel() });
   t.after(f.close);
   await f.doCommand("issue.create", {
     title: "Check service",
@@ -4312,6 +4518,7 @@ test("automatic delivery waits for a project when only the skills library exists
   const waiting = (await readState(f.storage)).state;
   assert.equal(waiting.issues[0].flow.phase, "waiting");
   assert.equal(waiting.runs.length, 0);
+  assert.equal(waiting.issues[0].lane, "design");
   await f.doCommand("repo.create", { name: "service" });
   const { state } = await readState(f.storage);
   assert.equal(state.runs[0].repo, "service");

@@ -1,6 +1,6 @@
 import { h } from "preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { boardLabels, laneFor } from "../public/workflow.js";
+import { boardLabels, laneFor, deliveryLanes } from "../public/workflow.js";
 import { Avatar, Button, CopyButton, I, Priority } from "./ui.jsx";
 import { Form, priorities } from "./pages.jsx";
 import { Popover } from "./popover.jsx";
@@ -248,13 +248,15 @@ function Properties(props) {
 }
 
 export function NewIssue({ data, modal, mutate, open, notify }) {
+  const first = deliveryLanes(data)[0];
   const [fields, setFields] = useState({
-    lane: modal.lane || data.lanes[0].id,
+    lane: modal.lane || first?.id || data.lanes[0].id,
     priority: modal.priority || "Medium",
     assignee: modal.assignee || "",
     label: modal.label || "",
   });
   const [more, setMore] = useState(false);
+  const [start, setStart] = useState(!!first && fields.lane === first.id);
   const source = modal.source;
   const title = useRef(),
     description = useRef();
@@ -329,11 +331,17 @@ export function NewIssue({ data, modal, mutate, open, notify }) {
           data={data}
           issue={fields}
           creating
-          change={(v) => setFields({ ...fields, ...v })}
+          change={(v) => {
+            if (v.lane && v.lane !== first?.id) setStart(false);
+            setFields({ ...fields, ...v });
+          }}
         />
         <label class="check-line">
-          <input type="checkbox" name="automate" defaultChecked={!!source} /> Start agent
-          delivery
+          <input type="checkbox" name="automate" checked={start} disabled={!first}
+            onChange={e => {
+              setStart(e.target.checked);
+              if (e.target.checked) setFields({ ...fields, lane: first.id });
+            }} /> Start agent delivery{first && " in " + first.name}
         </label>
       </Form>
     </div>
@@ -439,7 +447,7 @@ export function IssueHeader({ data, issue, editable, mutate, notify, open }) {
       <div class="issue-id">
         <span>{issue.id}</span>
         <CopyButton value={issueLink(issue.id)} label="Copy link" />
-        {editable && (
+        {editable && !issue.flow && (
           <Button icon="play" onClick={() => open("queue", issue.id)}>
             Queue run
           </Button>
