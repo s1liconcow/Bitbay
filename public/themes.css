@@ -1815,3 +1815,191 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Workspace designs share the application palette. The same variables are
+   scoped to each swatch so previews don't inherit the current design. */
+.theme-guide {
+  color: var(--muted);
+  margin: 0 0 16px;
+  line-height: 1.55;
+  max-width: 78ch;
+}
+.theme-guide strong { color: var(--accent-ink); }
+.theme-preview-notice {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface);
+  border-left: 3px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+.theme-caption > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.sample-custom, .brand-proof.proof-custom {
+  --pattern-ink: color-mix(in srgb, var(--accent-ink) 13%, transparent);
+  background-color: var(--bg);
+  background-image: var(--pattern);
+  background-size: var(--pattern-size);
+  color: var(--text);
+  border-color: var(--line);
+  font-family: var(--body-font);
+}
+.sample-custom { border-bottom: 1px solid var(--line); }
+.brand-proof.proof-custom {
+  border-radius: var(--corner);
+  box-shadow: var(--elevation);
+}
+.sample-custom b, .proof-custom strong {
+  font: var(--heading-weight) 25px/1.1 var(--heading-font);
+  overflow-wrap: anywhere;
+  letter-spacing: -0.02em;
+}
+.sample-custom b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.theme-swatches {
+  display: flex;
+  flex: none;
+  margin-right: 5px;
+}
+.theme-swatches i {
+  width: 17px;
+  height: 34px;
+  border-radius: min(8px, var(--corner));
+  background: var(--accent);
+  box-shadow: var(--elevation);
+  border: 1px solid var(--line);
+}
+.theme-swatches i + i { margin-left: -5px; background: var(--surface); }
+.theme-swatches i:last-child { background: var(--text); }
+@media (max-width: 550px) {
+  .theme-swatches { display: none; }
+  .sample-custom b { font-size: 18px; }
+}
+
+/* User-created themes use their own typography, spacing and visual treatment.
+   Recolor components that have literal colors in the original dark UI. */
+:root[data-theme^="custom-"] {
+  color-scheme: var(--scheme);
+  font-family: var(--body-font);
+  --pattern-ink: color-mix(in srgb, var(--accent-ink) 10%, transparent);
+  --wash: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  --edge: color-mix(in srgb, var(--text) 36%, var(--surface));
+
+  .main:not(.chat-main), body[data-screen] {
+    background-image: var(--pattern);
+    background-size: var(--pattern-size);
+  }
+  .sl-workspace, .sl-byline time, .sl-face-col time, .sl-thread-link small,
+  .issue-board, .issue-create, .issue-header, .floating-menu, .search-hint,
+  .mention-preview, blockquote p, .edited-note, .pin-note {
+    font-family: var(--body-font);
+  }
+  .brand strong, .mobile-brand strong, .identity-brand strong, .page-heading h1,
+  .identity-panel :is(h1,h2), .modal h2, .issues-heading h1, .panel-heading h2,
+  .issue-board .work-lanes .group-toggle h2, .issue-board .board-list .group-toggle h2,
+  .channel-intro h2, .signal-number {
+    font-family: var(--heading-font);
+    font-weight: var(--heading-weight);
+    letter-spacing: -0.025em;
+  }
+  .nav-item { min-height: calc(23px + var(--space)); padding-block: calc(var(--space) * 0.6); }
+  .lane-cards { gap: var(--space); }
+  .sl-post:not(.grouped) { padding-block: calc(var(--space) * 0.7); }
+  .issue-board .work-lanes .work-lane .work-card { padding: calc(var(--space) + 2px); }
+  .panel, .modal, .identity-panel, .issue-board .work-lanes .work-lane .work-card,
+  .repo-card, .workspace-switch, .sl-composer, .theme-choice, .pulse {
+    border-radius: var(--corner);
+    box-shadow: var(--elevation);
+  }
+  .nav-item, .btn, .issues-heading .btn, .compact-select, .segmented, .identity-controls,
+  input:not([type=radio],[type=checkbox]), select, textarea, .input-search, .chat-file,
+  .workspace-glyph, .composer, .palette-input, .board-pop, .tool-btn {
+    border-radius: var(--corner);
+  }
+
+  button:hover, .channel-nav.unread, .breadcrumbs strong, .connection,
+  .btn:not(.primary), .time-select select, .compact-select select, .signal-number,
+  .event-action strong, .kanban header, .message p, .thread-post p, .prose, .empty h3,
+  .field > span, .sl-composer textarea, .chat-date, .sl-composer, .meta-line button,
+  .trace, .codebox, .secret-code, blockquote p, .cli-command.cli-install {
+    color: var(--text);
+  }
+  .nav-item:not(.active,.selected), .nav-item:not(.active,.selected) > svg,
+  .nav-label, .sidebar-search, .sidebar-search kbd, .workspace-switch > svg, .profile > svg,
+  .clock, .clock em, .breadcrumbs svg, .breadcrumbs em, .page-context, .event-action,
+  .event-side time, .panel-link, .empty > span, .time-select, .compact-select,
+  .metric-label, .signal-period, .signal-number span, .signal-ticks, .heading-with-icon > svg,
+  .stage, .stage svg, .fleet-row small span, .meta-line span, .trace time, .sl-icon,
+  .chat-file small, .sl-thread > header span, .reply-divider, .sl-face-col time,
+  .removed-msg, .typing-line, .sl-message-text blockquote, .member-stack {
+    color: var(--muted);
+  }
+  input::placeholder, textarea::placeholder { color: var(--subtle); }
+  .main, .sl-feed { scrollbar-color: var(--edge) transparent; }
+  .topbar, .kanban section, .trace, .codebox, .diff pre, .secret-code,
+  blockquote, .table-head, .panel-heading, .metric-strip { background: var(--side); }
+  .workspace-switch, .time-select, .compact-select, .segmented, .pulse, .modal,
+  .btn:not(.primary), .toolbar > select, select, select option, .time-select select option,
+  .compact-select select option, input:not([type=checkbox],[type=radio]), textarea,
+  .input-search, .palette-input, .composer, .sl-composer, .post-actions, .tool-btn,
+  .kanban button, .chat-file, .board-pop, .post-pop, .compose-pop, .floating-menu {
+    background: var(--surface);
+    border-color: var(--line);
+  }
+  .sidebar-search, .sidebar-search kbd, .trace, .codebox, .diff pre, .secret-code,
+  blockquote, .metric-strip, .draft-files button, .chief-info, .thread-work .approve-chat {
+    border-color: var(--line);
+  }
+  .iconbtn:hover, .workspace-switch:hover, .sidebar-search:hover, .profile:hover,
+  .nav-item:not(.active,.selected):hover, .btn:not(.primary):hover, .time-select:hover,
+  .compact-select:hover, .event-row:hover, .fleet-row:hover, .queue-row:hover, .table-row:hover,
+  .metric:hover, .repo-card:hover, .sl-icon:hover, .sl-icon.selected,
+  .menu-list > button:hover, .menu-list > a:hover, .emoji-pick button:hover {
+    color: var(--text);
+    background: var(--surface2);
+    border-color: var(--edge);
+  }
+  .sl-composer textarea, .input-search input, .palette-input input,
+  .time-select select, .compact-select select { background: transparent; }
+  .sl-composer:focus-within { border-color: var(--accent-ink); }
+  .file-list button.selected, .segmented .sel, .channel-tabs .sel, .workspace-glyph,
+  .ask-chief, .sl-message-text .mention, .sl-byline small, .channel-intro > span,
+  .chief-face, .session-symbol, .chief-working, .sl-setup code, .receipt-link,
+  .reaction-row button[aria-pressed="true"], .cli-command.cli-install, .toast {
+    color: var(--accent-ink);
+    background: var(--wash);
+    border-color: var(--line);
+  }
+  .sl-message-text a, .sl-thread-link, .chat-file > span { color: var(--blue); }
+  .reaction-row button, .count, .pill, .sl-message-text code, .sl-message-text pre {
+    color: var(--text);
+    background: var(--surface2);
+    border-color: var(--line);
+  }
+  .pulse-top, .board-handoff { background: linear-gradient(110deg, var(--wash), var(--surface)); border-color: var(--line); }
+  .terrain { height: calc(100% - 24px); filter: var(--terrain-filter); }
+  .signal-label, .cli-install > svg { color: var(--mint); }
+  .connection i, .tiny-dot, .signal-bars i, .progress-steps .past, .progress-steps .current,
+  .session-timeline i { background: var(--mint); }
+  .reply-divider:after { background: var(--line); }
+  .form-error, .identity-status.error, .delivery-error, .lane-ink.rose, .p-urgent { color: var(--rose-ink); }
+  .p-high, .pin-note, .sl-icon.selected[aria-label^="Unstar"] { color: var(--amber); }
+  .p-medium { color: var(--violet); }
+  .p-low, .send-msg:disabled { color: var(--subtle); }
+  .pill.mint, .event-icon.mint, .avatar.a1, .avatar.a2, .diff .added { color: var(--mint); }
+  .pill.violet, .event-icon.violet, .agentmark.m0, .nav-item em, .avatar { color: var(--violet); }
+  .event-icon.amber, .profile-avatar, .agentmark.m1 { color: var(--amber); }
+  .event-icon.blue, .avatar.a3, .avatar.a4, .agentmark.m2 { color: var(--blue); }
+  .diff .removed { color: var(--rose-ink); }
+  .avatar, .profile-avatar, .pill, .event-icon, .agentmark, .nav-item em, .diff :is(.added,.removed) {
+    background: color-mix(in srgb, currentColor 8%, var(--surface));
+    border-color: color-mix(in srgb, currentColor 25%, var(--surface));
+  }
+}

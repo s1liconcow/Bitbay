@@ -586,3 +586,56 @@ test("the issue log shows agent handoffs and sandboxed, downloadable mockups on 
   await log.waitFor();
   assert.equal(page.url(), url + "issues/ENG-139");
 });
+
+test("an Appearance link previews a saved custom theme, applies it and restores built-ins cleanly", async t => {
+  const page = await workspace(t, "appearance");
+  const save = patch => page.evaluate(async patch => {
+    const response = await fetch("/api/command", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bitbay-Request": "1" },
+      body: JSON.stringify({ type: "theme.save", requestId: crypto.randomUUID(), ...patch }),
+    });
+    const json = await response.json();
+    if (!response.ok) throw Error(json.error);
+    return json.result;
+  }, patch);
+  const { id, revision } = await save({
+    name: "Tidepool",
+    design: {
+      background: "#eff8f4", surface: "#fcfffe", sidebar: "#daeee6", text: "#132c26",
+      accent: "#087456", heading: "serif", pattern: "grid", corners: "square",
+    },
+  });
+  const active = () => page.evaluate(async () => (await (await fetch("/api/state")).json()).state.branding.theme);
+  const check = theme => page.locator('html[data-theme="' + theme + '"]').waitFor({ state: "attached" });
+  await page.goto(url + "appearance/" + id);
+  await page.reload();
+  await check(id);
+  assert.equal(await active(), "bitbay");
+  await page.getByRole("button", { name: "End preview" }).click();
+  await check("bitbay");
+  await page.locator(".theme-choice").filter({ hasText: "Tidepool" }).click();
+  await check(id);
+  assert.equal(await page.locator(".sidebar").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(218, 238, 230)");
+  assert.match(await page.locator(".page-heading h1").evaluate(el => getComputedStyle(el).fontFamily), /Georgia/);
+  await page.getByRole("button", { name: "Save appearance" }).click();
+  await page.waitForURL(url + "appearance");
+  assert.equal(await active(), id);
+  await page.goto(url + "issues");
+  await page.reload();
+  await check(id);
+  await save({ id, revision, design: { heading: "mono", pattern: "dots", sidebar: "#cedddc" } });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".sidebar")).backgroundColor === "rgb(206, 221, 220)");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(url + "appearance");
+  await page.locator(".proof-custom").waitFor();
+  assert.ok(await page.locator("main").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.locator(".theme-choice").filter({ hasText: "Atelier" }).click();
+  await check("atelier");
+  assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue("--bg")), "");
+  await page.getByRole("button", { name: "Save appearance" }).click();
+  await page.waitForURL(url + "appearance");
+  assert.equal(await active(), "atelier");
+  await page.reload();
+  await page.locator(".theme-choice").filter({ hasText: "Tidepool" }).waitFor();
+});

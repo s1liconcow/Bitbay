@@ -54,7 +54,7 @@ import { recordProviderUsage } from "../public/usage.js";
 import { hasRole } from "../public/permissions.js";
 import { activeLease, event, providerSessions, transact, readState } from "./state.js";
 import { ensureRepo, editFile } from "./git.js";
-import { saveBranding } from "./branding.js";
+import { saveBranding, changeTheme } from "./branding.js";
 import { projectRepos } from "../public/skills.js";
 const slug = (value) => {
   const s = field(value, "a name", 60).toLowerCase();
@@ -127,13 +127,15 @@ export async function command(
     check(type === "template.save", "Use the Chief of Staff for bulk template changes.");
     return saveTemplate(storage, user, b, receipt, hostedModel);
   }
-  if (type === "workspace.branding") {
+  if (["workspace.branding", "theme.save", "theme.delete"].includes(type)) {
     check(
       storage.demo || hasRole(user, "admin"),
       "Only workspace owners and admins can change the appearance.",
       403,
     );
-    return saveBranding(storage, b, receipt);
+    return type === "workspace.branding"
+      ? saveBranding(storage, b, receipt)
+      : changeTheme(storage, b, receipt);
   }
   if (type === "git.edit") {
     field(b.message, "a commit message", 200);

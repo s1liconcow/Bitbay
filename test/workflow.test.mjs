@@ -6212,3 +6212,118 @@ test("a review branch can be linked and exported without letting a pull rewrite 
   assert.equal((await f.api("/api/command", { type: "integration.githubPull", id, head,
     requestId: "protected-branch" })).status, 403);
 });
+
+const tidepool = {
+  background: "#eff8f4", surface: "#fcfffe", sidebar: "#daeee6", text: "#132c26",
+  accent: "#087456", font: "sans", heading: "serif", density: "compact",
+  pattern: "grid", depth: "raised", corners: "square",
+};
+
+test("Chief creates, previews, activates and revises an original theme using only workspace tools", async t => {
+  let turn = 0;
+  const f = await memoryFixture(t, {
+    ASSETS: publicAssets,
+    AI: { async run(model, input) {
+      const { workspace: { branding } } = JSON.parse(input.messages[1].content);
+      assert.match(input.messages[0].content, /theme\.save/);
+      assert.match(input.messages[0].content, /background, surface, text, accent/);
+      const theme = branding.customThemes?.[0];
+      const actions = [
+        { type: "theme.save", args: { name: "Tidepool", design: tidepool } },
+        { type: "workspace.branding", args: { theme: theme?.id } },
+        { type: "theme.save", args: { id: theme?.id, revision: theme?.revision, design: { heading: "editorial" } } },
+        { type: "theme.save", args: { name: "Night garden", design: {
+          background: "#112022", surface: "#223036", text: "#defafa", accent: "#eff180",
+        }, apply: true } },
+        { type: "theme.delete", args: { id: theme?.id, revision: theme?.revision } },
+      ];
+      return { response: { reply: "", actions: [actions[turn++]] } };
+    } },
+  });
+  await f.doCommand("workspace.rename", { name: "Studio" });
+  const ask = async body => {
+    await f.doCommand("message.post", { channel: "engineering", body: "@chief " + body });
+    const { state } = (await f.api("/api/state")).value;
+    assert.equal(state.chiefSessions[0].status, "Completed", state.chiefSessions[0].summary);
+    return state;
+  };
+  const draft = await ask("Design a light, gridded Tidepool theme for preview");
+  const first = draft.branding.customThemes[0];
+  assert.equal(draft.branding.theme, "bitbay");
+  assert.equal(first.name, "Tidepool");
+  assert.deepEqual(first.design, tidepool);
+  const receipt = draft.messages.find(m => m.actions?.some(a => a.type === "theme.save"));
+  assert.match(receipt.body, /Tidepool.*preview/);
+  assert.equal(receipt.actions[0].id, first.id);
+  const applied = await ask("Apply Tidepool");
+  assert.equal(applied.branding.theme, first.id);
+  const revised = await ask("Give Tidepool editorial headings");
+  assert.equal(revised.branding.customThemes[0].revision, 2);
+  assert.deepEqual(revised.branding.customThemes[0].design, { ...tidepool, heading: "editorial" });
+  for (const page of ["/app", "/settings/access", "/account"]) {
+    const html = await (await f.request(page)).text();
+    assert.ok(html.includes('data-theme="' + first.id + '"'));
+    assert.match(html, /--heading-font:&#39;Instrument Serif&#39;/);
+    assert.match(html, /--bg:#eff8f4/);
+    assert.match(html, /name="theme-color" content="#eff8f4"/);
+  }
+  const next = await ask("Create and use a dark Night garden theme");
+  assert.equal(next.branding.customThemes.length, 2);
+  assert.equal(next.branding.theme, next.branding.customThemes[1].id);
+  const final = await ask("Delete Tidepool");
+  assert.deepEqual(final.branding.customThemes, [next.branding.customThemes[1]]);
+  assert.deepEqual(final.runs, []);
+});
+
+test("custom themes are scoped, revision checked, validated and safe to retry", async t => {
+  let mail;
+  const f = await memoryFixture(t, { EMAIL: { send: async msg => { mail = msg; } } });
+  await f.doCommand("workspace.rename", { name: "Workshop" });
+  const other = (await f.api("/api/workspaces", { operationId: crypto.randomUUID() })).value.workspaceId;
+  const get = async (id = f.tenant) => (await f.api("/api/state?workspace=" + id)).value.state.branding;
+  const call = (patch, id = f.tenant) => f.api("/api/command?workspace=" + id, {
+    type: "theme.save", requestId: crypto.randomUUID(), ...patch,
+  });
+  const create = { name: "Tidepool", design: tidepool, requestId: crypto.randomUUID(), apply: true };
+  const saved = (await call(create)).value.result;
+  assert.deepEqual((await call(create)).value.result, saved);
+  const { id, revision } = saved;
+  assert.equal((await get()).customThemes.length, 1);
+  assert.equal((await get(other)).customThemes, undefined);
+  assert.equal((await call({ type: "workspace.branding", theme: id }, other)).status, 400);
+  assert.equal((await call({ id, revision, name: "Mine" }, other)).status, 404);
+  assert.equal((await call({ type: "theme.delete", id, revision })).status, 409);
+  assert.equal((await call({ name: "tidePOOL", design: tidepool })).status, 409);
+  assert.equal((await call({ name: "Atelier", design: tidepool })).status, 409);
+  assert.equal((await call({ name: "Incomplete", design: { accent: "#223344" } })).status, 400);
+  for (const design of [
+    { background: "url(https://example.test/)" }, { font: "constructor" },
+    { heading: ["serif"] }, { pattern: "url(/)" }, { css: "display:none" },
+    { accent: '#123456;"' }, { text: "#ffffff" }, { sidebar: "#132c26" },
+  ]) assert.equal((await call({ id, revision, design })).status, 400);
+  assert.equal((await get()).customThemes[0].revision, 1);
+  const updates = await Promise.all(["mono", "editorial"].map(heading => call({ id, revision, design: { heading } })));
+  assert.deepEqual(updates.map(r => r.status).sort(), [200, 409]);
+  await call({ type: "workspace.branding", name: "Studio", accent: "#be3817" });
+  await call({ name: "Private draft", design: tidepool });
+  const current = await get();
+  assert.equal(current.customThemes.length, 2);
+  assert.equal(current.theme, id);
+  const invitation = await f.api("/api/workspace/invitations?workspace=" + f.tenant, {
+    name: "Test", email: "invite@example.test", role: "viewer",
+  });
+  assert.equal(invitation.status, 201);
+  const invite = new URLSearchParams(new URL(invitation.value.acceptUrl).hash.slice(1)).get("invite");
+  const { brand } = (await f.api("/auth/invite/branding", { invite }, { Cookie: "" })).value;
+  assert.match(mail.text, /Studio/);
+  assert.equal(brand.design.background, tidepool.background);
+  assert.equal(brand.accent, "#be3817");
+  assert.equal(brand.customThemes, undefined);
+  assert.ok(!JSON.stringify(brand).includes("Private draft"));
+  for (const role of ["viewer", "operator", "admin"]) {
+    await editAuth({ storage: f.root }, s => {
+      s.memberships.find(m => m.workspaceId === f.tenant).role = role;
+    });
+    assert.equal((await call({ name: role, design: tidepool })).status, role === "admin" ? 200 : 403);
+  }
+});

@@ -693,6 +693,7 @@ function Post({
     if (a.type.startsWith("issue.")) open("issue", a.id);
     else if (a.type.startsWith("run.") || a.type === "agent.delegate") open("run", a.id);
     else if (a.type === "repo.create") go("repo", a.id);
+    else if (a.type === "theme.save") go("appearance", a.id);
     else go("channel", a.id);
   }
   return (
@@ -807,7 +808,7 @@ function Post({
             (a) =>
               a.id &&
               (/^(issue|run)\./.test(a.type) ||
-                ["repo.create", "channel.create", "agent.delegate"].includes(a.type)),
+                ["repo.create", "channel.create", "agent.delegate", "theme.save"].includes(a.type)),
           )
           .map((a) => (
             <button class="receipt-link" onClick={() => receipt(a)}>
@@ -821,7 +822,7 @@ function Post({
                 }
                 size={13}
               />
-              {a.id}
+              {a.type === "theme.save" ? "Preview theme" : a.id}
               <I n="up" size={11} />
             </button>
           ))}

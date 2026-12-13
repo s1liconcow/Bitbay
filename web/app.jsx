@@ -3,7 +3,7 @@ import { workspacePath } from "../public/permissions.js";
 import { runHash } from "./activity.jsx";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { applyDocumentBrand, brandIdentity } from "../public/branding.js";
+import { applyDocumentBrand, brandIdentity, availableTheme } from "../public/branding.js";
 import { AgentTemplates } from "./templates.jsx";
 import { Appearance } from "./appearance.jsx";
 import { I, Button, Avatar, Empty } from "./ui.jsx";
@@ -350,12 +350,17 @@ function App() {
       : view === "channel"
         ? (channel?.kind === "dm" ? "" : "#") + (channel?.name || "channel")
         : pages[view]?.[0] || "Mission control";
-  const brand = brandIdentity(data?.branding, user?.workspaceId);
+  // An Appearance link can preview a saved design without publishing it.
+  const previewing = view === "appearance" && availableTheme(data?.branding, page.id);
+  const brand = brandIdentity(
+    previewing ? { ...data?.branding, theme: page.id } : data?.branding,
+    user?.workspaceId,
+  );
   useLayoutEffect(() => {
     if (!data) return;
     applyDocumentBrand(brand);
     document.title = title + " · " + brand.name;
-  }, [!!data, title, brand.name, brand.theme, brand.mark, brand.accent]);
+  }, [!!data, title, brand.name, brand.theme, brand.mark, brand.accent, brand.revision]);
   const openEvent = (e) => {
     if (e.type === "git") go("repo", e.target);
     else if (e.type === "chat") {
@@ -659,7 +664,7 @@ function App() {
             ) : view === "templates" ? (
               <AgentTemplates {...{ data, user, open }} />
             ) : view === "appearance" ? (
-              <Appearance {...{ data, user, mutate, notify }} />
+              <Appearance previewId={page.id} {...{ data, user, mutate, notify, go }} />
             ) : view === "activity" ? (
               <Stream events={data.events} expanded {...{ openEvent, go }} />
             ) : view === "issues" ? (

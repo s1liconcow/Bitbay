@@ -1,6 +1,6 @@
 import { h } from "preact";
 import { useRef, useState } from "preact/hooks";
-import { themes, brandIdentity, accentColors } from "../public/branding.js";
+import { themes, brandIdentity, brandVariables } from "../public/branding.js";
 import { Button, I } from "./ui.jsx";
 import { Field, Form } from "./pages.jsx";
 
@@ -26,14 +26,42 @@ async function readLogo(file) {
   }
 }
 
-export function Appearance({ data, user, mutate, notify }) {
+function ThemeChoice({ id, preset, selected, choose }) {
+  const d = preset.design;
+  const style = d && brandVariables({ design: d, theme: id, accent: d.accent });
+  return (
+    <label class="theme-choice">
+      <input type="radio" name="theme" value={id} checked={selected}
+        onChange={() => choose(id)} />
+      <span class={"theme-sample sample-" + (d ? "custom" : id)} aria-hidden="true" style={style}>
+        {d ? <span class="theme-swatches">
+          <i /><i /><i />
+        </span> : <img class="specimen-mark" src={preset.mark} alt="" />}
+        <b>{preset.name}</b>
+      </span>
+      <span class="theme-caption">
+        <span>
+          <strong>{preset.name}</strong>
+          <small>{d ? "Custom · " + d.heading + " · " + d.density : preset.description}</small>
+        </span>
+        <span class="selection-ring" aria-hidden="true"><I n="check" size={12} /></span>
+      </span>
+    </label>
+  );
+}
+
+export function Appearance({ data, user, mutate, notify, go, previewId }) {
   const [draft, setDraft] = useState({}),
     [uploading, setUploading] = useState(false),
     [error, setError] = useState("");
   const fileVersion = useRef(0),
     picker = useRef();
   const editable = user.demo || ["owner", "admin"].includes(user.role);
-  const settings = { ...data.branding, ...draft };
+  const library = data.branding.customThemes || [];
+  const options = [...Object.entries(themes), ...library.map(t => [t.id, t])];
+  const selected = options.find(([id]) => id === previewId);
+  const previewing = selected && previewId !== data.branding.theme;
+  const settings = { ...data.branding, ...draft, ...(previewing ? { theme: previewId } : {}) };
   const preview = brandIdentity({
     ...settings,
     logo: "",
@@ -43,7 +71,7 @@ export function Appearance({ data, user, mutate, notify }) {
     draft.logo !== undefined
       ? draft.logo || preview.mark
       : brandIdentity(settings, user.workspaceId).mark;
-  const dirty = Object.entries(draft).some(
+  const dirty = previewing || Object.entries(draft).some(
     ([key, value]) => value !== data.branding[key],
   );
   function change(key, value) {
@@ -71,37 +99,24 @@ export function Appearance({ data, user, mutate, notify }) {
         label="Save appearance"
         disabled={!editable || !dirty || uploading}
         submit={async () => {
-          await mutate("workspace.branding", draft);
+          await mutate("workspace.branding", { ...draft, ...(previewing ? { theme: previewId } : {}) });
+          if (previewId) go("appearance");
           setDraft({});
           notify("Workspace appearance saved.");
         }}
       >
         <fieldset class="appearance-group" disabled={!editable}>
           <legend>Workspace theme</legend>
+          {editable && <p class="theme-guide">Ask <strong>@chief</strong> in a channel to design a new theme. Try “Create a theme called Tidepool with sea glass colors, serif headings and a fine grid. Save it for preview.”</p>}
+          {previewId && !selected && <p class="note">That theme is no longer available.</p>}
+          {previewing && <div class="theme-preview-notice" role="status">
+            <span>Previewing <strong>{selected[1].name}</strong> for you only.</span>
+            <Button type="button" onClick={() => go("appearance")}>End preview</Button>
+          </div>}
           <div class="theme-choices">
-            {Object.entries(themes).map(([id, preset]) => (
-              <label class="theme-choice" key={id}>
-                <input
-                  type="radio"
-                  name="theme"
-                  value={id}
-                  checked={settings.theme === id}
-                  onChange={() => change("theme", id)}
-                />
-                <span class={"theme-sample sample-" + id} aria-hidden="true">
-                  <img class="specimen-mark" src={preset.mark} alt="" />
-                  <b>{preset.name}</b>
-                </span>
-                <span class="theme-caption">
-                  <span>
-                    <strong>{preset.name}</strong>
-                    <small>{preset.description}</small>
-                  </span>
-                  <span class="selection-ring" aria-hidden="true">
-                    <I n="check" size={12} />
-                  </span>
-                </span>
-              </label>
+            {options.map(([id, preset]) => (
+              <ThemeChoice key={id} id={id} preset={preset} selected={settings.theme === id}
+                choose={id => go("appearance", id === data.branding.theme ? "" : id)} />
             ))}
           </div>
         </fieldset>
@@ -129,7 +144,7 @@ export function Appearance({ data, user, mutate, notify }) {
                   id="brand-color"
                   type="text"
                   value={settings.accent}
-                  placeholder={themes[settings.theme].accent}
+                  placeholder={preview.design?.accent || themes[settings.theme]?.accent}
                   pattern="#[a-fA-F0-9]{6}"
                   maxLength={7}
                   title="Six-digit hex color"
@@ -137,10 +152,11 @@ export function Appearance({ data, user, mutate, notify }) {
                 />
                 {settings.accent && (
                   <button type="button" onClick={() => change("accent", "")}>
-                    Reset
+                    Use theme color
                   </button>
                 )}
               </div>
+              {settings.accent && <small>This accent overrides the selected theme’s color.</small>}
             </div>
             <div class="field">
               <span>Workspace logo</span>
@@ -183,8 +199,8 @@ export function Appearance({ data, user, mutate, notify }) {
             </div>
           </div>
           <div
-            class={"brand-proof proof-" + settings.theme}
-            style={accentColors(preview)}
+            class={"brand-proof proof-" + (preview.design ? "custom" : settings.theme)}
+            style={brandVariables(preview)}
           >
             <small>Workspace preview</small>
             <div>

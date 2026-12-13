@@ -13,6 +13,10 @@ Bitbay is a shared engineering workspace for conversations, issues, coding agent
 
 Use **Sign up** for a private workspace with verified email, passkeys, invitations and role-based access. Workspaces use Bitbay Terminal by default. Under **Appearance**, workspace admins can switch to Atelier or Graphite and customize the name, accent and logo.
 
+An owner or admin can ask the Chief of Staff in any workspace channel to design a theme from scratch. For example, try “@chief create a theme called Tidepool with sea glass colors, serif headings, compact cards and a fine grid. Save it for preview.” Open **Preview theme** in the reply to try it in **Appearance**. Choose **Save appearance** to apply it to everyone, or ask the Chief to apply it immediately.
+
+Custom themes live in the workspace. The Chief can mix colors, built-in fonts, spacing, corners, shadows and background patterns without source access, CSS uploads or deployment. Bitbay checks text contrast before saving. The workspace logo, wordmark and accent override survive a theme switch. Select **Use theme color** to clear an accent override. Edits to the active theme take effect immediately. Ask for a new named variation to preview edits first. A workspace can save up to 24 custom themes. Switch away from a theme before asking the Chief to delete it.
+
 When the chief creates an issue, it uses the board's label list. If the model suggests an unsupported label, the chief leaves the issue unlabeled and mentions the omission in the thread. Direct issue submissions and edits still enforce the board's label list.
 
 ### Archive, restore or delete a workspace
