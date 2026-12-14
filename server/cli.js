@@ -1,3 +1,5 @@
+import { issueDiscussion } from "./issue-context.js";
+import { downloadFile } from "./files.js";
 import { recordActivity } from "./activity.js";
 import { memoryCommand } from "./memory.js";
 import { credentials, activeLease, command } from "./operations.js";
@@ -45,7 +47,15 @@ export async function handleCli(request, storage, ctx, cred) {
     role: "operator",
   };
   if (url.pathname === "/api/cli/artifact") {
-    if (request.method === "GET") return artifactResponse(storage, url.searchParams.get("id"));
+    if (request.method === "GET") {
+      const id = url.searchParams.get("id");
+      if (!id?.startsWith("chat-")) return artifactResponse(storage, id);
+      const issue = s.issues.find(i => i.id === access.run?.issue);
+      const file = id.slice(5);
+      check(issue && issueDiscussion(s, issue, access.run).some(m => m.files?.some(f => f.id === file)),
+        "Attachment is not shared on this task's issue.", 403);
+      return downloadFile(storage, user, file);
+    }
     check(request.method === "POST", "Use GET or POST.", 405);
     check(hasRole(user, "operator"), "Your role cannot upload artifacts.", 403);
     check(access.run, "Use a task token or select an active --run for this provider.", 400);

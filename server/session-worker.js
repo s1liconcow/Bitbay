@@ -1,3 +1,4 @@
+import { issueContext } from "./issue-context.js";
 import { designInstructions, mockupSchema, mockupReport, renderMockup } from "./mockups.js";
 import {
   templateInstructions,
@@ -191,6 +192,7 @@ export async function executeSession(ctx, storage, job, guard) {
     return {
       r: { ...r },
       i: { ...i },
+      details: ["deploy", "release", "monitor"].includes(r.role) ? undefined : issueContext(s, i, r),
       steerCount: steering.length,
       designs: r.role === "developer" || r.build || r.role === "mockup" ? designContext(s, i, r.role === "mockup" ? r.lane : undefined) : undefined,
       builder: s.runs.find((a) => a.id === i.flow?.builder),
@@ -249,7 +251,8 @@ export async function executeSession(ctx, storage, job, guard) {
   if (r.role === "mockup") {
     const context = await treeContext(db, r.start);
     const input = {
-      sharedMemory, issue: i.title, requirements: i.description, assignment: r.prompt,
+      sharedMemory, issue: i.title, issueDetails: inputs.details,
+      requirements: i.description, assignment: r.prompt,
       step: r.laneName, steering: instructions, requiredFiles: requiredFiles(i),
       earlierDesigns: inputs.designs, files: context.files,
     };
@@ -276,6 +279,7 @@ export async function executeSession(ctx, storage, job, guard) {
       {
         sharedMemory,
         issue: i.title,
+        issueDetails: inputs.details,
         requirements: i.description,
         assignment: r.prompt,
         steering: instructions,
@@ -312,7 +316,9 @@ export async function executeSession(ctx, storage, job, guard) {
       {
         sharedMemory,
         issue: i.title,
-        requirements: r.prompt,
+        issueDetails: inputs.details,
+        requirements: i.description,
+        assignment: r.prompt,
         designs: inputs.designs,
         requiredFiles: requiredFiles(i, r.steers),
         steering: instructions,
@@ -433,6 +439,7 @@ export async function executeSession(ctx, storage, job, guard) {
       const input = {
         sharedMemory,
         issue: i.title,
+        issueDetails: inputs.details,
         requirements: [
           i.description,
           ...(i.flow.revisions || []).map((note) => note.text),

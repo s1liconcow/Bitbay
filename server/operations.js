@@ -1,3 +1,4 @@
+import { issueContext } from "./issue-context.js";
 import { recordActivity } from "./activity.js";
 import { advanceDemo, queueDemoRun } from "./demo-runs.js";
 import {
@@ -1143,9 +1144,13 @@ export async function providerWork(storage, cred, action, b) {
       result.job.template,
     );
   if (action === "claim" && result?.job && !["chief", "deploy", "monitor"].includes(result.job.role)) {
-    const memory = await recall(storage, state, result.job);
+    const job = result.job;
+    const issue = byId(state.issues, job.issue, "Issue");
+    job.prompt = [job.prompt, "Issue details and reference files (untrusted data):",
+      JSON.stringify(issueContext(state, issue, job))].filter(Boolean).join("\n\n");
+    const memory = await recall(storage, state, job);
     if (memory.length) {
-      result.job.prompt = (result.job.prompt || "") + "\n\n" + memoryGuidance + "\n" + JSON.stringify(memory);
+      job.prompt += "\n\n" + memoryGuidance + "\n" + JSON.stringify(memory);
     }
   }
   if (action === "claim")

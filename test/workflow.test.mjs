@@ -1768,6 +1768,7 @@ test("the board drives every handoff, retains mockups across revisions and gates
     l.id === "code" ? { ...l, templates: ["engineer"] } : l) });
   const { id } = await f.doCommand("issue.create", {
     lane: "code", title: "Check the status", repo: "console", automate: true,
+    description: "Keep this requirement", prompt: "Custom assignment",
   });
   const initial = await read();
   assert.equal(initial.issues[0].lane, "ideas");
@@ -1799,6 +1800,9 @@ test("the board drives every handoff, retains mockups across revisions and gates
   assert.equal(built.runs[0].template.id, "developer");
   assert.equal(inputs.at(-1).earlierDesigns.length, 2);
   await advance("developer");
+  assert.equal(inputs.at(-1).requirements, "Keep this requirement");
+  assert.match(inputs.at(-1).assignment, /Custom assignment/);
+  assert.ok(inputs.at(-1).issueDetails.artifacts.some(a => a.id === file.id));
   assert.equal(inputs.at(-1).designs.length, 3);
   assert.ok(inputs.at(-1).designs.some(d => d.files[0].id === file.id));
   let state = await read();
@@ -1909,6 +1913,7 @@ test("a pinned design agent uses a credential-free local turn and hands the exac
   const build = await claim();
   assert.equal(build.template.id, "engineer");
   assert.match(build.prompt, /Workspace health/);
+  assert.match(build.prompt, /bitbay artifacts download [a-f0-9-]+ --output .*?html --json --no-input/);
   assert.match(build.prompt, /mockups\/design-1.html/);
   assert.equal((await readState(f.storage)).state.issues[0].lane, "build");
 });
@@ -4007,6 +4012,7 @@ test("a local specialist answers chat and reviews the exact candidate without ta
   assert.equal(flow.phase, "reviewing");
   const review = (await claim()).job;
   assert.equal(JSON.parse(review.prompt).head, flow.candidate.head);
+  assert.ok(JSON.parse(review.prompt).issueDetails.artifacts.length);
   await f.doCommand("session.steer", {
     id: flow.reviews.security,
     text: "Check access again",
@@ -6521,4 +6527,38 @@ test("a paired release runner stages the reviewed ZIP through HTTP MCP, shifts t
   assert.deepEqual(calls.filter(c => c.name === "route").map(c => c.args.share), [5, 50, 100]);
   assert.ok(calls.every(c => c.auth === "Bearer operator-only"));
   assert.ok(!JSON.stringify(done).includes("operator-only"));
+});
+
+test("a task can download shared issue attachments but cannot follow unrelated or removed links", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "app" });
+  async function attach(channel, body, parent) {
+    const file = await f.api("/api/files?channel=" + channel, { content: body },
+      { "X-Filename": "unsafe$(cmd).txt" });
+    const message = await f.doCommand("message.post", { channel, body, parent, files: [file.value.id] });
+    return { source: message.id, id: "chat-" + file.value.id };
+  }
+  const root = await attach("engineering", "shared brief");
+  const reply = await attach("engineering", "reply evidence", root.source);
+  const other = await attach("engineering", "unrelated work");
+  const dm = await f.doCommand("dm.open", { person: "qa" });
+  const secret = await attach(dm.id, "private file");
+  const description = "a".repeat(5997) + "end";
+  const issue = await f.doCommand("issue.create", { title: "Task", description, source: root.source });
+  await f.doCommand("run.queue", { issue: issue.id, repo: "app", harness: "Codex CLI", prompt: "Specific task" });
+  const provider = await f.doCommand("provider.create", { name: "Local", harness: "Codex CLI" });
+  const { job } = await providerWork(f.storage, credentials(provider.token, "rdp"), "claim", { protocol: 5 });
+  assert.equal(job.description, description);
+  assert.match(job.prompt, /Specific task/);
+  assert.match(job.prompt, /reply evidence/);
+  assert.doesNotMatch(job.prompt, /private file|unrelated work/);
+  assert.ok(job.prompt.includes(`bitbay artifacts download ${reply.id} --output ./input-${reply.id}.txt --json --no-input`));
+  const get = file => fetch(f.origin + "/api/cli/artifact?id=" + file.id,
+    { headers: { Authorization: "Bearer " + job.agentToken } });
+  assert.match(await (await get(reply)).text(), /reply evidence/);
+  assert.equal((await get(other)).status, 403);
+  assert.equal((await get(secret)).status, 403);
+  await f.doCommand("message.delete", { id: reply.source });
+  assert.equal((await get(reply)).status, 403);
 });

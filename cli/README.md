@@ -73,6 +73,8 @@ bitbay artifacts download ARTIFACT_ID --output ./input.pdf --json --no-input
 bitbay runs inspect --json --no-input
 ```
 
+Issue tasks receive the saved issue description alongside the assignment, shared discussion, and download commands for earlier artifacts. Use `bitbay artifacts list --run RUN_ID --json --no-input` to refresh a producing run’s files. Shared thread attachments have a `chat-` ID in the prompt. Download them directly with `bitbay artifacts download chat-FILE_ID --output ./input.pdf --json --no-input` while the task is active. They are scoped to the task’s shared threads and do not appear in the run artifact list. Use a scratch directory outside the checkout. Credential-free sessions receive references only.
+
 Task pushes go to the task's review branch, including in other workspace repositories. Read-only reviewer and chief tasks can read/clone repositories; all active tasks can upload evidence. Human/provider credentials can clone and create repositories; uploading requires `--run` for an active task assigned to that provider. Artifact downloads never overwrite an existing file. Explicit upload commands accept any readable regular file up to 20 MiB; automatic provider collection checks `.bitbay/artifacts` and `.relaydeck/artifacts` inside the canonical checkout. macOS temp directory aliases are supported, and symlink escapes remain blocked.
 
 JSON results go to stdout, JSON errors go to stderr with exit status 1, and no prompts or terminal styling are used. `--no-input` prevents prompts in scripts. For noninteractive login, use `--token-stdin` or `BITBAY_TOKEN`; do not put credentials in command arguments. Missing usage is shown as unreported; estimates use `≈` and partial costs use `+`.

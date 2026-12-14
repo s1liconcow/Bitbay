@@ -1,3 +1,4 @@
+import { issueContext } from "./issue-context.js";
 import { addressDemoRun } from "./demo-runs.js";
 import { memoryGuidance, recall } from "./memory.js";
 import { roleTemplate, templateRoster } from "../public/templates.js";
@@ -297,6 +298,8 @@ export async function handleAddress(ctx, storage, job, guard) {
           sharedMemory: await recall(storage, state, job),
           history,
           issue: issue?.title,
+          requirements: issue?.description,
+          issueDetails: issue && issueContext(state, issue, job),
           phase: issue?.flow?.phase,
           ...(job.role === "release" && repo && {
             delivery: {
