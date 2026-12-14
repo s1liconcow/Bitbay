@@ -8,6 +8,7 @@ import { repoView } from "./git.js";
 import { artifactResponse, providerArtifact } from "./evidence.js";
 import { bodyOf, jsonResponse } from "./http.js";
 import { hasRole } from "../public/permissions.js";
+import { releaseRunner } from "../public/rollouts.js";
 
 export function cliCredential(raw) {
   const kind = String(raw).split(".")[0];
@@ -18,12 +19,14 @@ export function cliAccess(s, cred, runId) {
   if (cred.kind === "rdp") {
     const provider = s.providers.find((p) => p.id === cred.id && p.hash === cred.hash);
     check(provider, "Provider token was revoked or is invalid.", 401);
+    check(provider.harness !== releaseRunner, "Release runners cannot use CLI tools.", 403);
     const run = runId && s.runs.find((r) => r.id === runId && r.provider === provider.id && activeLease(r));
     if (runId) check(run, "Choose an active task assigned to this provider.", 409);
     return { provider, run };
   }
   const run = s.runs.find((r) => r.id === cred.id && r.lease === cred.hash && activeLease(r));
   if (run) {
+    check(run.harness !== releaseRunner, "Release runners cannot use CLI tools.", 403);
     check(s.providers.some((p) => p.id === run.provider), "Provider was revoked.", 401);
     check(!runId || runId === run.id, "Task token belongs to another task.", 403);
     return { run };

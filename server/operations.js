@@ -27,6 +27,7 @@ import {
   markFailure,
   logRun,
   finishAdapter,
+  recordRollout,
   schedule,
 } from "./delivery.js";
 import { recordMessage } from "./chat.js";
@@ -56,6 +57,7 @@ import { activeLease, event, providerSessions, transact, readState } from "./sta
 import { ensureRepo, editFile } from "./git.js";
 import { saveBranding, changeTheme } from "./branding.js";
 import { projectRepos } from "../public/skills.js";
+import { releaseRunner, rolloutCatalog } from "../public/rollouts.js";
 const slug = (value) => {
   const s = field(value, "a name", 60).toLowerCase();
   check(
@@ -355,12 +357,22 @@ export async function command(
             403,
           );
           const repo = byId(s.repos, b.repo, "Repository");
+          check(!b.rollout || (b.provider && !b.cloudflare && !storage.demo && !repo.skillLibrary),
+            "Choose one rollout target for a private project repository.");
+          check(!(repo.rollout || b.rollout) || !s.issues.some(i =>
+            i.flow?.repo === repo.id && i.flow.phase === "shipping"),
+            "Wait for the active release to finish before changing the target.", 409);
+          delete repo.rollout;
           if (b.provider) {
             const provider = byId(s.providers, b.provider, "Provider");
-            check(
-              provider.deployCapable,
-              "Start the provider with deployment and impact adapters.",
-            );
+            if (provider.harness === releaseRunner) {
+              const target = provider.targets?.find(t => t.repo === repo.id && t.id === b.rollout);
+              check(target, "Choose an advertised release target for this repository.");
+              repo.rollout = structuredClone(target);
+            } else {
+              check(!b.rollout && provider.deployCapable,
+                "Start the provider with deployment and impact adapters.");
+            }
           }
           if (b.cloudflare) repo.cloudflare = cloudflareTarget(storage, s, repo, b);
           else delete repo.cloudflare;
@@ -464,7 +476,7 @@ export async function command(
           check(s.providers.length < 40, "Provider limit reached.");
           if (pairing && b.automatic === true) {
             // Opening Providers must not reserve a machine or consume a slot.
-            const harness = choice(b.harness, harnesses, "harness");
+            const harness = choice(b.harness, [...harnesses, releaseRunner], "harness");
             s.setupCodes = (s.setupCodes || [])
               .filter(c => c.expires > now)
               .slice(-39);
@@ -474,7 +486,7 @@ export async function command(
           s.providers.push({
             id,
             name: field(b.name, "a provider name", 60),
-            harness: choice(b.harness, harnesses, "harness"),
+            harness: choice(b.harness, [...harnesses, releaseRunner], "harness"),
             machine: "",
             seen: 0,
             ...(pairing ? { pairing } : { hash: tokenHash(secret) }),
@@ -484,6 +496,15 @@ export async function command(
         case "provider.revoke": {
           const p = byId(s.providers, b.id, "Provider");
           check(!p.sample, "Sample providers belong to the demo.");
+          if (p.harness === releaseRunner) {
+            for (const r of s.runs.filter(r => r.targetProvider === p.id &&
+              ["Running", "Queued", "Paused"].includes(r.status))) {
+              r.status = "Queued";
+              markFailure(s, r, "The release runner was revoked. Check the target before retrying.");
+              delete r.lease;
+              delete r.expires;
+            }
+          }
           s.providers = s.providers.filter((x) => x.id !== p.id);
           for (const w of s.work || []) {
             if (w.planner?.provider !== p.id) continue;
@@ -567,7 +588,7 @@ export async function command(
           }
           r.status = "Cancelled";
           r.completed = now;
-          if (r.role === "deploy" && r.executor === "hosted")
+          if (r.role === "deploy")
             byId(s.releases, r.releaseId, "Release").deployStatus = "Cancelled";
           delete r.lease;
           delete r.expires;
@@ -768,7 +789,7 @@ export async function providerWork(storage, cred, action, b) {
     provider.seen = now;
     if (action === "claim") {
       registeredHarness = provider.harness;
-      const previousCatalog = JSON.stringify(provider.catalog);
+      const previousCatalog = JSON.stringify([provider.catalog, provider.targets, provider.deployCapable]);
       const previousProtocol = provider.protocol;
       const previousConcurrency = provider.concurrency;
       // Clients predating concurrent sessions advertise no limit.
@@ -777,15 +798,24 @@ export async function providerWork(storage, cred, action, b) {
         "Provider concurrency must be an integer from 1 to 256.");
       provider.concurrency = concurrency;
       provider.protocol = Number(b.protocol) || 1;
-      if (provider.protocol >= 4)
+      const runner = provider.harness === releaseRunner;
+      check(!b.targets || runner, "Pair a dedicated Release runner for deployment targets.");
+      if (runner) {
+        check(provider.protocol === 6, "Use the Bitbay release runner.");
+        try {
+          provider.targets = rolloutCatalog(b.targets);
+        } catch {
+          check(false, "Invalid release target catalog.");
+        }
+      } else if (provider.protocol >= 4)
         provider.catalog = providerCatalog(b, provider.harness);
       else delete provider.catalog;
-      provider.deployCapable = !!b.deployCapable;
+      provider.deployCapable = !runner && !!b.deployCapable;
       provider.machine = String(b.machine || "local").slice(0, 80);
       // Count and assign within the same conditional write, including retries
       // from simultaneous claims using the same provider credential.
       const full = providerSessions(s, provider, now).length >= concurrency;
-      if (!full && provider.protocol >= 5) {
+      if (!full && !runner && provider.protocol >= 5) {
         const pending = s.work?.find(
           (w) =>
             w.status === "queued" &&
@@ -824,6 +854,7 @@ export async function providerWork(storage, cred, action, b) {
             .filter(
               (r) =>
                 r.executor !== "hosted" &&
+                (!runner || (["deploy", "monitor"].includes(r.role) && r.targetProvider === provider.id)) &&
                 (!r.role || provider.protocol >= 2) &&
                 (["deploy", "monitor"].includes(r.role) ||
                   canClaimTemplate(provider, r.template)) &&
@@ -839,13 +870,27 @@ export async function providerWork(storage, cred, action, b) {
         const changed =
           previousConcurrency !== concurrency ||
           previousProtocol !== provider.protocol ||
-          previousCatalog !== JSON.stringify(provider.catalog);
+          previousCatalog !== JSON.stringify([provider.catalog, provider.targets, provider.deployCapable]);
         if (!changed && now - (provider.lastSaved || 0) < 30000)
           return undefined;
         provider.lastSaved = now;
         return { job: null, catalogChanged: changed };
       }
       const issue = byId(s.issues, job.issue, "Issue");
+      const release = job.releaseId && s.releases.find(x => x.id === job.releaseId);
+      if (runner) {
+        const repo = byId(s.repos, job.repo, "Repository");
+        if (!release?.rollout || release.targetProvider !== provider.id ||
+            !provider.targets.some(t => JSON.stringify(t) === JSON.stringify(release.rollout)) ||
+            release.head !== job.head || issue.flow?.approval?.head !== job.head ||
+            issue.flow.published !== release.id || issue.flow[job.role] !== job.id ||
+            repo.latestRelease !== release.id ||
+            (job.role === "deploy" && (repo.rollout?.id !== release.rollout.id || repo.deliveryProvider !== provider.id))) {
+          markFailure(s, job, "The approved release or runner configuration changed. Check the target.");
+          return { job: null, catalogChanged: true };
+        }
+        if (job.role === "deploy") release.deployStatus = "Running";
+      }
       job.base ||= byId(s.repos, job.repo, "Repository").refs.main;
       job.start ||= job.base;
       job.started ||= now;
@@ -875,6 +920,12 @@ export async function providerWork(storage, cred, action, b) {
         issue.id,
         job.id,
       );
+      if (runner) {
+        return { job: {
+          id: job.id, role: job.role, lease: token, repo: job.repo,
+          head: job.head, release, checkpoint: job.checkpoint,
+        } };
+      }
       return {
         job: {
           id: job.id,
@@ -886,9 +937,7 @@ export async function providerWork(storage, cred, action, b) {
           start: job.start,
           steers: job.steers || [],
           cycle: job.cycle,
-          release: job.releaseId
-            ? s.releases.find((x) => x.id === job.releaseId)
-            : null,
+          release: release || null,
           issue: issue.id,
           title: issue.title,
           description: issue.description,
@@ -939,6 +988,8 @@ export async function providerWork(storage, cred, action, b) {
     recordActivity(r, b.events);
     if (action === "heartbeat") {
       r.expires = now + 180000;
+      if (provider.harness === releaseRunner && b.checkpoint)
+        recordRollout(s, r, b.checkpoint);
       recordProviderUsage(r, b.usage, proof);
       if (b.message) logRun(r, String(b.message).slice(0, 700));
       const seen = new Set(Array.isArray(b.applied) ? b.applied : []);
@@ -1105,7 +1156,8 @@ export async function authorizeGit(storage, repo, token, context) {
   if (token.startsWith("rdp.")) {
     const cred = credentials(token, "rdp");
     check(cred.tenant === storage.workspaceId, "Wrong workspace credential.", 401);
-    const validate = (s) => check(s.providers.some((p) => p.id === cred.id && p.hash === cred.hash), "Provider token was revoked.", 401);
+    const validate = (s) => check(s.providers.some((p) => p.id === cred.id && p.hash === cred.hash &&
+      p.harness !== releaseRunner), "Provider token cannot access Git.", 401);
     validate((await readState(storage)).state);
     return { name: "Bitbay CLI", write: false, recheck: validate };
   }
@@ -1135,7 +1187,7 @@ export async function authorizeGit(storage, repo, token, context) {
           r.lease === cred.hash &&
           activeLease(r),
       );
-      check(r, "Run credential expired.", 401);
+      check(r && r.harness !== releaseRunner, "Run credential expired.", 401);
       return r;
     };
     const r = validate(state);

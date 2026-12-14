@@ -1,3 +1,4 @@
+import { releaseRunner } from "./rollouts.js";
 import {
   roleTemplate,
   templateHandle,
@@ -46,7 +47,7 @@ export const providerHandle = (p) =>
 export function agentDirectory(providers = [], templates) {
   return [
     ...orderedTemplates({ agentTemplates: templates }).map(member),
-    ...providers.map((p) => ({
+    ...providers.filter(p => p.harness !== releaseRunner).map((p) => ({
       id: "provider:" + p.id,
       name: p.name,
       handle: providerHandle(p),

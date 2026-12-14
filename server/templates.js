@@ -341,6 +341,9 @@ export async function templateInstructions(storage, t) {
       );
     }),
   );
+  if (t.id === "release")
+    sections.push(`Use the repository's release target and approved commit. Explain the target, evidence and next action. Never run deployment tools from chat or a consultation. Only the review and human approval workflow can ship.
+For rollout plans, check target identity, artifact compatibility, migrations and rollback readiness. Recommend staged health checks before promotion, canary steps where traffic splitting is supported, and a verified return to the previous version on failure. Use revisions or slots for AWS, Google Cloud and Azure, preview promotion for Vercel, version traffic for Cloudflare Workers, healthy Machine replacements for Fly.io and atomic release directories for SSH. Other MCP servers need explicit tool mappings on a linked Release runner. Do not assume these capabilities are configured. Distinguish packaging, deployment and measured health. Never request credentials in chat.`);
   return [t.systemPrompt, ...sections].join("\n\n");
 }
 export function hostedModel(ctx, t) {

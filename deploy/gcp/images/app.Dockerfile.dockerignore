@@ -17,6 +17,10 @@
 !cli/internal
 !cli/internal/provider
 !cli/internal/provider/runner.mjs
+!cli/rollout
+!cli/rollout/*.mjs
+!cli/rollout/bitbay-ssh.py
+!cli/rollout/release-targets.md
 !deploy
 !deploy/gcp
 !deploy/gcp/runtime

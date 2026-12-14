@@ -9,6 +9,18 @@ await mkdir("dist", { recursive: true });
 await rm("dist/assets", { force: true, recursive: true });
 await cp("public", "dist/assets", { recursive: true });
 await cp("cli/internal/provider/runner.mjs", "dist/assets/bitbay-provider.mjs");
+for (const file of ["bitbay-ssh.py", "release-targets.md"])
+  await cp("cli/rollout/" + file, "dist/assets/" + file);
+await build({
+  entryPoints: ["cli/rollout/index.mjs"],
+  outfile: "dist/assets/bitbay-release.mjs",
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+  minify: true,
+});
 // Deployments bundle verified binaries. Lightweight Node-only builds use the
 // same version on the official Bitbay host and still log in to this workspace.
 const bundled = existsSync(directory);
@@ -64,6 +76,10 @@ await build({
       "/workflow.js": await readFile("dist/assets/workflow.js", "utf8"),
       "/themes.css": await readFile("dist/assets/themes.css", "utf8"),
       "/team.js": await readFile("dist/assets/team.js", "utf8"),
+      "/rollouts.js": await readFile("dist/assets/rollouts.js", "utf8"),
+      "/bitbay-release.mjs": await readFile("dist/assets/bitbay-release.mjs", "utf8"),
+      "/bitbay-ssh.py": await readFile("dist/assets/bitbay-ssh.py", "utf8"),
+      "/release-targets.md": await readFile("dist/assets/release-targets.md", "utf8"),
       "/templates.js": await readFile("dist/assets/templates.js", "utf8"),
       "/app.js": await readFile("dist/assets/app.js", "utf8"),
       "/app.css": await readFile("dist/assets/app.css", "utf8"),

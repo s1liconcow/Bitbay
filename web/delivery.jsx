@@ -2,6 +2,7 @@ import { TemplateDetails } from "./templates.jsx";
 import { runHash, WorkStatus, UsageDetails } from "./activity.jsx";
 import { deliveryLanes } from "../public/workflow.js";
 import { templateRoster, templateIcons } from "../public/templates.js";
+import { approvalTarget, rolloutLabel, rolloutPlan } from "../public/rollouts.js";
 import { h } from "preact";
 import { useState, useEffect, useRef } from "preact/hooks";
 import { I, Button, CopyButton, Pill, ago } from "./ui.jsx";
@@ -226,6 +227,9 @@ export function ReleaseLink({ release, user }) {
         {release.cloudflare && (
           <small>Cloudflare · {release.deployStatus}</small>
         )}
+        {release.rollout && (
+          <small>{rolloutLabel(release.rollout)} · {release.deployStatus}</small>
+        )}
       </div>
       <a
         class="btn small"
@@ -383,12 +387,14 @@ export function Delivery({
   const site = repo?.cloudflare;
   const builder = data.runs.find(r => r.id === f.builder);
   const candidateBranch = f.candidate?.branch || (builder && reviewBranch(data, builder));
+  const rollout = repo?.rollout;
   const canLaunch =
     editable &&
-    site &&
+    (site || rollout) &&
     release &&
     !release.deploymentId &&
-    !release.targetProvider &&
+    (!release.targetProvider || (release.rollout && release.rollout.id === rollout?.id)) &&
+    (!release.cloudflare || site) &&
     repo.latestRelease === release.id &&
     ["shipped", "monitoring", "blocked"].includes(f.phase);
   const rank = i.stage === "Done" ? steps.length : steps.findIndex(l => l.id === i.lane);
@@ -422,6 +428,12 @@ export function Delivery({
           </p>
         )}
         <ReleaseLink release={release} user={user} />
+        {rollout && (canLaunch || f.phase === "approval") && (
+          <div class="note launch-note">
+            <p>Approval deploys to <strong>{rolloutLabel(rollout)}</strong>.</p>
+            <p>{rolloutPlan(rollout)}</p>
+          </div>
+        )}
         {site && (canLaunch || f.phase === "approval") && (
           <LaunchNotice
             key={site.id + f.candidate.head}
@@ -437,12 +449,12 @@ export function Delivery({
               onClick={() =>
                 act(
                   "delivery.launch",
-                  { id: i.id, release: release.id, targetId: site.id },
-                  "Cloudflare launch queued.",
+                  { id: i.id, release: release.id, targetId: approvalTarget(repo) },
+                  "Deployment queued.",
                 )
               }
             >
-              {release.deployStatus === "Failed"
+              {rollout ? (release.rollout ? "Retry deployment" : "Deploy release") : release.deployStatus === "Failed"
                 ? "Retry launch"
                 : "Launch on Cloudflare"}
             </Button>
@@ -460,13 +472,13 @@ export function Delivery({
                     cycle: f.cycle,
                     head: f.candidate.head,
                     reviewToken: f.reviewToken,
-                    targetId: site?.id || null,
+                    targetId: approvalTarget(repo) || null,
                   },
                   "Release approved.",
                 )
               }
             >
-              {site ? "Approve and launch" : "LGTM and ship"}
+              {site ? "Approve and launch" : rollout ? "Approve and deploy" : "LGTM and ship"}
             </Button>
           )}
           {editable && !["waiting", "shipping"].includes(f.phase) && (

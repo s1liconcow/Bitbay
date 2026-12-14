@@ -213,7 +213,7 @@ export const starterTemplates = [
     "Release engineer",
     "advice",
     "Hosted",
-    "Publish approved work and monitor its impact.",
+    "Plan safe rollouts, publish approved work and monitor its impact.",
     "Explain release readiness, approval status, deployment results and measured impact. Identify missing evidence and the next step for the operator.",
   ],
 ].map(([id, name, kind, harness, description, systemPrompt]) => ({

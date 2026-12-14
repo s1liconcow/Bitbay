@@ -6,6 +6,7 @@ import {
 } from "./templates.jsx";
 import { templateHandle, templateRoster, workflowAgent, templateIcons } from "../public/templates.js";
 import { projectRepos } from "../public/skills.js";
+import { releaseRunner, rolloutLabel, rolloutPlan } from "../public/rollouts.js";
 import { Delivery, Session } from "./delivery.jsx";
 import { CliSetup } from "./cli-setup.jsx";
 import { GitHubConnect, GitHubSync } from "./github.jsx";
@@ -215,18 +216,23 @@ function Search({ data, go, open, editable, user, initialQuery }) {
 }
 function ReleaseSettings({ data, repo, finish, open, selectCloudflare, selectApp }) {
   const connection = data.integrations.find((c) => c.kind === "cloudflare");
+  const profiles = repo.skillLibrary ? [] : data.providers.flatMap(p =>
+    (p.targets || []).filter(t => t.repo === repo.id).map(t => ({ ...t, runner: p })));
   const [target, setTarget] = useState(
     selectCloudflare || repo.cloudflare
       ? "cloudflare"
-      : repo.deliveryProvider || "",
+      : repo.rollout?.id || repo.deliveryProvider || "",
   );
+  const profile = profiles.find(t => t.id === target);
   const cloudflare = target === "cloudflare";
   const [app, setApp] = useState(!!(selectApp || repo.cloudflare?.app));
   const canUse = key => !connection?.oauth || connection.appAccess?.[key];
+  const unavailable = target && !profile && !cloudflare &&
+    !data.providers.some(p => p.id === target && p.deployCapable);
   return (
     <Form
       label="Save release target"
-      disabled={cloudflare && !connection}
+      disabled={unavailable || (cloudflare && !connection)}
       submit={(b) =>
         finish(
           "repo.delivery",
@@ -235,7 +241,7 @@ function ReleaseSettings({ data, repo, finish, open, selectCloudflare, selectApp
             ...(cloudflare
               ? { cloudflare: connection.id, directory: b.directory,
                   ...(app && { app: { sqlite: !!b.sqlite, objects: !!b.objects } }) }
-              : { provider: target }),
+              : profile ? { provider: profile.runner.id, rollout: profile.id } : { provider: target }),
           },
           "Release target updated.",
         )
@@ -247,9 +253,13 @@ function ReleaseSettings({ data, repo, finish, open, selectCloudflare, selectApp
           onChange={(e) => setTarget(e.currentTarget.value)}
         >
           <option value="">Workspace release registry</option>
+          {unavailable && <option disabled value={target}>Previous target unavailable</option>}
           {!repo.skillLibrary && (
             <option value="cloudflare">Cloudflare MCP · Workers</option>
           )}
+          {profiles.map(t => (
+            <option value={t.id}>{rolloutLabel(t)} · {t.runner.name}</option>
+          ))}
           {data.providers
             .filter((p) => p.deployCapable)
             .map((p) => (
@@ -328,12 +338,26 @@ function ReleaseSettings({ data, repo, finish, open, selectCloudflare, selectApp
             </Button>
           </div>
         )
+      ) : profile ? (
+        <div class="note launch-note">
+          <p>{rolloutPlan(profile)}</p>
+          <p>Each approval sends the reviewed release to <strong>{profile.runner.name}</strong>.
+            {repo.latestRelease && " Open the issue to deploy the latest approved archive."}</p>
+        </div>
       ) : (
         <p class="note">
           The registry publishes a versioned ZIP. Providers configured with
           deployment and impact commands can also ship to your deployment
           target.
         </p>
+      )}
+      {!repo.skillLibrary && !cloudflare && (
+        <div>
+          <p class="note">For AWS, Google Cloud, Azure, Vercel, Cloudflare, Fly.io, SSH or another MCP server, link a release runner with a target for <strong>{repo.id}</strong>.</p>
+          <Button type="button" icon="link" onClick={() => open("linkProvider", null, { release: true })}>
+            Link release runner
+          </Button>
+        </div>
       )}
     </Form>
   );
@@ -1000,10 +1024,13 @@ export function Dialog({
           />
         </Field>
         <Field label="Local harness">
-          {choices(harnesses, harnesses[0], "harness")}
+          {choices([...harnesses, releaseRunner], m.release ? releaseRunner : harnesses[0], "harness")}
         </Field>
         <p class="note">
-          Your machine polls for work. Model credentials stay on that machine.
+          Choose Release runner for MCP or SSH deployments. Prepare a private{" "}
+          <code>targets.json</code> with the{" "}
+          <a href="/release-targets.md" target="_blank" rel="noopener">setup guide</a>.
+          Credentials stay on the machine.
         </p>
       </Form>
     );
@@ -1015,6 +1042,7 @@ export function Dialog({
         <p>
           {provider.harness} · {provider.machine || "Awaiting first connection"}
         </p>
+        {provider.targets?.map(t => <p class="note">{t.repo} → {rolloutLabel(t)}. {rolloutPlan(t)}</p>)}
         <p class="note">
           {provider.sample
             ? "Sample provider in the demo workspace."

@@ -639,3 +639,31 @@ test("an Appearance link previews a saved custom theme, applies it and restores 
   await page.reload();
   await page.locator(".theme-choice").filter({ hasText: "Tidepool" }).waitFor();
 });
+
+test("release settings offer repository-specific runners and explain traffic and rollback before saving", async t => {
+  const page = await workspace(t, "repo/vector-api", 390);
+  await page.route("**/api/state*", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.user, { role: "owner", demo: false, workspaceId: "" });
+    json.state.providers.push({
+      id: "runner", harness: "Release runner", name: "West",
+      targets: ["vector-api", "infra-kit"].map((repo, n) => ({
+        id: String(n).repeat(64), repo, name: repo + "-prod", platform: "Azure",
+        transport: "MCP", steps: [10, 100], rollback: true,
+      })),
+    });
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Release target" }).click();
+  const dialog = page.getByRole("dialog");
+  const select = dialog.getByLabel(/Ship approved releases/);
+  assert.equal(await select.locator("option").filter({ hasText: "infra-kit" }).count(), 0);
+  await select.selectOption("0".repeat(64));
+  await dialog.getByText(/10% → 100%.*Roll back/).waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await dialog.getByRole("button", { name: "Link release runner" }).click();
+  assert.equal(await dialog.getByLabel("Local harness").inputValue(), "Release runner");
+  assert.equal(await dialog.getByRole("link", { name: "setup guide" }).getAttribute("href"), "/release-targets.md");
+});

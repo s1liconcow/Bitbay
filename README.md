@@ -186,6 +186,14 @@ For a self-hosted deployment you can configure an OAuth App with callback `<orig
 
 Sync is manual and fast-forward only. If both sides changed, merge them with a Git client, push the merge to one side and sync again. Each link covers one branch pair. Other branches, tags, Git LFS data and submodule repositories stay separate. A Bitbay review branch under `runs/` can be pushed to the matching branch on GitHub. Pulling into a review branch is disabled to preserve the candidate under review. Bitbay supports up to 1,200 Git objects and 16 MiB of expanded history per branch, with an 8 MiB limit per GitHub pack and per object.
 
+## Deploy through MCP or SSH
+
+A workspace admin can link a **Release runner** under **Providers** and select one of its destinations in **Repositories → Release target**. Use a deployment-capable MCP server for AWS, Google Cloud, Microsoft Azure, Vercel, Cloudflare, Fly.io or another platform, or use OpenSSH directly. Tool names and inputs are configured on the runner. The optional runner uses Node.js 22+ and operates independently of the model providers.
+
+Ask `@release` about the plan or status. The review message and issue show the destination and traffic steps before approval. The runner checks the reviewed ZIP, gates promotion on version-specific health checks and can verify rollback after an unhealthy traffic shift. The existing impact monitor continues after deployment.
+
+See the [setup guide, tool mappings and SSH example](cli/rollout/release-targets.md). The hosted Cloudflare path below works without a runner.
+
 ## Launch a site or app with Cloudflare MCP
 
 1. In a private workspace, open **Integrations → Connect Cloudflare MCP** as an admin or owner. Select **Authorize Cloudflare** and approve access in Cloudflare. Choose an authorized account and connect it. Set up a workers.dev subdomain in Cloudflare first.

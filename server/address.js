@@ -218,6 +218,7 @@ export async function handleAddress(ctx, storage, job, guard) {
   const local = template && template.harness !== "Hosted";
   let answer = "";
   const statusQuestion =
+    (job.role === "release" && /\b(plan|readiness|risks?|rollout|roll out|rollback|roll back)\b/i.test(job.body)) ||
     /\?|\b(status|progress|inspect|summari[sz]e|update me|what|how far|show me|findings|report back)\b/i.test(
       job.body,
     );
@@ -235,6 +236,10 @@ export async function handleAddress(ctx, storage, job, guard) {
     (!job.issue || statusQuestion)
   ) {
     const issue = state.issues.find((i) => i.id === job.issue);
+    const flow = issue?.flow;
+    const repo = state.repos.find(r => r.id === (flow?.repo ||
+      state.channels.find(c => c.id === job.channel)?.repo));
+    const published = state.releases?.find(r => r.id === flow?.published);
     const name =
       template?.name ||
       state.providers.find((p) => "provider:" + p.id === job.role)?.name ||
@@ -293,6 +298,18 @@ export async function handleAddress(ctx, storage, job, guard) {
           history,
           issue: issue?.title,
           phase: issue?.flow?.phase,
+          ...(job.role === "release" && repo && {
+            delivery: {
+              repository: repo.id,
+              target: published?.rollout || published?.cloudflare?.url ||
+                flow?.approval?.rollout || flow?.approval?.cloudflare?.url || repo.rollout ||
+                repo.cloudflare?.url || (repo.deliveryProvider ? "Provider adapters" : "Workspace ZIP"),
+              approvedHead: flow?.approval?.head,
+              deploymentId: published?.deploymentId,
+              deployStatus: published?.deployStatus,
+              error: flow?.error,
+            },
+          }),
           evidence,
         }),
       },
@@ -361,7 +378,7 @@ export async function handleAddress(ctx, storage, job, guard) {
             (member || role === "developer"
               ? f.builder
               : role === "release"
-                ? f.monitor || f.release
+                ? f.monitor || f.deploy || f.release
                 : f.reviews[role]),
         );
     if (statusQuestion && job.operation !== "revise")

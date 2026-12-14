@@ -8,6 +8,7 @@ import { configureTemplate, selectedTemplates } from "./templates.js";
 import { laneFor, boardLanes, deliveryLanes } from "../public/workflow.js";
 import { projectRepos } from "../public/skills.js";
 import { cloudflareInstructions, launchDescription } from "./cloudflare.js";
+import { approvalTarget, releaseRunner, rolloutLabel, rolloutPlan } from "../public/rollouts.js";
 
 export function logRun(r, text, kind = "event", actor) {
   r.log ||= [];
@@ -142,12 +143,14 @@ function build(s, i, lane, opts = {}) {
   const routing = f.routing || {};
   f.phase = "building";
   const selected = routing.provider && byId(s.providers, routing.provider, "Provider");
+  check(selected?.harness !== releaseRunner && routing.harness !== releaseRunner,
+    "A release runner cannot build candidates.");
   const intended = routing.builderIdentity ||
     selectedTemplates(s, [routing.builderTemplate || lane.templates?.[opts.index || 0]])[0];
   check(intended.kind === "implementation", "Choose an implementation agent for " + lane.name + ".", 409);
   const developer = routing.builderTemplate ? intended : starterRuntime(s, intended);
   const linked = developer.autoRoute && !routing.harness && !selected &&
-    s.providers.find(p => !p.sample && p.protocol >= 2 && p.seen > Date.now() - 120000);
+    s.providers.find(p => !p.sample && p.harness !== releaseRunner && p.protocol >= 2 && p.seen > Date.now() - 120000);
   const harness = routing.harness || selected?.harness || linked?.harness;
   const builder = harness ? {
     ...developer, harness, providerId: selected?.id || "",
@@ -467,15 +470,17 @@ export function completeReview(s, i, r, report) {
     runs.map((x) => x.template?.name || agentName(x.role)).join(", ");
   f.phase = blocking.length ? "changes" : "approval";
   f.reviewToken = crypto.randomUUID();
-  const site = byId(s.repos, f.repo, "Repository").cloudflare;
-  f.reviewTarget = site?.id;
+  const repo = byId(s.repos, f.repo, "Repository");
+  const { cloudflare: site, rollout } = repo;
+  f.reviewTarget = approvalTarget(repo);
   const message = blocking.length
     ? "Changes requested by " +
       names(blocking) +
       ". Reply with revision instructions."
     : names(all) +
       " have signed off. React :lgtm: to this message to ship, or reply with revisions." +
-      (site ? launchDescription(site) : "");
+      (site ? launchDescription(site) : rollout
+        ? " Approval deploys to " + rolloutLabel(rollout) + ". " + rolloutPlan(rollout) : "");
   f.approvalMessage = flowPost(s, i, "chief", i.id + " · " + message, {
     decision: true,
     head: r.head,
@@ -613,10 +618,11 @@ export function approve(s, i, user, b) {
   // The issue dialog can explicitly confirm a newer configuration.
   const targetId = b.targetId === undefined ? f.reviewTarget : b.targetId;
   check(
-    (targetId ?? null) === (repo.cloudflare?.id ?? null),
-    "The Cloudflare release target changed. Confirm the destination in the issue.",
+    (targetId ?? null) === (approvalTarget(repo) ?? null),
+    "The release target changed. Confirm the destination in the issue.",
     409,
   );
+  if (repo.rollout) checkRollout(s, repo);
   check(
     repo.refs.main === c.base && repo.refs[c.branch] === c.head,
     "The reviewed Git heads changed. Request a revision.",
@@ -629,6 +635,7 @@ export function approve(s, i, user, b) {
     head: c.head,
     cycle: f.cycle,
     targetProvider: repo.deliveryProvider || null,
+    ...(repo.rollout ? { rollout: structuredClone(repo.rollout) } : {}),
     ...(repo.cloudflare ? { cloudflare: repo.cloudflare } : {}),
   };
   f.phase = "shipping";
@@ -661,9 +668,9 @@ export function markFailure(s, r, reason) {
     return;
   }
   r.status = "Failed";
-  if (r.role === "deploy" && r.executor === "hosted") {
+  if (r.role === "deploy") {
     const release = s.releases?.find((x) => x.id === r.releaseId);
-    if (release) release.deployStatus = "Failed";
+    if (release && release.deployStatus !== "Rolled back") release.deployStatus = "Failed";
   }
   r.completed = Date.now();
   r.summary = String(reason).slice(0, 1500);
@@ -682,6 +689,7 @@ export function published(s, i, r, release) {
     repo = byId(s.repos, f.repo, "Repository");
   check(
     f.phase === "shipping" &&
+      f.approval.rollout?.id === repo.rollout?.id &&
       f.release === r.id &&
       f.approval.head === r.head &&
       repo.refs.main === c.base &&
@@ -689,6 +697,7 @@ export function published(s, i, r, release) {
     "The approved candidate changed. Request a revision.",
     409,
   );
+  if (f.approval.rollout) checkRollout(s, repo);
   (s.releases ||= []).unshift(release);
   repo.refs.main = r.head;
   repo.latestRelease = release.id;
@@ -706,33 +715,40 @@ export function published(s, i, r, release) {
   if (f.approval.cloudflare) {
     queueCloudflare(s, i, release, f.approval.cloudflare, f.approval.name);
   } else if (f.approval.targetProvider) {
-    const p = byId(s.providers, f.approval.targetProvider, "Release provider");
-    release.targetProvider = p.id;
-    release.target = "provider";
-    release.deployStatus = "Queued";
-    f.phase = "shipping";
-    i.stage = "In review";
-    const deploy = newRun(s, i, "deploy", {
-      executor: "local",
-      harness: p.harness,
-      targetProvider: p.id,
-      base: r.head,
-      start: r.head,
-      head: r.head,
-      releaseId: release.id,
-    });
-    f.deploy = deploy.id;
-    flowPost(
-      s,
-      i,
-      "release",
-      i.id + " is packaged. " + p.name + " is deploying the approved commit.",
-      {
-        run: deploy.id,
-        release: release.id,
-      },
-    );
+    queueProvider(s, i, release, f.approval.targetProvider, f.approval.rollout);
   } else startMonitor(s, i, r, release);
+}
+function checkRollout(s, repo) {
+  const p = byId(s.providers, repo.deliveryProvider, "Release runner");
+  check(p.targets?.some(t => JSON.stringify(t) === JSON.stringify(repo.rollout)),
+    "The runner configuration changed. Select a release target again.", 409);
+  check(!s.runs.some(r => r.repo === repo.id && r.role === "deploy" &&
+    ["Queued", "Running", "Paused"].includes(r.status)),
+    "A deployment is already in progress for this repository.", 409);
+}
+function queueProvider(s, i, release, id, rollout) {
+  const f = i.flow, p = byId(s.providers, id, "Release provider");
+  release.targetProvider = p.id;
+  release.target = "provider";
+  if (rollout) release.rollout = structuredClone(rollout);
+  release.deployStatus = "Queued";
+  f.phase = "shipping";
+  delete f.error;
+  i.stage = "In review";
+  const deploy = newRun(s, i, "deploy", {
+    executor: "local",
+    harness: p.harness,
+    targetProvider: p.id,
+    base: release.head,
+    start: release.head,
+    head: release.head,
+    releaseId: release.id,
+  });
+  f.deploy = deploy.id;
+  flowPost(s, i, "release", i.id + " is packaged. " + p.name +
+    " is deploying the approved commit" + (rollout ? " to " + rolloutLabel(rollout) : "") + ".",
+    { run: deploy.id, release: release.id });
+  return { id: deploy.id };
 }
 function queueCloudflare(s, i, release, target, name) {
   const f = i.flow;
@@ -786,8 +802,8 @@ export function launchRelease(s, i, user, b) {
   const release = byId(s.releases || [], b.release, "Release");
   const repo = byId(s.repos, release.repo, "Repository");
   check(
-    repo.cloudflare && repo.cloudflare.id === b.targetId,
-    "Confirm the Cloudflare release target.",
+    b.targetId && approvalTarget(repo) === b.targetId,
+    "Confirm the release target.",
     409,
   );
   check(
@@ -796,7 +812,8 @@ export function launchRelease(s, i, user, b) {
       f.cycle === release.cycle &&
       repo.latestRelease === release.id &&
       f.repo === repo.id &&
-      !release.targetProvider &&
+      (!release.targetProvider || (release.rollout && release.rollout.id === repo.rollout?.id)) &&
+      (!release.cloudflare || repo.cloudflare) &&
       !release.deploymentId &&
       ["shipped", "monitoring", "blocked"].includes(f.phase),
     "Choose the latest approved, undeployed release.",
@@ -806,6 +823,10 @@ export function launchRelease(s, i, user, b) {
   if (monitor && ["Queued", "Running", "Paused"].includes(monitor.status))
     monitor.status = "Cancelled";
   f.monitor = null;
+  if (repo.rollout) {
+    checkRollout(s, repo);
+    return queueProvider(s, i, release, repo.deliveryProvider, repo.rollout);
+  }
   return queueCloudflare(s, i, release, repo.cloudflare, user.name);
 }
 function startMonitor(s, i, r, release) {
@@ -837,7 +858,8 @@ function startMonitor(s, i, r, release) {
     i.id +
       " shipped at " +
       r.head.slice(0, 10) +
-      (release.cloudflare ? " on Cloudflare. " + release.url : ".") +
+      (release.cloudflare ? " on Cloudflare. " + release.url :
+        release.rollout ? " to " + rolloutLabel(release.rollout) + "." : ".") +
       " Impact monitoring is live.",
     { run: m.id, release: release.id },
   );
@@ -845,12 +867,17 @@ function startMonitor(s, i, r, release) {
 export function finishAdapter(s, i, r, b) {
   const release = byId(s.releases, r.releaseId, "Release");
   if (b.failed) {
-    release.deployStatus =
-      r.role === "deploy" ? "Failed" : release.deployStatus;
+    if (r.role === "deploy" && release.rollout?.rollback &&
+        r.checkpoint?.pending === "rollback" && b.rolledBack === true)
+      release.deployStatus = "Rolled back";
     markFailure(s, r, b.summary || "Release adapter failed.");
     return;
   }
   if (r.role === "deploy") {
+    if (release.rollout)
+      check(r.checkpoint && !r.checkpoint.pending && r.checkpoint.deploymentId === b.deploymentId &&
+        r.checkpoint.index === release.rollout.steps.length - 1,
+        "Complete the approved rollout before shipping.", 409);
     check(
       typeof b.deploymentId === "string" &&
         b.deploymentId.length > 0 &&
@@ -910,6 +937,22 @@ export function finishAdapter(s, i, r, b) {
     sample,
     String(b.summary || JSON.stringify(metrics)).slice(0, 1800),
   );
+}
+export function recordRollout(s, run, checkpoint) {
+  const { deploymentId, index, pending } = checkpoint;
+  const { steps, rollback } = byId(s.releases, run.releaseId, "Release").rollout;
+  const prev = run.checkpoint;
+  const expected = prev?.pending === "promote" && !pending ? prev.index + 1 : prev?.index ?? -1;
+  check(
+    run.role === "deploy" && typeof deploymentId === "string" &&
+      /^[a-zA-Z0-9_.:/-]{1,160}$/.test(deploymentId) &&
+      (!prev || deploymentId === prev.deploymentId) && index === expected &&
+      (!pending || (pending === "promote" && index + 1 < steps.length) ||
+        (pending === "rollback" && rollback && (index >= 0 || !steps.length))) &&
+      (!prev?.pending || pending === prev.pending || (prev.pending === "promote" && !pending)),
+    "Invalid rollout progress.", 409,
+  );
+  run.checkpoint = { deploymentId, index, ...(pending && { pending }) };
 }
 export function observeImpact(s, i, r, release, sample, summary) {
   let count = 3;

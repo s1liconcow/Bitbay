@@ -2,6 +2,7 @@ import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Button, CopyButton, I } from "./ui.jsx";
 import { hasRole } from "../public/permissions.js";
+import { releaseRunner } from "../public/rollouts.js";
 
 function detectPlatform(nav) {
   const hint = nav.userAgentData?.platform || nav.platform || "";
@@ -56,6 +57,23 @@ export function CliSetup({ platform: [choice, select], pairing, provider, renew,
       <div class="dialog-body cli-setup">
         <p role="status">This setup command has expired.</p>
         <Button primary icon="link" onClick={renew}>Create new setup command</Button>
+      </div>
+    );
+  }
+  if (pairing && provider.harness === releaseRunner) {
+    const command = "echo " + pairing.code + " | node bitbay-release.mjs targets.json --pair " + location.origin;
+    return (
+      <div class="dialog-body cli-setup">
+        <h2>Connect your release runner</h2>
+        <p>Use Node.js 22 or newer. Save the <a href="/bitbay-release.mjs" download>release runner</a> and
+          your <code>targets.json</code> in a private folder outside the repository. See the{" "}
+          <a href="/release-targets.md" target="_blank" rel="noopener">MCP and SSH setup guide</a>.</p>
+        <p>Run once in that folder. Keep the command private. It expires in 10 minutes.</p>
+        <div class="cli-command cli-install">
+          <code>{command}</code>
+          <CopyButton value={command} description="Copy setup command" />
+        </div>
+        <p>Leave the runner online and select the destination under Repositories → Release target.</p>
       </div>
     );
   }

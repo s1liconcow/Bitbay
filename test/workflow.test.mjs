@@ -6363,3 +6363,162 @@ test("custom themes are scoped, revision checked, validated and safe to retry", 
     assert.equal((await call({ name: role, design: tidepool })).status, role === "admin" ? 200 : 403);
   }
 });
+
+test("release runners pin advertised targets at review and resume only the approved rollout", async t => {
+  const model = deliveryModel();
+  let consultation;
+  const f = await fixture({ AI: { run(name, input) {
+    if (input.response_format) return model.run(name, input);
+    consultation = input.messages;
+    return { response: "Review the staged version before shifting traffic." };
+  } } });
+  t.after(f.close);
+  await f.doCommand("repo.create", { name: "checkout" });
+  const p = await f.doCommand("provider.create", { name: "West", harness: "Release runner" });
+  const cred = credentials(p.token, "rdp");
+  const target = {
+    id: "b".repeat(64), name: "prod", platform: "AWS", repo: "checkout",
+    transport: "MCP", steps: [10, 100], rollback: true, secret: "never-store",
+  };
+  const claim = async (config = target) => (await providerWork(f.storage, cred, "claim",
+    { protocol: 6, targets: [config] })).job;
+  await assert.rejects(claim({ ...target, steps: [100, 50] }), /Invalid release target/);
+  await claim();
+  const state = async () => (await readState(f.storage)).state;
+  assert.ok(!JSON.stringify(await state()).includes("never-store"));
+  assert.equal((await f.api("/api/cli", { command: "repos.list" },
+    { Authorization: "Bearer " + p.token })).status, 403);
+  const save = { repo: target.repo, provider: p.id, rollout: target.id };
+  const post = (type, args) => f.api("/api/command", { type, ...args, requestId: crypto.randomUUID() });
+  assert.equal((await post("repo.delivery", { ...save, rollout: "bad" })).status, 400);
+  await f.doCommand("repo.delivery", save);
+  await f.doCommand("message.post", { channel: "engineering", body: "/issue Add a readiness marker" });
+  const s = await state(), issue = s.issues[0], flow = issue.flow;
+  assert.equal(flow.phase, "approval");
+  const review = s.messages.find(m => m.id === flow.approvalMessage);
+  assert.match(review.body, /AWS · prod.*10% → 100%/);
+  await f.doCommand("message.post", {
+    channel: "engineering", parent: flow.thread, body: "@release Plan a graceful rollout",
+  });
+  assert.match(consultation[0].content, /canary steps/);
+  assert.equal(JSON.parse(consultation[1].content).delivery.target.name, "prod");
+  assert.equal((await state()).issues[0].flow.phase, "approval");
+  assert.equal(await claim(), null);
+  await f.doCommand("repo.delivery", { repo: target.repo });
+  const approve = { id: issue.id, cycle: flow.cycle, head: flow.candidate.head, reviewToken: flow.reviewToken };
+  assert.equal((await post("delivery.approve", approve)).status, 409);
+  await f.doCommand("repo.delivery", save);
+  const targetId = p.id + "/" + target.id;
+  await f.doCommand("delivery.approve", { ...approve, targetId });
+  assert.equal((await post("repo.delivery", { repo: target.repo })).status, 409);
+  const deploy = await claim();
+  assert.equal(deploy.role, "deploy");
+  assert.equal(deploy.head, flow.candidate.head);
+  assert.equal(deploy.release.rollout.id, target.id);
+  for (const key of ["agentToken", "gitToken", "template", "steers", "prompt"]) assert.ok(!(key in deploy));
+  const act = (job, action, body) => providerWork(f.storage, cred, action,
+    { run: job.id, lease: job.lease, ...body });
+  const checkpoint = { deploymentId: "version-5", index: -1 };
+  await act(deploy, "heartbeat", { checkpoint });
+  await assert.rejects(act(deploy, "finish", { deploymentId: "version-5" }), /Complete the approved rollout/);
+  await transact(f.storage, null, s => {
+    s.runs.find(r => r.id === deploy.id).expires = 0;
+    return {};
+  });
+  const resumed = await claim();
+  assert.deepEqual(resumed.checkpoint, checkpoint);
+  await assert.rejects(act(deploy, "finish", { failed: true }), /lease expired/);
+  await assert.rejects(act(resumed, "heartbeat", { checkpoint: { ...checkpoint, index: 1 } }), /Invalid rollout/);
+  await act(resumed, "heartbeat", { checkpoint: { ...checkpoint, pending: "promote" } });
+  await act(resumed, "heartbeat", { checkpoint: { ...checkpoint, index: 0 } });
+  await act(resumed, "heartbeat", { checkpoint: { ...checkpoint, index: 0, pending: "rollback" } });
+  await act(resumed, "finish", { failed: true, rolledBack: true, summary: "Previous version restored." });
+  const failed = (await state()).releases[0];
+  assert.equal(failed.deployStatus, "Rolled back");
+  assert.equal((await state()).issues[0].flow.phase, "blocked");
+  await f.doCommand("delivery.launch", { id: issue.id, release: failed.id, targetId });
+  assert.equal(await claim({ ...target, id: "c".repeat(64) }), null);
+  assert.match((await state()).issues[0].flow.error, /configuration changed/);
+});
+
+test("a paired release runner stages the reviewed ZIP through HTTP MCP, shifts traffic and measures live health", { timeout: 30000 }, async t => {
+  const f = await fixture({ AI: deliveryModel() });
+  t.after(f.close);
+  const calls = [];
+  let percent = 0;
+  const mcp = await server(async (req, res) => {
+    if (req.method !== "POST") { res.writeHead(405).end(); return; }
+    let raw = "";
+    for await (const b of req) raw += b;
+    const rpc = JSON.parse(raw);
+    if (rpc.id == null) { res.writeHead(202).end(); return; }
+    let result;
+    if (rpc.method === "initialize") result = {
+      protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} },
+      serverInfo: { name: "fixture", version: "1" },
+    };
+    if (rpc.method === "tools/list") result = {
+      tools: ["upload", "route", "probe"].map(name => ({ name, inputSchema: { type: "object" } })),
+    };
+    if (rpc.method === "tools/call") {
+      const { name, arguments: args } = rpc.params;
+      calls.push({ name, args, auth: req.headers.authorization });
+      if (name === "route") percent = args.share;
+      result = { content: [], structuredContent: {
+        release: { version: "app-42" }, percent, state: "READY", metrics: { requests: 14 },
+      } };
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+  });
+  t.after(mcp.close);
+  const dir = await mkdtemp(path.join(os.tmpdir(), "release-runner-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const file = path.join(dir, "targets.json");
+  await writeFile(file, JSON.stringify({ targets: [{
+    name: "shop-prod", platform: "Google Cloud", repo: "shop", steps: [5, 50, 100],
+    mcp: { url: mcp.origin, headers: { Authorization: "Bearer operator-only" } },
+    tools: {
+      stage: { name: "upload", arguments: { ref: "$commit", zip: "$archiveBase64", key: "$idempotencyKey" },
+        result: { deploymentId: "release.version" } },
+      promote: { name: "route", arguments: { id: "$deploymentId", share: "$percent", key: "$idempotencyKey" } },
+      check: { name: "probe", arguments: { id: "$deploymentId" },
+        result: { deploymentId: "release.version", healthy: { path: "state", equals: "READY" },
+          percent: "percent", metrics: "metrics" } },
+    },
+  }] }));
+  await f.doCommand("repo.create", { name: "shop" });
+  const p = await f.doCommand("provider.pair", { automatic: true, harness: "Release runner" });
+  const child = spawn(process.execPath, [process.env.BITBAY_TEST_RUNNER || "cli/rollout/index.mjs", file, "--pair", f.origin]);
+  child.stdin.end(p.code);
+  t.after(() => child.kill());
+  let error = "";
+  child.stderr.on("data", b => error += b);
+  async function until(condition) {
+    for (let n = 0; n < 150; n++) {
+      const s = (await readState(f.storage)).state;
+      if (condition(s)) return s;
+      assert.equal(child.exitCode, null, error);
+      assert.notEqual(s.issues[0]?.flow?.phase, "blocked", s.issues[0]?.flow?.error);
+      await delay(80);
+    }
+    assert.fail("Runner timed out. " + error);
+  }
+  const target = (await until(s => s.providers[0]?.targets)).providers[0].targets[0];
+  await f.doCommand("repo.delivery", { repo: "shop", provider: p.id, rollout: target.id });
+  await f.doCommand("message.post", { channel: "engineering", body: "/issue Add a readiness marker" });
+  const s = (await readState(f.storage)).state;
+  assert.equal(calls.length, 0);
+  await f.doCommand("message.react", { id: s.issues[0].flow.approvalMessage, emoji: "lgtm", on: true });
+  const done = await until(s => s.releases?.[0]?.lastSample);
+  const release = done.releases[0];
+  assert.equal(release.deploymentId, "app-42");
+  assert.equal(release.lastSample.metrics.requests, 14);
+  assert.equal(release.deployStatus, "Shipped");
+  assert.equal(calls[0].args.ref, release.head);
+  assert.equal(createHash("sha256").update(Buffer.from(calls[0].args.zip, "base64")).digest("hex"), release.sha);
+  assert.deepEqual(calls.map(c => c.name), ["upload", "probe", "route", "probe", "route", "probe", "route", "probe", "probe"]);
+  assert.deepEqual(calls.filter(c => c.name === "route").map(c => c.args.share), [5, 50, 100]);
+  assert.ok(calls.every(c => c.auth === "Bearer operator-only"));
+  assert.ok(!JSON.stringify(done).includes("operator-only"));
+});

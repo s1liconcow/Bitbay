@@ -1,3 +1,4 @@
+import { releaseRunner } from "../public/rollouts.js";
 import { agentName } from "../public/team.js";
 import { runHash, WorkStatus } from "./activity.jsx";
 import { hasRole } from "../public/permissions.js";
@@ -159,7 +160,7 @@ function AutomaticSetup({ data, cliPlatform, mutate, user }) {
         <select class="control" aria-label="Setup method and local harness"
           style={{ width: "auto" }} value={harness}
           onChange={e => { setResult(null); choose(e.target.value); }}>
-          {harnesses.map(name => <option value={name}>{name}</option>)}
+          {[...harnesses, releaseRunner].map(name => <option value={name}>{name}</option>)}
           <option value="">Manual setup</option>
         </select>
       </div>
@@ -168,7 +169,7 @@ function AutomaticSetup({ data, cliPlatform, mutate, user }) {
         : !pairing ? <p role="status">Creating your private setup command…</p>
         : <>
             <CliSetup key={pairing.id} platform={cliPlatform} pairing={pairing}
-              provider={provider || { awaitingPairing: true }} renew={renew} inline />
+              provider={provider || { awaitingPairing: true, harness }} renew={renew} inline />
             {provider && <Button onClick={renew}>Connect another machine</Button>}
           </>}
     </section>
@@ -297,21 +298,21 @@ export function Repository({ data, id, api, open, editable, user, initialBranch,
               {github ? "Sync with GitHub" : "Connect GitHub"}
             </Button>
           )}
-          {latest?.cloudflare && latest.url ? (
+          {(latest?.cloudflare || latest?.rollout) && latest.url ? (
             <a
               class="btn"
               href={latest.url}
               target="_blank"
               rel="noopener noreferrer"
             >
-              Open site <I n="up" size={14} />
+              {latest.rollout ? "Deployment" : "Open site"} <I n="up" size={14} />
             </a>
           ) : (
-            repo?.cloudflare &&
+            (repo?.cloudflare || repo?.rollout) &&
             latest &&
-            !latest.targetProvider && (
+            (!latest.targetProvider || latest.rollout) && (
               <Button icon="cloud" onClick={() => open("issue", latest.issue)}>
-                {latest.deployStatus || !editable
+                {repo.rollout ? "View release" : latest.deployStatus || !editable
                   ? "View launch"
                   : "Review launch"}
               </Button>
