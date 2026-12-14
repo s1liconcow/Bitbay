@@ -662,7 +662,7 @@ function App() {
             ) : view === "mentions" ? (
               <Mentions {...{ data, user, mentions, go }} />
             ) : view === "templates" ? (
-              <AgentTemplates {...{ data, user, open }} />
+              <AgentTemplates {...{ data, user, open, go }} />
             ) : view === "appearance" ? (
               <Appearance previewId={page.id} {...{ data, user, mutate, notify, go }} />
             ) : view === "activity" ? (
@@ -707,7 +707,7 @@ function App() {
                 </Empty>
               )
             ) : view === "providers" ? (
-              <Providers {...{ data, open, cliPlatform, user }} />
+              <Providers {...{ data, open, cliPlatform, user, mutate }} />
             ) : (
               <Chat
                 key={channel.id}

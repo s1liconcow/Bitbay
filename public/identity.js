@@ -92,7 +92,6 @@ function launchSignIn() {
   const signup = screen === "signup";
   $("sign-up").hidden = signup || joining;
   $("signup-name-field").hidden = !signup;
-  $("signup-name").required = signup;
   if (signup) {
     $("sign-in-title").textContent = "Create your account";
     $("sign-in-intro").textContent =
@@ -236,6 +235,13 @@ async function loadAccount() {
   document.title = "Your account · " + brandName;
   const info = await call("/api/passkeys");
   $("account-email").textContent = info.role ? `${info.email} · ${roleLabels[info.role]}` : info.email;
+  const username = $("profile-name");
+  username.value = info.name;
+  $("profile-form").onsubmit = action($("save-profile"), async () => {
+    const saved = await call("/auth/profile", { name: username.value });
+    username.value = saved.name;
+    announce("Username saved.");
+  });
   $("passkey-note").textContent = !canUsePasskeys
     ? unsupported
     : !info.canManage

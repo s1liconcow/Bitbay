@@ -14,6 +14,7 @@ import {
   addSession,
   joinInvitation,
   memberName,
+  defaultName,
   authResponse,
   cookieHash,
   day,
@@ -88,7 +89,7 @@ async function startEmail(context, body) {
           id: "user-" + crypto.randomUUID(),
           handle: randomToken(),
           email,
-          name: memberName(body.name),
+          name: body.name == null || body.name === "" ? defaultName(email) : memberName(body.name),
         }
       : null;
   const token = randomToken();
@@ -630,6 +631,15 @@ export async function handleAuth(context, path) {
       return startPasskey(context, body, "enroll");
     case "/auth/enroll/verify":
       return registerPasskey(context, body, "enroll");
+    case "/auth/profile": {
+      const name = await editAuth(context, (state, at) => {
+        const { account } = requireAccount(state, context, at);
+        account.name = memberName(body.name);
+        account.nameEdited = true;
+        return account.name;
+      });
+      return authResponse({ name });
+    }
     case "/auth/logout":
       return logout(context);
     case "/api/passkeys/register/start":

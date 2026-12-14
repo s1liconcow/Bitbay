@@ -326,6 +326,23 @@ test("archive closes all member and service access, cancels invites and preserve
   assert.equal((await git()).status, 200);
 });
 
+test("username defaults for legacy owners and edits stay with the signed-in account", async t => {
+  const f = await mailFixture(t);
+  const profile = async () => (await f.api("/api/passkeys")).value;
+  assert.equal((await profile()).name, "QA engineer");
+  await editAuth({ storage: f.root }, s => { s.members[0].name = "Workspace Owner"; });
+  assert.equal((await profile()).name, "qa");
+  const update = (name, headers) => f.api("/auth/profile", { name, id: "other" }, headers);
+  assert.equal((await update("test", { Cookie: "" })).status, 401);
+  for (const invalid of [" ", "a".repeat(71), "a\nb"])
+    assert.equal((await update(invalid)).status, 400);
+  assert.equal((await update("  Casey  ")).value.name, "Casey");
+  assert.equal((await profile()).email, "qa@example.test");
+  assert.equal((await f.api("/api/state")).value.user.name, "Casey");
+  await update("Workspace Owner");
+  assert.equal((await profile()).name, "Workspace Owner");
+});
+
 test("deletion is final, rejects stale confirmations and leaves the last workspace's account usable", async t => {
   const f = await mailFixture(t);
   await f.connect();
@@ -3520,6 +3537,25 @@ test("landing walkthrough supports playback, seeking and suffix probes", async (
     assert.equal(response.headers.get("Accept-Ranges"), "bytes");
     assert.equal(await response.text(), body);
   }
+});
+
+test("automatic setup adds a provider only on first redemption", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const setup = () => f.doCommand("provider.pair", { automatic: true, harness: "Ollama" });
+  const exchange = code => f.api("/api/provider/pair", {}, { Authorization: "Bearer " + code });
+  const first = await setup();
+  const second = await setup();
+  const state = (await f.api("/api/state")).value.state;
+  assert.deepEqual(state.providers, []);
+  assert.ok(!state.setupCodes);
+  assert.equal((await exchange(first.code.slice(0, -43) + second.code.slice(-43))).status, 401);
+  const results = await Promise.all([exchange(first.code), exchange(first.code)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 401]);
+  const providers = (await f.api("/api/state")).value.state.providers;
+  assert.equal(providers.length, 1);
+  assert.equal(providers[0].harness, "Ollama");
+  assert.equal(providers[0].id, first.id);
 });
 
 test("provider setup codes are private, revocable, time-limited and redeemable only once", async (t) => {

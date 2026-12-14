@@ -37,8 +37,8 @@
         <button id="join-account" class="btn primary" type="button" hidden>Accept invitation</button>
         <form id="email-form" hidden>
           <label class="field" id="signup-name-field" hidden>
-            <span>Your name</span>
-            <input class="control" id="signup-name" autocomplete="name" maxlength="70" />
+            <span>Username (optional)</span>
+            <input class="control" id="signup-name" placeholder="Defaults to the part before @" autocomplete="nickname" maxlength="70" />
           </label>
           <label class="field" for="email"
             ><span>Email address</span>
@@ -87,6 +87,14 @@
       <section id="account" class="identity-panel" hidden>
         <h1>Your account</h1>
         <p id="account-email"></p>
+        <form id="profile-form" class="identity-section">
+          <label class="field">
+            <span>Username</span>
+            <input class="control" id="profile-name" required maxlength="70" autocomplete="nickname" />
+          </label>
+          <p>Shown in all your workspaces.</p>
+          <button class="btn primary" id="save-profile" type="submit">Save username</button>
+        </form>
         <section class="identity-section" aria-labelledby="passkeys-heading">
           <h2 id="passkeys-heading">Passkeys</h2>
           <p id="passkey-note"></p>

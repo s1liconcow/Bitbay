@@ -1,5 +1,6 @@
 import { agentName } from "../public/team.js";
 import { runHash, WorkStatus } from "./activity.jsx";
+import { hasRole } from "../public/permissions.js";
 import { CliSetup } from "./cli-setup.jsx";
 import { MemorySearch } from "./memory.jsx";
 import { h } from "preact";
@@ -132,10 +133,54 @@ function RunTable({ data, sessions, open }) {
     </section>
   );
 }
-export function Providers({ data, open, cliPlatform, user }) {
+function AutomaticSetup({ data, cliPlatform, mutate, user }) {
+  const [harness, choose] = useState(harnesses[0]);
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    if (!harness) return;
+    let active = true;
+    mutate("provider.pair", { automatic: true, harness }).then(
+      pairing => { if (active) setResult({ pairing }); },
+      error => { if (active) setResult({ error: error.message }); },
+    );
+    return () => { active = false; };
+  }, [harness, attempt]);
+  const renew = () => {
+    setResult(null);
+    retry(attempt + 1);
+  };
+  const pairing = result?.pairing;
+  const provider = pairing && data.providers.find(p => p.id === pairing.id);
+  return (
+    <section class="cli-setup panel">
+      <div class="cli-header">
+        <h2>{harness ? "Automatic setup" : "Manual setup"}</h2>
+        <select class="control" aria-label="Setup method and local harness"
+          style={{ width: "auto" }} value={harness}
+          onChange={e => { setResult(null); choose(e.target.value); }}>
+          {harnesses.map(name => <option value={name}>{name}</option>)}
+          <option value="">Manual setup</option>
+        </select>
+      </div>
+      {!harness ? <CliSetup platform={cliPlatform} user={user} inline />
+        : result?.error ? <p role="alert">{result.error} <Button onClick={renew}>Try again</Button></p>
+        : !pairing ? <p role="status">Creating your private setup command…</p>
+        : <>
+            <CliSetup key={pairing.id} platform={cliPlatform} pairing={pairing}
+              provider={provider || { awaitingPairing: true }} renew={renew} inline />
+            {provider && <Button onClick={renew}>Connect another machine</Button>}
+          </>}
+    </section>
+  );
+}
+
+export function Providers({ data, open, cliPlatform, user, mutate }) {
   return (
     <>
-      <CliSetup platform={cliPlatform} user={user} onLink={() => open("linkProvider")} />
+      {!user.demo && hasRole(user, "admin")
+        ? <AutomaticSetup key={user.workspaceId + user.id} {...{ data, cliPlatform, mutate, user }} />
+        : <CliSetup platform={cliPlatform} user={user} onLink={() => open("linkProvider")} />}
       <div class="cards">
         {data.providers.map((p) => (
           <button class="panel repo-card" onClick={() => open("provider", p.id)}>

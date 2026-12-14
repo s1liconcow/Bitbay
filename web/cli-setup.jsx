@@ -25,7 +25,7 @@ function setupCommand(windows, code) {
   return "curl -fsSL " + url + "/install.sh | " + (code ? "BITBAY_PAIR_CODE=" + code + " " : "") + "sh";
 }
 
-export function CliSetup({ platform: [choice, select], pairing, provider, renew, user, onLink }) {
+export function CliSetup({ platform: [choice, select], pairing, provider, renew, user, onLink, inline }) {
   const detected = detectPlatform(navigator);
   const os = choice || detected;
   const windows = os === "Windows";
@@ -61,7 +61,7 @@ export function CliSetup({ platform: [choice, select], pairing, provider, renew,
   }
   const command = setupCommand(windows, pairing?.code);
   return (
-    <section class={"cli-setup " + (pairing ? "dialog-body" : "panel")}>
+    <section class={inline ? "cli-setup" : "cli-setup " + (pairing ? "dialog-body" : "panel")}>
       <div class="cli-header">
         <h2><I n="terminal" size={20} />{onLink ? "Bitbay CLI" : "Connect your provider"}</h2>
         <div class="segmented" role="group" aria-label="Operating system">
@@ -75,7 +75,7 @@ export function CliSetup({ platform: [choice, select], pairing, provider, renew,
       </div>
       <p aria-live="polite">
         {detected && detected === os && <strong>{os} detected. </strong>}
-        Run in {windows ? "PowerShell" : os ? "Terminal" : "Terminal on macOS or Linux"} to install Bitbay, sign in and start your provider.
+        Run in {windows ? "PowerShell" : os ? "Terminal" : "Terminal on macOS or Linux"} to install Bitbay, {pairing ? "sign in automatically" : "sign in"} and start your provider.
       </p>
       <div class="cli-command cli-install">
         <I n="prompt" size={15} />

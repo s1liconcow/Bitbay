@@ -462,6 +462,15 @@ export async function command(
             return { id: p.id };
           }
           check(s.providers.length < 40, "Provider limit reached.");
+          if (pairing && b.automatic === true) {
+            // Opening Providers must not reserve a machine or consume a slot.
+            const harness = choice(b.harness, harnesses, "harness");
+            s.setupCodes = (s.setupCodes || [])
+              .filter(c => c.expires > now)
+              .slice(-39);
+            s.setupCodes.push({ ...pairing, id, harness });
+            return { id };
+          }
           s.providers.push({
             id,
             name: field(b.name, "a provider name", 60),
@@ -712,6 +721,17 @@ export async function providerWork(storage, cred, action, b) {
     // Consume the setup code and mint a different, durable credential in one
     // conditional write. A concurrent redemption must see the consumed code.
     await transact(storage, null, (s) => {
+      const setup = s.setupCodes?.find(c => c.id === cred.id &&
+        c.hash === cred.hash && c.expires > Date.now());
+      if (setup) {
+        check(s.providers.length < 40, "Provider limit reached.");
+        s.setupCodes = s.setupCodes.filter(c => c.id !== cred.id);
+        s.providers.push({
+          id: setup.id, name: setup.harness + " " + setup.id.slice(0, 6),
+          harness: setup.harness, machine: "", seen: 0, hash: tokenHash(token),
+        });
+        return {};
+      }
       const p = s.providers.find((p) => p.id === cred.id);
       check(
         p?.pairing?.hash === cred.hash && p.pairing.expires > Date.now() && !p.hash,

@@ -35,17 +35,14 @@ const sessionType = (t) =>
     release: "Release & monitoring",
   })[workflowAgent(t)?.id] || kinds[t.kind];
 const canManage = (user) => user.demo || ["owner", "admin"].includes(user.role);
+const localHarnesses = templateHarnesses.filter((name) => name !== "Hosted");
+const connected = (p) => !p.sample && !p.awaitingPairing && Date.now() - p.seen < 110000;
 const blank = {
   name: "",
   description: "",
   kind: "advice",
   systemPrompt: "",
-  harness: "Hosted",
-  providerId: "",
-  model: "",
-  effort: "default",
   skills: [],
-  mcpServers: [],
 };
 
 export function TemplateDetails({ template: t, data }) {
@@ -99,7 +96,7 @@ export function TemplateDetails({ template: t, data }) {
     </div>
   );
 }
-export function AgentTemplates({ data, user, open }) {
+export function AgentTemplates({ data, user, open, go }) {
   const library = data.repos.find((r) => r.skillLibrary);
   const [query, setQuery] = useState("");
   const search = query.trim().toLowerCase();
@@ -137,6 +134,12 @@ export function AgentTemplates({ data, user, open }) {
           </Button>
         )}
       </div>
+      {!data.providers.some(connected) && (
+        <p class="note">
+          Connect a local provider to run agents on your machine.{" "}
+          <Button onClick={() => go("providers")}>View providers</Button>
+        </p>
+      )}
       <div class="roster-grid">
         {!templates.length && <p role="status">No agents match your search.</p>}
         {templates.map((t) => (
@@ -214,10 +217,18 @@ export function TemplateEditor({
   open,
   notify,
 }) {
+  const localDefaults = {
+    harness: data.providers.find(connected)?.harness || localHarnesses[0],
+    model: "",
+    effort: "default",
+    providerId: "",
+    mcpServers: [],
+  };
   const [v, set] = useState(() =>
     duplicate
       ? {
           ...template,
+          ...(template.harness === "Hosted" ? localDefaults : {}),
           id: undefined,
           handle: undefined,
           autoRoute: undefined,
@@ -225,7 +236,7 @@ export function TemplateEditor({
           name: (template.name + " copy").slice(0, 64),
           kind: template.kind === "chief" ? "advice" : template.kind,
         }
-      : template || blank,
+      : template || { ...blank, ...localDefaults },
   );
   const update = (key, val) => set((prev) => ({ ...prev, [key]: val }));
   const { devices, models, efforts, mcpServers, valid } = templateOptions(
@@ -326,7 +337,7 @@ export function TemplateEditor({
       <div class="field-grid">
         <Field label="Harness">
           <select
-            value={v.harness}
+            value={v.harness === "Hosted" ? "" : v.harness}
             onChange={(e) =>
               selectRuntime({
                 harness: e.target.value,
@@ -337,23 +348,21 @@ export function TemplateEditor({
               })
             }
           >
-            {templateHarnesses.map((h) => (
+            {v.harness === "Hosted" && (
+              <option value="" hidden disabled>Keep current runtime</option>
+            )}
+            {localHarnesses.map((h) => (
               <option>{h}</option>
             ))}
           </select>
         </Field>
-        <Field label="Provider">
+        {v.harness !== "Hosted" && <Field label="Provider">
           <select
-            disabled={v.harness === "Hosted"}
             value={v.providerId}
             onChange={(e) => selectRuntime({ providerId: e.target.value })}
           >
             <option value="">
-              {v.harness === "Hosted"
-                ? data.hostedModel
-                  ? "Vertex AI"
-                  : "Cloudflare Workers AI"
-                : "Any compatible machine"}
+              Any compatible machine
             </option>
             {missingProvider && (
               <option value={v.providerId} disabled>
@@ -364,9 +373,9 @@ export function TemplateEditor({
               <option value={p.id}>{p.name}</option>
             ))}
           </select>
-        </Field>
+        </Field>}
       </div>
-      <div class="field-grid">
+      {v.harness !== "Hosted" && <div class="field-grid">
         <Field label="Model">
           <select
             value={v.model}
@@ -410,7 +419,7 @@ export function TemplateEditor({
             ))}
           </select>
         </Field>
-      </div>
+      </div>}
       {!valid && (
         <p class="form-error" role="alert">
           This configuration is unavailable. Choose a supported combination or

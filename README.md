@@ -59,7 +59,7 @@ Costs supplied by a provider are reported costs. Where a verified Workers AI rat
 
 ## Bitbay CLI
 
-In **Providers → Link provider**, name the machine and choose its model harness. Copy the single command for macOS, Linux or Windows into your terminal. It downloads and verifies the CLI, installs it, signs in and starts the provider. Leave the terminal open to accept work. The private command works once and expires in 10 minutes. To replace it, open the pending provider and choose **Create new setup command**.
+Open **Providers** as an owner or admin for an automatic setup command. Choose your harness (initially Codex CLI) or select **Manual setup**. Automatic setup adds the machine when you run the command. To name it yourself in advance, use **Link provider**. Copy the single command for macOS, Linux or Windows into your terminal. It downloads and verifies the CLI, installs it, signs in and starts the provider. Leave the terminal open to accept work. The private command works once and expires in 10 minutes. To replace it, open the pending provider and choose **Create new setup command**.
 
 The [Bitbay CLI page](https://bitbay.dchalloner.workers.dev/cli) and `bitbay setup` show the same installer without a private code. It reuses a saved login for that origin or prompts for a setup code. At the prompt, use **Already at the login prompt? → Copy setup code** in the linking dialog.
 
@@ -108,7 +108,9 @@ The Release engineer’s prompt guides chat and consultations. Add monitoring ru
 
 To run the Chief of Staff locally, open **Chief of Staff → Edit template**, select a harness and a trusted machine, then save. Download and restart the latest provider (protocol 5) first. The machine receives the channel request, relevant history, workspace context, prompt and pinned skills. It proposes actions without receiving a Git credential. Bitbay validates the plan, checks the requester's current permissions and replies in the original thread. Each planning turn waits up to ten minutes for the linked provider. Bitbay never falls back to hosted inference for a local chief. Built-in commands such as `/brief` still run directly.
 
-The six dedicated channel roles start with **Hosted**. Cloudflare workspaces can select structured-output models including GPT-OSS 120B, GLM-5.3 and DeepSeek V4.1 Flash. Vertex AI deployments offer the configured workspace model.
+The six dedicated channel roles start with **Hosted**. The template editor keeps existing hosted settings until you switch to a local harness. New templates and copies of hosted templates prefer a connected local provider. Open **Providers** to link a machine.
+
+Under **Your account**, change your username across workspaces. Your sign-in email stays the same. Leaving the username blank at signup uses the part of your email before `@`.
 
 Workspaces upgraded from the previous Bitbay recover their saved role names, prompts, harnesses and pinned model settings. Previously automatic selections follow the paired provider’s defaults. Additional custom roles start as consultations. A previously local chief is also available as a worker template.
 

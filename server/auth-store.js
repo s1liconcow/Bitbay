@@ -31,6 +31,10 @@ export function memberName(value) {
   return name;
 }
 
+export function defaultName(email) {
+  return memberName(emailAddress(email).split("@")[0].slice(0, 70));
+}
+
 export function memberId(value) {
   if (typeof value !== "string" || !/^[a-zA-Z0-9._-]{1,128}$/.test(value))
     throw new Problem("Choose a valid member ID.");
@@ -44,7 +48,7 @@ function initialState(raw) {
       const { email, name, id } = JSON.parse(raw);
       owner = {
         id: id === undefined ? "user-" + crypto.randomUUID() : memberId(id),
-        name: memberName(name),
+        name: !name || name === "Workspace Owner" ? defaultName(email) : memberName(name),
         email: emailAddress(email),
         handle: randomToken(),
       };
@@ -92,6 +96,11 @@ export async function readAuth({ storage }) {
       delete account.role;
       delete account.removed;
     }
+  }
+  for (const account of state.members) {
+    if (account.name === "Workspace Owner" && !account.nameEdited &&
+        state.memberships.some(seat => seat.accountId === account.id && seat.role === "owner"))
+      account.name = defaultName(account.email);
   }
   return { state, etag: stored.etag };
 }
