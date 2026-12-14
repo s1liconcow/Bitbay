@@ -2,7 +2,7 @@
 
 Bitbay is a shared engineering workspace for conversations, issues, coding agents and Git. An idea can start in a channel, turn into an issue, go through independent reviews and ship with a record of the exact commit, artifacts and human approval.
 
-[Bitbay](https://bitbay.dchalloner.workers.dev/) · [Open the live issue board](https://relaydeck.dchalloner.workers.dev/app) · [Self-host on Google Cloud](deploy/gcp/README.md)
+[Bitbay](https://bitbay.dchalloner.workers.dev/) · [Open the live issue board](https://relaydeck.dchalloner.workers.dev/app) · [Standalone Linux server](deploy/standalone/README.md) · [Self-host on Google Cloud](deploy/gcp/README.md)
 
 ## From a conversation to a release
 
@@ -305,6 +305,8 @@ node --test deploy/gcp/tests/*.test.mjs
 The collaboration browser tests start a temporary demo workspace on a free local port. Set `CHROMIUM` to your Chromium executable if it is outside `/usr/bin/chromium`.
 
 ## Host Bitbay
+
+**Standalone Linux server.** Run `npm ci && npm run build:standalone` to build `dist/bitbay-server` with the UI, CLI downloads, Git server, Node and workerd included. Use a private S3-compatible bucket with local SSD writeback and optional three-voter Raft. For an offline trial, run `dist/bitbay-server -local .bitbay/objects -data .bitbay/ssd`. [Build, deploy and recover Bitbay](deploy/standalone/README.md)
 
 **Cloudflare.** Configure the Worker, private R2 bucket, email sender, Durable Object, queue and canonical HTTPS origin in `cloudflare.config.ts`. Use a verified sender. Keep the original installation’s auth secret when upgrading. A new installation needs a random `BITBAY_AUTH_SECRET` of at least 32 bytes in the private secrets file. The application also uses Workers AI and Browser Run for hosted agents and screenshot reviews.
 

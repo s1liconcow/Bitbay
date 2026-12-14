@@ -1,0 +1,24 @@
+[Unit]
+Description=Bitbay standalone server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bitbay
+Group=bitbay
+StateDirectory=bitbay
+StateDirectoryMode=0700
+EnvironmentFile=/etc/bitbay.env
+ExecStart=/usr/local/bin/bitbay-server -data /var/lib/bitbay -listen 127.0.0.1:3000 -ack object
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+KillMode=mixed
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

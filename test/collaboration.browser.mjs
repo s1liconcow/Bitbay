@@ -2,6 +2,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,12 +13,29 @@ import { chromium } from "playwright-core";
 let server, browser, directory, url;
 before(async () => {
   directory = await mkdtemp(join(tmpdir(), "bitbay-ui-"));
-  server = spawn(process.execPath, ["scripts/dev.mjs"], {
-    env: { ...process.env, BITBAY_DATA: directory, HOST: "127.0.0.1", PORT: "0" },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  const [line] = await once(server.stdout, "data");
-  url = line.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0] + "/app#";
+  if (process.env.BITBAY_TEST_SERVER) {
+    const probe = createServer().listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    const address = "127.0.0.1:" + probe.address().port;
+    probe.close();
+    await once(probe, "close");
+    server = spawn(process.env.BITBAY_TEST_SERVER, [
+      "-listen", address, "-local", join(directory, "bucket"), "-data", join(directory, "ssd"), "-ack", "ssd",
+    ], { env: {}, stdio: "inherit" });
+    url = "http://" + address + "/app#";
+    for (let i = 0; i < 200; i++) {
+      if (await fetch(new URL("/readyz", url)).then(r => r.ok, () => false)) break;
+      if (i === 199 || server.exitCode !== null) throw Error("Standalone server did not become ready");
+      await delay(100);
+    }
+  } else {
+    server = spawn(process.execPath, ["scripts/dev.mjs"], {
+      env: { ...process.env, BITBAY_DATA: directory, HOST: "127.0.0.1", PORT: "0" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const [line] = await once(server.stdout, "data");
+    url = line.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0] + "/app#";
+  }
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || "/usr/bin/chromium",
   });

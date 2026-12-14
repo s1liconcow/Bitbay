@@ -298,7 +298,7 @@ export async function launchPreview(storage, state, issue) {
   return { head, targetId: repo.cloudflare.id, paths, modules };
 }
 
-async function siteFiles(db, head, { directory, app }) {
+export async function siteFiles(db, head, { directory, app }) {
   const tree = await db.files(head);
   const manifest = {},
     assets = {}, modules = [];
